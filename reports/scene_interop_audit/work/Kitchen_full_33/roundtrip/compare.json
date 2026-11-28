@@ -1,0 +1,88 @@
+{
+  "definition": {
+    "mean_rgb": "arithmetic mean of uint8 RGB over every pixel, per channel",
+    "median_rgb": "per-channel median of those pixels",
+    "mean_abs_channel_diff": "mean of absolute per-pixel channel differences, Infinigen minus reimport is not signed"
+  },
+  "infinigen_cycles": {
+    "path": "reports/scene_interop_audit/work/Kitchen_full_33/roundtrip/infinigen_cycles.png",
+    "shape_hwc": [
+      720,
+      1280,
+      3
+    ],
+    "mean_rgb": [
+      112.83472981770834,
+      97.65960720486112,
+      80.86691623263889
+    ],
+    "median_rgb": [
+      111.0,
+      95.0,
+      78.0
+    ],
+    "min_rgb": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "max_rgb": [
+      252.0,
+      244.0,
+      236.0
+    ]
+  },
+  "reimport_cycles": {
+    "path": "reports/scene_interop_audit/work/Kitchen_full_33/roundtrip/reimport_cycles.png",
+    "shape_hwc": [
+      720,
+      1280,
+      3
+    ],
+    "mean_rgb": [
+      132.68774522569444,
+      128.5470703125,
+      127.52296983506945
+    ],
+    "median_rgb": [
+      144.0,
+      142.0,
+      144.0
+    ],
+    "min_rgb": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "max_rgb": [
+      224.0,
+      222.0,
+      223.0
+    ]
+  },
+  "mean_abs_channel_diff": [
+    36.68758572048611,
+    46.263582899305554,
+    61.384128689236114
+  ],
+  "mean_abs_rgb": 48.11176576967593,
+  "light_roundtrip": {
+    "definition": "USD non-sun intensity is Blender energy divided by pi. Blender 4.2 import multiplies that intensity by pi, so the reimported wattage matches the blend.",
+    "point_usd_intensity": 21.893661499023438,
+    "point_reimported_energy_w": 68.781,
+    "area_usd_intensity": 3.183099,
+    "area_reimported_energy_w": 10.0,
+    "area_translation_m": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "world": {
+    "preserved_dome_texture": "textures/world.hdr",
+    "preserved_dome_intensity": 1.0,
+    "reimport_world_present": false,
+    "reimport_light_count": 28,
+    "note": "create_world_material was enabled. The imported file has no World datablock and no dome light object, so the Nishita bake did not light the reimport."
+  }
+}

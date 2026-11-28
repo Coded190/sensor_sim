@@ -1,0 +1,65 @@
+{
+  "definition": {
+    "mean_rgb": "arithmetic mean of the 8-bit RGB channels over every pixel, per channel",
+    "floor_warmth_rb": "mean of (R - B) on the lower half of the frame, rows from height/2 to the bottom"
+  },
+  "frames": {
+    "infinigen_cycles": {
+      "path": "/home/cmoore/sensor_sim/reports/scene_interop_audit/work/Kitchen_full_33/roundtrip/infinigen_cycles.png",
+      "shape_hwc": [
+        720,
+        1280,
+        3
+      ],
+      "mean_rgb": [
+        112.83472981770834,
+        97.65960720486112,
+        80.86691623263889
+      ],
+      "floor_warmth_rb": 33.160182291666665
+    },
+    "reimport_cycles": {
+      "path": "/home/cmoore/sensor_sim/reports/scene_interop_audit/work/Kitchen_full_33/roundtrip/reimport_cycles.png",
+      "shape_hwc": [
+        720,
+        1280,
+        3
+      ],
+      "mean_rgb": [
+        132.68774522569444,
+        128.5470703125,
+        127.52296983506945
+      ],
+      "floor_warmth_rb": -1.2875065104166667
+    },
+    "reimport_sky_cycles": {
+      "path": "/home/cmoore/sensor_sim/reports/scene_interop_audit/work/Kitchen_full_33/roundtrip/reimport_sky_cycles.png",
+      "shape_hwc": [
+        720,
+        1280,
+        3
+      ],
+      "mean_rgb": [
+        187.2045681423611,
+        178.87850151909723,
+        172.87301649305556
+      ],
+      "floor_warmth_rb": 9.902760416666666
+    },
+    "isaac": {
+      "path": "/home/cmoore/sensor_sim/reports/scene_interop_audit/work/Kitchen_full_33/roundtrip/isaac/rgb.png",
+      "shape_hwc": [
+        720,
+        1280,
+        3
+      ],
+      "mean_rgb": [
+        44.961656901041664,
+        42.59233072916667,
+        42.85261501736111
+      ],
+      "floor_warmth_rb": 4.580642361111111
+    }
+  },
+  "figure": "/home/cmoore/sensor_sim/reports/scene_interop_audit/work/Kitchen_full_33/roundtrip/compare_four.png"
+}

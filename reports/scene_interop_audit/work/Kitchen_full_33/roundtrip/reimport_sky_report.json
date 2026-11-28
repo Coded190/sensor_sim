@@ -1,0 +1,325 @@
+{
+  "renderer": "Blender Cycles",
+  "usd": "/home/cmoore/sensor_sim/reports/scene_interop_audit/work/Kitchen_full_33/roundtrip/preserved/export_scene.usdc",
+  "png": "/home/cmoore/sensor_sim/reports/scene_interop_audit/work/Kitchen_full_33/roundtrip/reimport_sky_cycles.png",
+  "usd_mtime_unchanged": true,
+  "cycles": {
+    "source": "base_indoors.gin includes base.gin, then overrides exposure and adaptive_threshold",
+    "samples": 8192,
+    "min_samples": 0,
+    "adaptive_threshold": 0.005,
+    "exposure": 3.0,
+    "denoise": false,
+    "resolution": [
+      1280,
+      720
+    ],
+    "camera_id": [
+      0,
+      0
+    ]
+  },
+  "camera": "camera_0_0",
+  "imported_camera": "camera_0_0",
+  "camera_origin_m": [
+    14.180025100708008,
+    5.290410995483398,
+    0.7741368412971497
+  ],
+  "lens_mm": 15.0,
+  "resolution": [
+    1280,
+    720
+  ],
+  "world": {
+    "present": true,
+    "surface": "BACKGROUND",
+    "strength": 1.0,
+    "color_linked": true,
+    "color_source": "TEX_ENVIRONMENT",
+    "image": "/home/cmoore/sensor_sim/reports/scene_interop_audit/work/Kitchen_full_33/roundtrip/preserved/textures/world.hdr"
+  },
+  "lights": [
+    {
+      "name": "Area",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_001",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_002",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_003",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_004",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_005",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_006",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_007",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_008",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_009",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_010",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_011",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_012",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_013",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_014",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_015",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_016",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_017",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_018",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_019",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_020",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_021",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_022",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_023",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_024",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Area_025",
+      "blender_type": "AREA",
+      "energy": 10.0,
+      "translation_m": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "PointLampFactory_5581323__spawn_asset_4407481_",
+      "blender_type": "POINT",
+      "energy": 68.78096771240234,
+      "translation_m": [
+        16.860795974731445,
+        8.96934700012207,
+        2.9602720737457275
+      ]
+    },
+    {
+      "name": "PointLampFactory_5581323__spawn_asset_6772609_",
+      "blender_type": "POINT",
+      "energy": 68.78096771240234,
+      "translation_m": [
+        14.589083671569824,
+        7.031313419342041,
+        2.859539270401001
+      ]
+    }
+  ],
+  "mesh_count": 143
+}

@@ -1,0 +1,134 @@
+{
+  "blend_mtime_ns_unchanged": true,
+  "world_nodes": [
+    {
+      "type": "ShaderNodeOutputWorld",
+      "name": "World Output",
+      "inputs": [
+        {
+          "name": "Surface",
+          "linked": true
+        },
+        {
+          "name": "Volume",
+          "linked": false
+        }
+      ]
+    },
+    {
+      "type": "ShaderNodeBackground",
+      "name": "Background",
+      "inputs": [
+        {
+          "name": "Color",
+          "linked": false,
+          "default": [
+            0.05087608844041824,
+            0.05087608844041824,
+            0.05087608844041824,
+            1.0
+          ]
+        },
+        {
+          "name": "Strength",
+          "linked": false,
+          "default": 1.0
+        },
+        {
+          "name": "Weight",
+          "linked": false,
+          "default": 0.0
+        }
+      ]
+    },
+    {
+      "type": "ShaderNodeTexSky",
+      "name": "Sky Texture",
+      "inputs": [
+        {
+          "name": "Vector",
+          "linked": false,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      ],
+      "sky_type": "NISHITA",
+      "sun_disc": true,
+      "sun_size": 0.013112462125718594,
+      "sun_intensity": 0.932482898235321,
+      "sun_elevation_rad": 0.38808661699295044,
+      "sun_rotation_rad": 1.0240235328674316,
+      "altitude_m": 595.4371337890625,
+      "air_density": 0.8992690443992615,
+      "dust_density": 0.918929398059845,
+      "ozone_density": 1.4600993394851685,
+      "sun_direction_world": [
+        0.7906836427786611,
+        0.48126830664212794,
+        0.3784180149835436
+      ],
+      "sun_elevation_deg": 22.235725239206115,
+      "sun_rotation_deg": 58.67222655537997,
+      "position_m": null,
+      "position_note": "Nishita is a World shader. It has no location. The sun is a direction at infinity.",
+      "direction_definition": "Z up. direction = (cos(elevation)*sin(rotation), cos(elevation)*cos(rotation), sin(elevation)). Checked by projecting this vector through camera_0_0 into the equirectangular bake: it lands on pixel column 346.2, row 166.9 from the bottom. The brightest HDR pixel is column 346, row 166."
+    },
+    {
+      "type": "ShaderNodeBackground",
+      "name": "Background.001",
+      "inputs": [
+        {
+          "name": "Color",
+          "linked": true,
+          "default": [
+            0.800000011920929,
+            0.800000011920929,
+            0.800000011920929,
+            1.0
+          ]
+        },
+        {
+          "name": "Strength",
+          "linked": false,
+          "default": 0.25
+        },
+        {
+          "name": "Weight",
+          "linked": false,
+          "default": 0.0
+        }
+      ]
+    }
+  ],
+  "links": [
+    {
+      "from": "Sky Texture.Color",
+      "to": "Background.001.Color"
+    },
+    {
+      "from": "Background.001.Background",
+      "to": "World Output.Surface"
+    }
+  ],
+  "view_settings": {
+    "view_transform": "AgX",
+    "look": "None",
+    "exposure": 0.0,
+    "gamma": 1.0,
+    "film_exposure": 3.0
+  },
+  "blend_saved": false,
+  "linked_background": {
+    "node": "Background.001",
+    "strength": 0.25,
+    "fed_by": "Sky Texture.Color"
+  },
+  "unlinked_background": {
+    "node": "Background",
+    "strength": 1.0,
+    "note": "Not connected to the World Output. usd_export wrote this gray color into color_204204204.hdr. The 0.25 strength on the gray dome is the linked Background.001, not the sky."
+  }
+}
