@@ -122,8 +122,19 @@ def _record(room: str) -> dict:
                 "intensity": float(light.GetIntensityAttr().Get()),
                 "gray_hdr": "color_204204204" in ("" if texture is None else str(texture.path)),
             }
+        from sensor_sim.scene_gen.preview_surface import protect_parent_meshes
+
+        opacity_guard = protect_parent_meshes(sim.stage)
+        print(
+            f"event=opacity_guard raised={opacity_guard['raised_to_one']} "
+            f"split={len(opacity_guard['split_meshes'])} "
+            f"remaining={len(opacity_guard['opacity_zero_subsets_remaining'])}",
+            flush=True,
+        )
+        if dome_record is not None:
+            dome_record["opacity_guard"] = opacity_guard
         settings.set("/rtx/rendermode", "PathTracing")
-        settings.set("/rtx/pathtracing/spp", 8)
+        settings.set("/rtx/pathtracing/spp", int(os.environ.get("SENSOR_SIM_ISAAC_SPP", "256")))
         settings.set("/rtx/pathtracing/maxBounces", 8)
         added_light = "nishita_dome_world_hdr"
     reduction = bundle.parent / "reduction_report.json" if bundle.is_file() and not usd_override else None
@@ -191,9 +202,11 @@ def _record(room: str) -> dict:
         from PIL import ImageFilter
 
         settings.set("/app/asyncRendering", False)
-        settings.set("/rtx/pathtracing/spp", 32)
+        spp = int(os.environ.get("SENSOR_SIM_ISAAC_SPP", "256"))
+        film_iso = float(os.environ.get("SENSOR_SIM_ISAAC_FILM_ISO", "128000"))
+        settings.set("/rtx/pathtracing/spp", spp)
         settings.set("/rtx/pathtracing/maxBounces", 8)
-        settings.set("/rtx/post/tonemap/filmIso", 51200.0)
+        settings.set("/rtx/post/tonemap/filmIso", film_iso)
         robot_base = None
         if robot is not None:
             distance = float(os.environ.get("SENSOR_SIM_ISAAC_ROBOT_DISTANCE_M", "1.4"))
@@ -232,7 +245,8 @@ def _record(room: str) -> dict:
         mean = frame.mean(axis=(0, 1))
         lower = frame[frame.shape[0] // 2 :]
         stats = {
-            "film_iso": 51200.0,
+            "film_iso": film_iso,
+            "spp": spp,
             "rotation_deg": list(euler),
             "sun_patch": _sun_patch(frame),
             "mean_rgb": [float(value) for value in mean],
@@ -249,7 +263,8 @@ def _record(room: str) -> dict:
         chosen = (frame, stats)
         if dome_record is not None and chosen is not None:
             dome_record["rotation_deg"] = chosen[1]["rotation_deg"]
-            dome_record["film_iso"] = 51200.0
+            dome_record["film_iso"] = film_iso
+            dome_record["spp"] = spp
         Image.fromarray(chosen[0]).save(image_path)
         best = (
             0,
@@ -258,7 +273,8 @@ def _record(room: str) -> dict:
                 "distance_m": None if robot_base is None else float(os.environ.get("SENSOR_SIM_ISAAC_ROBOT_DISTANCE_M", "1.4")),
                 "base_m": origin.tolist() if robot_base is None else robot_base.tolist(),
                 "robot_on_floor": robot_base is not None,
-                "film_iso": 51200.0,
+                "film_iso": film_iso,
+                "spp": spp,
                 "rotation_deg": chosen[1]["rotation_deg"],
                 "sun_patch": chosen[1]["sun_patch"],
                 "mean_rgb": chosen[1]["mean_rgb"],

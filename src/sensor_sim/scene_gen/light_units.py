@@ -28,6 +28,24 @@ class LightUnitError(ValueError):
     """A light power cannot be converted."""
 
 
+def constant_background(color: list[float], strength: float) -> dict:
+    """World Background color times strength. The product is the constant radiance."""
+    channels = [float(value) for value in list(color)[:3]]
+    scale = float(strength)
+    if len(channels) != 3 or not np.isfinite(channels).all() or not np.isfinite(scale) or scale < 0.0:
+        raise LightUnitError(f"reason=world color={color} strength={strength}")
+    return {
+        "type": "constant",
+        "color": channels,
+        "strength": scale,
+        "radiance": [channel * scale for channel in channels],
+        "radiance_unit": "relative",
+        "conversion": "background_color_times_strength",
+        "polarization": "unpolarized",
+        "reason": "",
+    }
+
+
 def point_intensity_from_watts(power_w: float) -> float:
     """Isotropic radiant intensity, W/sr, from total radiant power, W."""
     power = float(power_w)
@@ -68,7 +86,6 @@ def emitter_area_m2(shape: str, size: float, size_y: float, scale: tuple[float, 
 def classify_point_emitter(power_w: float, radius_m: float, position: list[float]) -> dict:
     """Isotropic W/sr conversion, only for a zero-radius point with a real pose."""
     radius = float(radius_m)
-    origin = bool(np.linalg.norm(np.asarray(position, dtype=np.float64)) <= 1e-4)
     record = {
         "type": "point",
         "included": False,
@@ -78,10 +95,6 @@ def classify_point_emitter(power_w: float, radius_m: float, position: list[float
         "polarization": "unpolarized",
         "color_space": "linear",
     }
-    if origin:
-        record["reason"] = "light_transform_at_origin"
-        record["conversion"] = "not_converted"
-        return record
     if not np.isfinite(radius) or radius < 0.0:
         record["reason"] = "point_radius"
         record["conversion"] = "not_converted"
@@ -123,7 +136,6 @@ def classify_area_emitter(
     ``radiance = power / (2 * pi * area)``. That is a different conversion.
     A spread other than pi radians is not a Lambertian hemisphere.
     """
-    origin = bool(np.linalg.norm(np.asarray(position, dtype=np.float64)) <= 1e-4)
     area = emitter_area_m2(shape, size, size_y, scale)
     record = {
         "type": "area",
@@ -141,10 +153,6 @@ def classify_area_emitter(
         "color_space": "linear",
         "radiance_unit": "W/sr/m^2",
     }
-    if origin:
-        record["reason"] = "light_transform_at_origin"
-        record["conversion"] = "not_converted"
-        return record
     if area <= 0.0:
         record["reason"] = "area"
         record["conversion"] = "not_converted"

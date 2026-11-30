@@ -1,0 +1,85 @@
+{
+  "spp": 128,
+  "budget_s": 1.6666666666666667,
+  "budget_definition": "50 actions per synchronous SmolVLA call divided by 30 control commands per second",
+  "median_definition": "median of observation_seconds over frame_index 2 through 8. Frame 1 is startup and is excluded.",
+  "observation_seconds_definition": "wall clock from the end of the physics step to the joint observation return",
+  "median_observation_seconds": 0.5088004940189421,
+  "within_budget": true,
+  "frames": [
+    {
+      "frame_index": 1,
+      "observation_seconds": 42.73658068384975,
+      "room_rgb_seconds": 0.002703491598367691,
+      "mitsuba_step_seconds": 42.05972669366747,
+      "capture_gap_s": 42.73656108370051,
+      "release_skew_s": 0.0,
+      "snapshot_id": "frame-01-step-1"
+    },
+    {
+      "frame_index": 2,
+      "observation_seconds": 0.506310841999948,
+      "room_rgb_seconds": 0.00022405991330742836,
+      "mitsuba_step_seconds": 0.43684434005990624,
+      "capture_gap_s": 0.5062836222350597,
+      "release_skew_s": 0.0,
+      "snapshot_id": "frame-02-step-2"
+    },
+    {
+      "frame_index": 3,
+      "observation_seconds": 0.5088004940189421,
+      "room_rgb_seconds": 0.00022070016711950302,
+      "mitsuba_step_seconds": 0.4410773431882262,
+      "capture_gap_s": 0.5087751527316868,
+      "release_skew_s": 0.0,
+      "snapshot_id": "frame-03-step-3"
+    },
+    {
+      "frame_index": 4,
+      "observation_seconds": 0.5073044118471444,
+      "room_rgb_seconds": 0.00022734003141522408,
+      "mitsuba_step_seconds": 0.4388423007912934,
+      "capture_gap_s": 0.5072781317867339,
+      "release_skew_s": 0.0,
+      "snapshot_id": "frame-04-step-4"
+    },
+    {
+      "frame_index": 5,
+      "observation_seconds": 0.5088609340600669,
+      "room_rgb_seconds": 0.0002118111588060856,
+      "mitsuba_step_seconds": 0.4419052726589143,
+      "capture_gap_s": 0.5088389543816447,
+      "release_skew_s": 0.0,
+      "snapshot_id": "frame-05-step-5"
+    },
+    {
+      "frame_index": 6,
+      "observation_seconds": 0.506353042088449,
+      "room_rgb_seconds": 0.000214260071516037,
+      "mitsuba_step_seconds": 0.4391395407728851,
+      "capture_gap_s": 0.5063350922428071,
+      "release_skew_s": 0.0,
+      "snapshot_id": "frame-06-step-6"
+    },
+    {
+      "frame_index": 7,
+      "observation_seconds": 0.5092372638173401,
+      "room_rgb_seconds": 0.00021672016009688377,
+      "mitsuba_step_seconds": 0.4422678928822279,
+      "capture_gap_s": 0.5092194839380682,
+      "release_skew_s": 0.0,
+      "snapshot_id": "frame-07-step-7"
+    },
+    {
+      "frame_index": 8,
+      "observation_seconds": 0.5114725362509489,
+      "room_rgb_seconds": 0.00024001067504286766,
+      "mitsuba_step_seconds": 0.44326311396434903,
+      "capture_gap_s": 0.5114487162791193,
+      "release_skew_s": 0.0,
+      "snapshot_id": "frame-08-step-8"
+    }
+  ],
+  "playback_fps": 2,
+  "playback_fps_definition": "video playback rate, not the capture rate"
+}

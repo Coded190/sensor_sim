@@ -6,10 +6,69 @@ import numpy as np
 import torch
 
 from sensor_sim.policy.arm import _wrap, carried_tilt
+from sensor_sim.policy.mitsuba_step import (
+    enable_denoise_guides,
+    enable_reuse_graph,
+    source_mitsuba_build,
+    split_stokes_and_guides,
+)
+from sensor_sim.scene_gen.metric_audit import CHANNEL_NAMES
 from sensor_sim.policy.nets import denoise_epsilon
 from sensor_sim.policy.observe import pose_matrix
 from sensor_sim.policy.tasks import scripted_episode, success
 from sensor_sim.policy.train import assert_second_image_is_connected
+
+
+def test_reuse_graph_is_only_set_for_the_source_build():
+    scene = {"integrator": {"type": "stokes", "integrator": {"type": "path"}}}
+    assert source_mitsuba_build("/home/cmoore/src/mitsuba3/build/python/mitsuba/mitsuba_alias.so")
+    assert enable_reuse_graph(scene, "/home/cmoore/src/mitsuba3/build/python/mitsuba/mitsuba_alias.so")
+    assert scene["integrator"]["reuse_graph"] is True
+
+    wheel = {"integrator": {"type": "stokes"}}
+    wheel_file = "/home/cmoore/sensor_sim/.venv/lib/python3.12/site-packages/mitsuba/mitsuba_alias.so"
+    assert not source_mitsuba_build(wheel_file)
+    assert enable_reuse_graph(wheel, wheel_file) is False
+    assert "reuse_graph" not in wheel["integrator"]
+
+
+def test_denoise_guides_keep_the_stokes_order():
+    scene = {"integrator": {"type": "stokes", "integrator": {"type": "path"}}}
+    assert enable_denoise_guides(scene)
+    wrapped = scene["integrator"]["integrator"]
+    assert wrapped["type"] == "aov"
+    assert wrapped["aovs"] == "albedo:albedo,sh_normal:sh_normal"
+    assert wrapped["path"]["type"] == "path"
+    assert enable_denoise_guides(scene) is False
+    assert enable_denoise_guides({"integrator": {"type": "path"}}) is False
+
+    names = list(CHANNEL_NAMES) + ["albedo.R", "albedo.G", "albedo.B", "sh_normal.X", "sh_normal.Y", "sh_normal.Z"]
+    image = np.zeros((2, 2, len(names)), dtype=np.float32)
+    image[:, :, 0] = 3.0
+    image[:, :, 15:18] = 0.4
+    image[:, :, 18] = 0.0
+    image[:, :, 19] = 1.0
+    image[:, :, 20] = 0.0
+    stokes, albedo, normals = split_stokes_and_guides(image, names)
+    assert stokes.shape == (2, 2, 15)
+    assert stokes[0, 0, 0] == 3.0
+    np.testing.assert_allclose(albedo[0, 0], [0.4, 0.4, 0.4])
+    np.testing.assert_allclose(normals[0, 0], [0.0, 1.0, 0.0])
+    bare, no_albedo, no_normals = split_stokes_and_guides(np.zeros((2, 2, 15), dtype=np.float32), list(CHANNEL_NAMES))
+    assert bare.shape == (2, 2, 15)
+    assert no_albedo is None and no_normals is None
+
+
+def test_dark_albedo_pixels_become_white():
+    from sensor_sim.policy.mitsuba_step import fill_dark_albedo
+
+    albedo = np.zeros((2, 2, 3), dtype=np.float32)
+    albedo[0, 0] = [0.2, 0.4, 0.6]
+    filled, fraction = fill_dark_albedo(albedo)
+    assert fraction == 0.75
+    np.testing.assert_allclose(filled[0, 0], [0.2, 0.4, 0.6])
+    np.testing.assert_allclose(filled[1, 1], [1.0, 1.0, 1.0])
+    assert albedo[1, 1, 0] == 0.0
 
 
 def test_pose_matrix_moves_the_catalog_point():

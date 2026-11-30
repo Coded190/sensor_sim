@@ -76,7 +76,7 @@
     "Sheen and transmission have no Preview Surface input. Store them as custom attributes.",
     "Glass, translucent, and lamp-bulb opacity is 0.2, opacity threshold 0, opacity mode transparent, metallic 0, ior 1.5, roughness 0.02. A subset at opacity 0 makes RTX drop the whole mesh, so that glass subset becomes its own mesh.",
     "Other opacity-0 shaders take the blend alpha when that alpha is not 0.",
-    "Point lights undo adjust_wattages and store energy divided by pi. Area lights stay energy divided by pi. Do not move a light whose blend world position is the origin.",
+    "Point lights undo adjust_wattages and store energy divided by pi. Area lights stay energy divided by pi. A viewport-hidden light reports matrix_world at the origin; place it with parent times parent_inverse times basis. Window area lights are Cycles portals and belong on the window, not the origin.",
     "Delete the placeholders collection. Do not export those boxes.",
     "Bake the Nishita world to an equirectangular HDR and set the DomeLight texture to that file at intensity 1, exposure 0, color (1, 1, 1), normalize off. Do not leave color_204204204.hdr. Do not add a second distant sun. Blender displays that bake with Environment Texture rotation (0, 0, 0). Isaac's dome needs rotateXYZ (0, 45, 0) for the same pixels to send the sun through the shades; the exported (90, 0, 90) does not. Isaac film ISO 100 quantizes that intensity-1 dome to a few counts, so the 8-bit frame uses film ISO 51200."
   ],

@@ -1,0 +1,35 @@
+2026-11-29 14:08:35 INFO  [parser.cpp:1388] Merged 242 duplicate nodes
+2026-11-29 14:08:35 INFO  [SamplingIntegrator] event=reuse_graph_ctor enabled=1
+2026-11-29 14:08:35 INFO  [srgb.cpp:22] Loading spectral upsampling model "data/srgb.coeff" .. 
+2026-11-29 14:08:35 INFO  [spectrum.cpp:18] Loading spectral data file "/home/cmoore/src/mitsuba3/build/data/ior/Al.eta.spd" ..
+2026-11-29 14:08:35 INFO  [spectrum.cpp:50] Parsed 56 wavelengths and 56 values from "/home/cmoore/src/mitsuba3/build/data/ior/Al.eta.spd"
+2026-11-29 14:08:35 INFO  [spectrum.cpp:18] Loading spectral data file "/home/cmoore/src/mitsuba3/build/data/ior/Al.k.spd" ..
+2026-11-29 14:08:35 INFO  [spectrum.cpp:50] Parsed 56 wavelengths and 56 values from "/home/cmoore/src/mitsuba3/build/data/ior/Al.k.spd"
+2026-11-29 14:08:35 INFO  [spectrum.cpp:18] Loading spectral data file "/home/cmoore/src/mitsuba3/build/data/ior/Al.eta.spd" ..
+2026-11-29 14:08:35 INFO  [spectrum.cpp:50] Parsed 56 wavelengths and 56 values from "/home/cmoore/src/mitsuba3/build/data/ior/Al.eta.spd"
+2026-11-29 14:08:35 INFO  [spectrum.cpp:18] Loading spectral data file "/home/cmoore/src/mitsuba3/build/data/ior/Al.k.spd" ..
+2026-11-29 14:08:35 INFO  [spectrum.cpp:50] Parsed 56 wavelengths and 56 values from "/home/cmoore/src/mitsuba3/build/data/ior/Al.k.spd"
+2026-11-29 14:08:35 INFO  [spectrum.cpp:18] Loading spectral data file "/home/cmoore/src/mitsuba3/build/data/ior/Al.eta.spd" ..
+2026-11-29 14:08:35 INFO  [spectrum.cpp:50] Parsed 56 wavelengths and 56 values from "/home/cmoore/src/mitsuba3/build/data/ior/Al.eta.spd"
+2026-11-29 14:08:35 INFO  [spectrum.cpp:18] Loading spectral data file "/home/cmoore/src/mitsuba3/build/data/ior/Al.k.spd" ..
+2026-11-29 14:08:35 INFO  [spectrum.cpp:50] Parsed 56 wavelengths and 56 values from "/home/cmoore/src/mitsuba3/build/data/ior/Al.k.spd"
+2026-11-29 14:08:35 INFO  [MergeShape] Collapsed 0 into 0 meshes. (took 0ms, 523 objects ignored)
+2026-11-29 14:08:35 INFO  [scene_optix.inl:504] Building scene in OptiX ..
+2026-11-29 14:08:35 INFO  [scene_optix.inl:645] OptiX ready. (took 99ms)
+2026-11-29 14:08:35 INFO  [SamplingIntegrator] Starting render job (256x256, 1 sample)
+2026-11-29 14:08:35 INFO  [SamplingIntegrator] event=reuse_graph force_evaluate=1
+2026-11-29 14:08:35 INFO  [SamplingIntegrator] event=reuse_graph enabled=1 passes=1 evaluate=1 develop=1
+2026-11-29 14:08:52 INFO  [SamplingIntegrator] Computation graph recorded. (took 16.959s)
+2026-11-29 14:09:00 INFO  [SamplingIntegrator] Code generation finished. (took 7.814s)
+2026-11-29 14:09:00 INFO  [SamplingIntegrator] event=graph_record render_seconds=24.7840 inputs=11711 outputs=1
+2026-11-29 14:09:00 INFO  [SamplingIntegrator] Rendering finished. (took 0ms)
+2026-11-29 14:09:02 INFO  [SamplingIntegrator] Starting render job (256x256, 1 sample)
+2026-11-29 14:09:02 INFO  [SamplingIntegrator] event=reuse_graph force_evaluate=1
+2026-11-29 14:09:02 INFO  [SamplingIntegrator] event=reuse_graph enabled=1 passes=1 evaluate=1 develop=1
+2026-11-29 14:09:02 INFO  [SamplingIntegrator] event=graph_replay render_seconds=0.0040
+2026-11-29 14:09:02 INFO  [SamplingIntegrator] Rendering finished. (took 4ms)
+2026-11-29 14:09:02 INFO  [SamplingIntegrator] Starting render job (256x256, 1 sample)
+2026-11-29 14:09:02 INFO  [SamplingIntegrator] event=reuse_graph force_evaluate=1
+2026-11-29 14:09:02 INFO  [SamplingIntegrator] event=reuse_graph enabled=1 passes=1 evaluate=1 develop=1
+2026-11-29 14:09:02 INFO  [SamplingIntegrator] event=graph_replay render_seconds=0.0030
+2026-11-29 14:09:02 INFO  [SamplingIntegrator] Rendering finished. (took 3ms)

@@ -67,12 +67,74 @@ Verified on the live config: `fix_base=True`, `merge_fixed_joints=True`, `replac
 
 PhysX contact-report API is on `/World/Robot/gripper_link` and `/World/Robot/moving_jaw_so101_v1_link`. Both are rigid bodies. The no-contact run was 5.0 s at 120 Hz, 600 samples per sensor. Every sample was exactly 0 N, so the application threshold is strict positive force. `ContactSensorCfg.force_threshold` was left at `1e-4` N for air-time tracking only and was not used as this threshold.
 
-Pinch gap is the distance between the inner surfaces of the distal 40 percent of each jaw, measured along the jaw-to-jaw direction perpendicular to the finger. At a commanded gripper angle of 1.0 rad the achieved angle was 0.974 rad and that gap was 32.5 mm. The can collision mesh is 29.2 mm along its shortest axis, so the total clearance at the widest measured opening is 3.3 mm. That is already below the 4 mm clearance required for a later grasp.
+The pinch gap used here is the distance between the inner surfaces of the distal 40 percent of each jaw, measured along the jaw-to-jaw direction perpendicular to the finger. That definition is a heuristic. It is not the pad geometry used by the later qualification. At a commanded gripper angle of 1.0 rad the achieved angle was 0.974 rad and that gap was 32.5 mm. The can collision mesh is 29.2 mm along its shortest axis. The difference of those two lengths is 3.3 mm. The 32.5 mm value is the gap at that one achieved position. It was not shown to be the maximum safe aperture. The 29.2 mm extent was not shown to lie along the jaw-closing direction. The URDF gripper limits are about -0.174533 to 1.74533 rad, and that full range was not swept as an aperture curve.
 
 Fixed finger only, at 0.4 mm overlap: fixed-finger filtered force 0.0058 N, moving finger 0 N, and the fixed contact point lies inside the pad bounds. That case passed.
 
-Moving finger only and bilateral contact did not pass. Placing the can on the moving pad, or between the pads, produced forces of several newtons on both bodies for at most 0.017 s. The 0.05 s bilateral requirement was not met, and those contact points were not both inside the pad regions. The can is heavier than the clearance, so it is pushed out of the 3.3 mm gap. The velocity of the can was zeroed after each calibration step so it would not fall. Gravity on the can was disabled for the same reason. Those are calibration choices, not a grasp.
+Moving finger only and bilateral contact did not pass. Placing the can on the moving pad, or between the pads, produced forces of several newtons on both bodies for at most 0.017 s. The 0.05 s bilateral requirement was not met, and those contact points were not both inside the pad regions. These facts do not identify the cause. The remaining possibilities are an insufficient maximum opening, a projected can width that is not the shortest extent, the gripper orientation, the pad definition, a wrist or palm collider, the sensor or filter mapping, actuator tracking, or a combination of those. The velocity of the can was zeroed after each calibration step. Gravity on the can was disabled. Those are calibration choices, not a grasp. This historical record stays `failed`.
 
 ## Later stages
 
-Stages 3–7 are `blocked`. They depend on independent pad contact from both fingers and on a jaw opening that clears the can. The grasp gate remains `blocked`. The object-only bridge remains `passed`.
+Stages 3–7 are `blocked`. They were not started. The grasp gate remains `blocked`. The object-only bridge remains `passed`.
+
+## Jaw collision and aperture cycle
+
+The historical Stage 2 record above stays `failed`. These are new runs.
+
+Stage 2A0 collision audit: `passed`. Report `dataset/task_scene/reports/so_arm101_collision_approximation_audit.json`. The imported jaw prims use approximation `convexHull`. The fixed jaw collider is `/World/Robot/gripper_link/collisions/wrist_roll_follower_so101_v1/node_STL_BINARY_`. The moving jaw collider is `/World/Robot/moving_jaw_so101_v1_link/collisions/moving_jaw_so101_v1/node_STL_BINARY_`. The same `gripper_link` also carries the servo mesh `sts3215_03a_v1`. Source-mesh vertices sit as far as about 0.108 m inside their own convex hull, so the hull does not keep the inner pad contour. No offscreen image was captured. Headless numeric bounds are in the report. World bounds from the USD cache were empty, so the mesh-point extents were used.
+
+Stage 2A1 hull versus SDF: `failed` as a contact improvement, with the baseline hull kept. Report `dataset/task_scene/reports/so_arm101_jaw_collision_comparison.json`. Setting the two jaw prims to approximation `sdf` and applying `PhysxSDFMeshCollisionAPI` succeeds when it is done before the first physics reset. The readback token is `sdf`. The same overlap fixture then produced 0 N filtered force and 0 N net force for the hull and for SDF. SDF did not improve measured pad contact. Convex decomposition was not selected. The copied importer USD is `dataset/task_scene/robot_collision/so_arm101_jaw_variants_v1/baseline_usd/so_arm101.usd`.
+
+Stage 2A2 settings are in `dataset/task_scene/reports/so_arm101_gripper_feasibility.json`. The physics step is 1/120 s. The gripper actuator is stiffness 60, damping 20, effort limit 2.5, and velocity limit 1.5. Contact and rest offsets were not authored on the jaw prims. They were not changed. A 5–10 mm contact offset was not used.
+
+Stage 2B aperture: `passed` with the definition below. `g_safe_max` is the largest settled signed gap between the distal 25 percent of the collision vertices, measured from the moving-jaw body origin. The gap is taken along the part of the tip-centroid offset that is perpendicular to the finger. A sample is settled when the achieved angle is within 0.03 rad of the command and the joint speed stays below 0.015 rad/s for 12 steps. The strict 0.01 rad/s counter did not hold, because the actuator left a residual near 0.008 rad/s. Positive joint commands open the gripper. The safe range is 0.02 rad inside the live limits, about -0.155 to 1.725 rad. At command 1.725 rad the achieved angle is 1.723 rad and the gap is 110.2 mm. The minimum settled gap is 1.7 mm. Both sweep directions reached the maximum. The old 32.5 mm value is not this maximum. It was one operating point of a different pad definition.
+
+`tool_frame` is the rigid offset from `gripper_link` stored with that sample. `pinch_center` is the midpoint of the two distal faces at that achieved angle.
+
+Stage 2C geometry search: `passed` as a geometry screen, `not_reachability_tested`. Report `dataset/task_scene/reports/so_arm101_grasp_geometry_search.json`. The can collision mesh, at the original manifest pose, is 113.4 mm along world X, 47.5 mm along world Y, and 29.2 mm along world Z. The best gripper yaw about the table normal is 95 degrees. The can's projected width along that closing axis is 55.5 mm. Clearance is `g_safe_max - projected width` = 54.7 mm, which is above the 4 mm total screen. The can manifest was not edited. Can yaw was not searched.
+
+Stage 2D sensor probe: `failed`. Report `dataset/task_scene/reports/so_arm101_contact_api_probe.json`. Each finger sensor matches one body. `force_matrix_w` and `contact_pos_w` have shape `(1, 1, 1, 3)`. `contact_pos_w` is an average. The 5.0 s, 600-sample baseline is exactly 0 N, so the application threshold is strict positive force. `IPhysxSimulation.subscribe_contact_report_events` exists. No contact event was recorded, so collider paths were not identified. A spherical pad sensor was not used as the pad authority.
+
+Stage 2E contact diagnostics: `failed`. Report `dataset/task_scene/reports/so_arm101_contact_diagnostics.json`. The no-contact baseline passed. Fixed-only, moving-only, and bilateral contact did not. The overlap fixture kept gravity on and did not freeze the can, and both filtered and net force stayed 0 N.
+
+Stage 2F pinch: `blocked`. Report `dataset/task_scene/reports/so_arm101_pinch_test.json`. The pinch was not started. Lift and reachability were not tested.
+
+`tests/test_gripper_geometry_v2.py`: 8 passed, project `.venv`, `LD_LIBRARY_PATH` and `PYTHONPATH` unset.
+
+The grasp gate stays `blocked`. Stages 3–7 stay unstarted.
+
+## Interpretation of the jaw-collision cycle
+
+The historical Stage 2 preflight above stays `failed`. The files from the jaw-collision cycle stay as written. This section corrects how those results are used.
+
+| Result | Status |
+|---|---|
+| Stage 0 baseline | passed |
+| Stage 1 visual/collision separation | passed |
+| Stage 2A0 collision audit | passed |
+| Stage 2A1 convex-hull versus SDF comparison | blocked, inconclusive |
+| Previous Stage 2B aperture | provisional, not qualified |
+| Previous Stage 2C geometry search | provisional, not qualified |
+| Previous Stage 2D contact diagnostics | failed as executed; cause undiagnosed |
+| Previous Stage 2E pinch | blocked |
+| Robot reachability | not_run |
+| Physical lift | not_run |
+| Object-only Isaac–Mitsuba bridge | passed |
+
+SDF schema authoring succeeded, and the readback token was `sdf`. No contact force and no raw contact event were measured for the convex hull or for SDF. A comparison in which both variants produce zero force cannot say that one collision model is better. The SDF variant is not labeled a failed physical collision model. The experiment is inconclusive because the contact-generation and measurement path was not validated.
+
+The reported `g_safe_max` of 110.2 mm used the distal 25 percent of jaw vertices. That is not an accepted pad-surface measurement. The 55.5 mm projected can width and the 54.7 mm clearance depend on that opening and that gripper orientation. They stay preliminary. The Stage 2D tests did not prove that the can touched the intended pad colliders. The root cause of the zero force remains unknown.
+
+## Contact-pipeline repair
+
+Stage A API inventory: `passed` as an inventory, not as a contact test. Report `dataset/task_scene/reports/physx_contact_api_inventory.json`. The installed demo is `omni/physxdemos/scenes/ContactReportDemo.py`. It subscribes with `subscribe_contact_report_events` and decodes paths with `PhysicsSchemaTools.intToSdfPath`. Header fields include actor and collider ids. Event names in this build are `CONTACT_FOUND`, `CONTACT_PERSIST`, and `CONTACT_LOST`. The demo applies `PhysxContactReportAPI` to the dynamic body only.
+
+Stage B cube drop: the CPU pipeline `passed` twice, in `physx_contact_positive_control_cpu1.json` and `cpu2.json`. The summary is `dataset/task_scene/reports/physx_contact_positive_control.json`. The cube starts 50 mm up, settles at z 0.025 m, and the raw callback records found, persist, and lost events. Actor and collider paths decode to `/World/Cube` and `/World/Ground/GroundPlane/CollisionPlane`. The contact normal is world +Z. Isaac Lab filtered force peaks at 23.5 N. The same drop on `cuda:0` still settles and the Isaac Lab force is 23.5 N, but the raw callback records no events. The Isaac Sim `ContactSensor` wrapper does not create its prim in this launch: the schema attribute `sensorPeriod` has an empty type name. The wrapper is `failed`. The qualified reporting paths are the CPU callback and the Isaac Lab sensor.
+
+Stage C jaw diagnosis: `failed`, classification `transform_or_geometry_mismatch`. Report `dataset/task_scene/reports/so_arm101_zero_contact_diagnosis.json`. On CPU, with the can far away, there is no can event and both filtered forces are 0 N. Placing the can on the gripper-link origin before stepping produces 48 can events and about 19.6 N on the fixed sensor. The first collider is `/World/Robot/lower_arm_link/collisions/sts3215_03a_v1/node_STL_BINARY_`, the servo, not the finger pad. Placing it on the moving-jaw origin first hits `/World/Robot/wrist_link/collisions/wrist_roll_pitch_so101_v2/node_STL_BINARY_`. The contact pipeline can see robot/can contact. The earlier all-zero GPU callback is the cuda reporting limit above. The pad itself was not the collider in these placements.
+
+Stage D pad-local hull depth: `passed` as a mesh measurement. Report `dataset/task_scene/reports/so_arm101_gripper_collision_geometry.json`. Vertices more than 1 mm inside the convex hull are the filled pocket. The fixed-jaw pocket maximum is 0.108 m. That number is not a qualified pad-surface error. `gripper_link` still carries both the follower mesh and the servo mesh.
+
+Stages E, F, G, and H are `blocked`. The 110.2 mm opening and the 54.7 mm clearance are not reused. Reports: `so_arm101_gripper_feasibility_v2.json`, `so_arm101_grasp_geometry_search_v2.json`, `so_arm101_contact_diagnostics_v2.json`, `so_arm101_pinch_test_v2.json`. Reachability and lift stay `not_run`.
+
+Focused project tests, both library paths unset: 38 passed. The full sanitized suite is 364 passed and 2 failed in 211.06 s. Both failures are `tests/test_phase4.py` opening the missing `outputs/phase3/frames/000/stokes/render.exr`. That file was not created. The survey is `dataset/task_scene/reports/scene_simulation_integration_survey.json`. The object-only bridge was not rerun. Mitsuba replay of an Isaac snapshot stays an offline path.

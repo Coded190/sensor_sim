@@ -1,0 +1,397 @@
+"""One wrist Stokes render. The kitchen is loaded once.
+
+Mesh ``to_world`` is not in ``scene.traverse()`` on Mitsuba 3.9.1. An instance's
+``to_world`` is. The arm and the T are instances of cube shapegroups, so a new
+pose writes those parameters and calls ``params.update()``. The static kitchen
+instances are left alone. The T is aluminum, tilted 60 degrees, so the oblique
+reflection produces S1 and S2. OptiX denoises RGB and S0 only.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+
+from sensor_sim.scene_gen.indoor_mitsuba import VARIANT
+from sensor_sim.scene_gen.metric_audit import CHANNEL_NAMES
+from sensor_sim.scene_gen.usd_to_mitsuba import _sanitize
+
+WRIST_WIDTH = 512
+WRIST_HEIGHT = 288
+CUBE_HALF_M = 0.02
+T_TILT_RAD = np.deg2rad(60.0)
+_BOUND: dict[int, tuple] = {}
+
+
+class MitsubaStepError(RuntimeError):
+    """A wrist reload or render failed. The message starts with ``reason=``."""
+
+
+def source_mitsuba_build(module_file: str) -> bool:
+    """True when this process imported the local Mitsuba source tree."""
+    return "src/mitsuba3" in module_file.replace("\\", "/")
+
+
+GUIDE_AOV = "albedo:albedo,sh_normal:sh_normal"
+ALBEDO_NAMES = ("albedo.R", "albedo.G", "albedo.B")
+NORMAL_NAMES = ("sh_normal.X", "sh_normal.Y", "sh_normal.Z")
+
+
+def enable_denoise_guides(scene: dict) -> bool:
+    """Wrap the path integrator so the film also carries albedo and normals.
+
+    The path plugin has no ``aovs`` property. An ``aov`` integrator in front of
+    it writes those channels, and the Stokes integrator forwards them after the
+    12 Stokes values. The saved EXR drops the guides and keeps the 15
+    ``CHANNEL_NAMES``.
+    """
+    integrator = scene.get("integrator")
+    nested = integrator.get("integrator") if isinstance(integrator, dict) else None
+    if not isinstance(nested, dict) or nested.get("type") != "path":
+        return False
+    integrator["integrator"] = {"type": "aov", "aovs": GUIDE_AOV, "path": nested}
+    print("event=denoise_guides enabled=1 aovs=albedo,sh_normal", flush=True)
+    return True
+
+
+def enable_reuse_graph(scene: dict, module_file: str) -> bool:
+    """Turn on recorded-graph replay for the source build only.
+
+    The installed wheel rejects an unknown integrator property, so a wheel
+    import leaves the dict alone.
+    """
+    integrator = scene.get("integrator")
+    if not source_mitsuba_build(module_file) or not isinstance(integrator, dict):
+        return False
+    integrator["reuse_graph"] = True
+    print("event=reuse_graph enabled=1", flush=True)
+    return True
+
+
+def load_kitchen_scene(bundle: Path, geometry_dir: Path, link_names: list[str]) -> dict:
+    """Build the kitchen dict once and add the arm and T cubes."""
+    import mitsuba as mi
+
+    from sensor_sim.scene_gen.usd_to_mitsuba import build_scene_dict
+
+    bundle = Path(bundle)
+    manifest = json.loads((bundle / "room_scene_manifest.json").read_text(encoding="utf-8"))
+    unbound = {item["id"] for item in manifest.get("materials", []) if item.get("fallback_reason")}
+    try:
+        scene = build_scene_dict(manifest, bundle, Path(geometry_dir), variant=VARIANT, recorded_unbound=unbound)
+    except Exception as exc:
+        raise MitsubaStepError(f"reason=mitsuba_load_failed detail={exc}") from exc
+    ensure_dynamic(scene, link_names)
+    enable_reuse_graph(scene, mi.__file__)
+    enable_denoise_guides(scene)
+    return scene
+
+
+def ensure_dynamic(scene: dict, link_names: list[str]) -> None:
+    """Add arm-link and T cubes if this dict does not already have them."""
+    import mitsuba as mi
+
+    from sensor_sim.scene_gen.indoor_mitsuba import require_variant
+
+    require_variant()
+    gray = {"type": "diffuse", "reflectance": {"type": "rgb", "value": [0.7, 0.7, 0.7]}}
+    # Aluminum, not glass. A dielectric plate at this angle focuses the kitchen
+    # lights into Stokes fireflies, and OptiX then paints that spike across the frame.
+    metal = {"type": "conductor", "material": "Al"}
+    for name in link_names:
+        _install_instance(scene, f"dyn_{_sanitize(name)}", gray)
+    _install_instance(scene, "dyn_t_stem", metal)
+    _install_instance(scene, "dyn_t_bar", metal)
+
+
+def apply_snapshot(scene: dict, snapshot: dict) -> dict:
+    """Copy the arm, the T, and the wrist sensor. Static shapegroups stay put."""
+    import mitsuba as mi
+
+    from sensor_sim.scene_gen.indoor_mitsuba import require_variant
+
+    try:
+        require_variant()
+        wrist = snapshot["wrist_camera"]
+        scene["sensor"] = {
+            "type": "perspective",
+            "fov": float(wrist["fov_deg"]),
+            "fov_axis": "x",
+            "to_world": mi.ScalarTransform4f.look_at(origin=list(wrist["origin_m"]), target=list(wrist["target_m"]), up=list(wrist["up"])),
+            "sampler": {"type": "independent"},
+            "film": {
+                "type": "hdrfilm",
+                "width": int(wrist.get("width", WRIST_WIDTH)),
+                "height": int(wrist.get("height", WRIST_HEIGHT)),
+                "pixel_format": "rgb",
+                "rfilter": {"type": "box"},
+            },
+        }
+        origin = np.asarray(wrist["origin_m"], dtype=np.float64)
+        forward = np.asarray(wrist["target_m"], dtype=np.float64) - origin
+        forward = forward / np.linalg.norm(forward)
+        for name, rows in snapshot["link_matrices"].items():
+            key = f"dyn_{_sanitize(name)}"
+            if key not in scene:
+                continue
+            matrix = link_cube_matrix(rows)
+            if _occludes_wrist(rows, origin, forward):
+                matrix = _hidden_cube()
+                print(f"event=wrist_link_hidden link={name}", flush=True)
+            scene[key]["to_world"] = mi.ScalarTransform4f(matrix)
+        stem, bar = _t_piece_matrices(np.asarray(snapshot["t_matrix"], dtype=np.float64))
+        scene["dyn_t_stem"]["to_world"] = mi.ScalarTransform4f(stem)
+        scene["dyn_t_bar"]["to_world"] = mi.ScalarTransform4f(bar)
+        _push_pose(scene, snapshot)
+    except MitsubaStepError:
+        raise
+    except Exception as exc:
+        raise MitsubaStepError(f"reason=mitsuba_reload_failed detail={exc}") from exc
+    return {"usd_reread": False, "ply_rewritten": False, "scene_reloaded": False}
+
+
+def load_bound_scene(scene: dict):
+    """``load_dict`` once. Later poses use the traversed instance parameters."""
+    import mitsuba as mi
+
+    from sensor_sim.scene_gen.indoor_mitsuba import require_variant
+
+    require_variant()
+    try:
+        loaded = mi.load_dict(scene)
+    except Exception as exc:
+        text = str(exc).lower()
+        if "out of memory" in text or "outofmemory" in text:
+            raise MitsubaStepError(f"reason=mitsuba_oom detail={exc}") from exc
+        raise MitsubaStepError(f"reason=mitsuba_load_failed detail={exc}") from exc
+    _BOUND[id(scene)] = (loaded, mi.traverse(loaded))
+    return loaded
+
+
+def render_wrist(scene: dict, exr_path: Path, spp: int, seed: int) -> np.ndarray:
+    """Render the already loaded scene, denoise, and write the EXR."""
+    import mitsuba as mi
+
+    try:
+        if id(scene) not in _BOUND:
+            load_bound_scene(scene)
+        loaded, _params = _BOUND[id(scene)]
+        mi.set_log_level(mi.LogLevel.Info)
+        image = np.array(mi.render(loaded, spp=int(spp), seed=int(seed)))
+        denoised = denoise_wrist_render(loaded, image)
+    except MitsubaStepError:
+        raise
+    except Exception as exc:
+        text = str(exc).lower()
+        if "out of memory" in text or "outofmemory" in text:
+            raise MitsubaStepError(f"reason=mitsuba_oom detail={exc}") from exc
+        raise MitsubaStepError(f"reason=mitsuba_reload_failed detail={exc}") from exc
+    Path(exr_path).parent.mkdir(parents=True, exist_ok=True)
+    mi.Bitmap(np.ascontiguousarray(denoised, dtype=np.float32), channel_names=list(CHANNEL_NAMES)).write(str(exr_path))
+    return denoised
+
+
+def film_channel_names(loaded) -> list[str]:
+    """RGB from the film, then the integrator AOV names."""
+    return ["R", "G", "B"] + [str(name) for name in loaded.integrator().aov_names()]
+
+
+def split_stokes_and_guides(image: np.ndarray, names: list[str]) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
+    """Return the 15 Stokes channels, plus albedo and world normals when present."""
+    if image.ndim != 3 or image.shape[2] != len(names):
+        raise MitsubaStepError(f"reason=stokes_channel_count shape={getattr(image, 'shape', None)} names={len(names)}")
+    if not np.isfinite(image).all():
+        raise MitsubaStepError("reason=stokes_nonfinite")
+    index = {name: position for position, name in enumerate(names)}
+    missing = [name for name in CHANNEL_NAMES if name not in index]
+    if missing:
+        raise MitsubaStepError(f"reason=stokes_channel_count missing={','.join(missing)}")
+    stokes = np.stack([image[:, :, index[name]] for name in CHANNEL_NAMES], axis=-1).astype(np.float32, copy=True)
+    if not all(name in index for name in ALBEDO_NAMES + NORMAL_NAMES):
+        return stokes, None, None
+    albedo = np.stack([image[:, :, index[name]] for name in ALBEDO_NAMES], axis=-1).astype(np.float32, copy=True)
+    normals = np.stack([image[:, :, index[name]] for name in NORMAL_NAMES], axis=-1).astype(np.float32, copy=True)
+    np.clip(albedo, 0.0, None, out=albedo)
+    return stokes, albedo, normals
+
+
+ALBEDO_DARK = 1e-3
+
+
+def fill_dark_albedo(albedo: np.ndarray, threshold: float = ALBEDO_DARK) -> tuple[np.ndarray, float]:
+    """Replace near-black albedo pixels with 1.
+
+    ``dark_fraction`` is the fraction of pixels whose mean albedo is below
+    ``threshold``. Those pixels become ``(1, 1, 1)``. OptiX uses that as the
+    metal reflectance when the first-hit diffuse albedo is empty.
+    """
+    filled = np.array(albedo, dtype=np.float32, copy=True)
+    dark = filled.mean(axis=2) < float(threshold)
+    filled[dark] = 1.0
+    return filled, float(dark.mean())
+
+
+def denoise_wrist_render(loaded, image: np.ndarray) -> np.ndarray:
+    """Denoise RGB and S0. The returned array is the 15 linear Stokes channels."""
+    import mitsuba as mi
+
+    names = film_channel_names(loaded)
+    stokes, albedo, normals = split_stokes_and_guides(image, names)
+    to_sensor = None
+    if albedo is not None and normals is not None:
+        to_sensor = loaded.sensors()[0].world_transform().inverse()
+    print(
+        f"event=denoise_guides used={int(to_sensor is not None)} channels={image.shape[2]}",
+        flush=True,
+    )
+    return denoise_stokes_image(stokes, albedo=albedo, normals=normals, to_sensor=to_sensor)
+
+
+def denoise_stokes_image(
+    image: np.ndarray,
+    *,
+    albedo: np.ndarray | None = None,
+    normals: np.ndarray | None = None,
+    to_sensor=None,
+) -> np.ndarray:
+    """Shift each RGB triplet so OptiX sees non-negative values, then shift back.
+
+    Albedo and shading normals guide that denoise when both are present. S1, S2,
+    and S3 stay raw. Denoising them independently of S0 spreads one specular
+    spike over the frame and makes DoLP larger than 1 everywhere.
+    """
+    import mitsuba as mi
+
+    from sensor_sim.scene_gen.indoor_mitsuba import require_variant
+
+    if image.ndim != 3 or image.shape[2] != 15:
+        raise MitsubaStepError(f"reason=stokes_channel_count shape={image.shape}")
+    guided = albedo is not None and normals is not None
+    if guided and to_sensor is None:
+        raise MitsubaStepError("reason=denoise_guides_missing_transform")
+    require_variant()
+    height, width, _channels = image.shape
+    denoiser = mi.OptixDenoiser(mi.ScalarVector2u(width, height), albedo=guided, normals=guided)
+    denoised = np.array(image, dtype=np.float32, copy=True)
+    albedo_tensor = mi.TensorXf(np.ascontiguousarray(albedo, dtype=np.float32)) if guided else None
+    normal_tensor = mi.TensorXf(np.ascontiguousarray(normals, dtype=np.float32)) if guided else None
+    for start in (0, 3):
+        block = np.ascontiguousarray(image[:, :, start : start + 3], dtype=np.float32)
+        offset = np.minimum(block.min(axis=(0, 1)), 0.0).astype(np.float32)
+        shifted = np.ascontiguousarray(block - offset, dtype=np.float32)
+        if guided:
+            restored = np.asarray(
+                denoiser(mi.TensorXf(shifted), albedo_tensor, normal_tensor, to_sensor),
+                dtype=np.float32,
+            )
+        else:
+            restored = np.asarray(denoiser(mi.TensorXf(shifted)), dtype=np.float32)
+        denoised[:, :, start : start + 3] = restored + offset
+    if not np.isfinite(denoised).all():
+        raise MitsubaStepError("reason=stokes_nonfinite")
+    return denoised
+
+
+def _install_instance(scene: dict, key: str, bsdf: dict) -> None:
+    import mitsuba as mi
+
+    group = f"grp_{key}"
+    existing = scene.get(key)
+    if isinstance(existing, dict) and existing.get("type") == "instance" and group in scene:
+        scene[group]["mesh"]["bsdf"] = bsdf
+        return
+    scene[group] = {"type": "shapegroup", "mesh": {"type": "cube", "bsdf": bsdf}}
+    scene[key] = {
+        "type": "instance",
+        "to_world": mi.ScalarTransform4f(),
+        "shapegroup": {"type": "ref", "id": group},
+    }
+
+
+def _push_pose(scene: dict, snapshot: dict) -> None:
+    """Write instance and sensor transforms on the loaded scene. No ``load_dict``."""
+    import mitsuba as mi
+
+    bound = _BOUND.get(id(scene))
+    if bound is None:
+        return
+    params = bound[1]
+    wrist = snapshot["wrist_camera"]
+    params["sensor.to_world"] = mi.Transform4f.look_at(
+        origin=list(wrist["origin_m"]),
+        target=list(wrist["target_m"]),
+        up=list(wrist["up"]),
+    )
+    origin = np.asarray(wrist["origin_m"], dtype=np.float64)
+    forward = np.asarray(wrist["target_m"], dtype=np.float64) - origin
+    forward = forward / np.linalg.norm(forward)
+    for name, rows in snapshot["link_matrices"].items():
+        key = f"dyn_{_sanitize(name)}.to_world"
+        if key not in params:
+            continue
+        matrix = link_cube_matrix(rows)
+        if _occludes_wrist(rows, origin, forward):
+            matrix = _hidden_cube()
+        params[key] = mi.Transform4f(matrix)
+    stem, bar = _t_piece_matrices(np.asarray(snapshot["t_matrix"], dtype=np.float64))
+    if "dyn_t_stem.to_world" in params:
+        params["dyn_t_stem.to_world"] = mi.Transform4f(stem)
+    if "dyn_t_bar.to_world" in params:
+        params["dyn_t_bar.to_world"] = mi.Transform4f(bar)
+    params.update()
+
+
+def _hidden_cube() -> np.ndarray:
+    """A cube parked under the floor so it cannot cover the wrist lens."""
+    hidden = np.diag([1e-4, 1e-4, 1e-4, 1.0])
+    hidden[2, 3] = -10.0
+    return hidden
+
+
+def _occludes_wrist(rows, origin: np.ndarray, forward: np.ndarray) -> bool:
+    """True when the 4 cm proxy cube crosses the first 15 cm of the wrist ray."""
+    center = np.asarray(rows, dtype=np.float64)[:3, 3]
+    along = float(np.dot(center - origin, forward))
+    if along < 0.0 or along > 0.15:
+        return False
+    closest = origin + along * forward
+    return float(np.linalg.norm(center - closest)) < CUBE_HALF_M * np.sqrt(3.0)
+
+
+def link_cube_matrix(rows) -> np.ndarray:
+    """A 4 cm cube at the link origin.
+
+    A Mitsuba cube is ``[-1, 1]``. Using the link matrix alone would make a
+    2 m cube and bury the wrist camera.
+    """
+    pose = np.asarray(rows, dtype=np.float64)
+    local = np.diag([CUBE_HALF_M, CUBE_HALF_M, CUBE_HALF_M, 1.0])
+    return pose @ local
+
+
+def _t_piece_matrices(pose: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """A stem along the T's local X and a crossbar at its far end.
+
+    A Mitsuba cube is ``[-1, 1]`` on each axis, so the diagonal is the half-size.
+    """
+    stem = np.eye(4, dtype=np.float64)
+    stem[:3, :3] = np.diag([0.02, 0.006, 0.004])
+    stem[:3, 3] = (0.0, 0.0, 0.004)
+    bar = np.eye(4, dtype=np.float64)
+    bar[:3, :3] = np.diag([0.006, 0.018, 0.004])
+    bar[:3, 3] = (0.018, 0.0, 0.004)
+    tilt = _plate_tilt()
+    return pose @ tilt @ stem, pose @ tilt @ bar
+
+
+def _plate_tilt() -> np.ndarray:
+    """Tip the plate 60 degrees so the wrist ray is off the surface normal."""
+    cosine, sine = np.cos(T_TILT_RAD), np.sin(T_TILT_RAD)
+    tilt = np.eye(4, dtype=np.float64)
+    tilt[1, 1] = cosine
+    tilt[1, 2] = -sine
+    tilt[2, 1] = sine
+    tilt[2, 2] = cosine
+    return tilt

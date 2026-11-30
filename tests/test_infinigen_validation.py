@@ -143,8 +143,9 @@ def test_area_shape_and_two_sided_conversion():
     assert two["conversion"] == "two_sided_lambertian_power_over_two_area_pi"
     assert disk["area_m2"] == pytest.approx(np.pi)
     assert disk["radiance"] == pytest.approx(1.0)
-    assert origin["included"] is False
-    assert origin["reason"] == "light_transform_at_origin"
+    assert origin["included"] is True
+    assert origin["reason"] == ""
+    assert origin["conversion"] == "lambertian_power_over_area_pi"
 
 
 def test_matte_slot_is_not_forced_to_pplastic(tmp_path):

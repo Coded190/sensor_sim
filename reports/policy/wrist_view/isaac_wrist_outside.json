@@ -1,0 +1,24 @@
+{
+  "status": "rendered",
+  "path": "/home/cmoore/sensor_sim/reports/policy/wrist_view/isaac_wrist_outside.png",
+  "spp": 64,
+  "film_iso": 25600.0,
+  "mean_rgb": 110.86804877387152,
+  "clipped_white": 0.0,
+  "resolution": [
+    512,
+    288
+  ],
+  "fov_deg": 77.31961650818019,
+  "origin_m": [
+    14.406100551699708,
+    6.7515615718265565,
+    0.2909616438065581
+  ],
+  "approach": [
+    -0.019891308506849725,
+    -0.42326361049662076,
+    -0.9057881937159759
+  ],
+  "definition": "mean_rgb is the mean of the 8-bit RGB channels. clipped_white is the fraction of pixels whose channel mean is above 250."
+}

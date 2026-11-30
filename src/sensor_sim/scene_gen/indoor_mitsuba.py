@@ -246,7 +246,7 @@ def image_metrics(reference: np.ndarray, candidate: np.ndarray) -> dict:
     }
 
 
-def render_stokes(scene: dict, output: Path, spp: int, seed: int) -> dict:
+def render_stokes(scene: dict, output: Path, spp: int, seed: int, *, replace_nonfinite: bool = False) -> dict:
     """Render, name channels from the integrator, write an EXR, and read it back."""
     import mitsuba as mi
 
@@ -259,6 +259,12 @@ def render_stokes(scene: dict, output: Path, spp: int, seed: int) -> dict:
     names = _names(loaded, image)
     if names != list(CHANNEL_NAMES):
         raise PackageError(f"reason=stokes_names names={names}")
+    nonfinite_coordinates = []
+    if image.ndim == 3:
+        nonfinite_coordinates = np.argwhere(~np.isfinite(image).any(axis=2))
+    nonfinite = int(len(nonfinite_coordinates))
+    if replace_nonfinite and image.dtype == np.float32 and image.ndim == 3 and image.shape[2] == 15:
+        image = np.nan_to_num(image, nan=0.0, posinf=0.0, neginf=0.0)
     if image.dtype != np.float32 or image.shape[2] != 15 or not np.isfinite(image).all():
         raise PackageError("reason=stokes_buffer")
     output = Path(output)
@@ -279,6 +285,9 @@ def render_stokes(scene: dict, output: Path, spp: int, seed: int) -> dict:
         "shape": list(image.shape),
         "dtype": str(image.dtype),
         "finite": True,
+        "nonfinite_pixel_count": nonfinite,
+        "nonfinite_coordinates": nonfinite_coordinates[:50].tolist(),
+        "nonfinite_pixels_replaced": nonfinite if replace_nonfinite else 0,
         "stokes_frame": STOKES_FRAME,
         "s3_sign_independently_remeasured": False,
         "channel_mean": {name: float(image[:, :, index].mean()) for index, name in enumerate(names)},
@@ -366,8 +375,13 @@ def stokes_scene(resolution: tuple[int, int] = (32, 32)) -> dict:
     }
 
 
-def write_rgb_png(exr_path: Path, png_path: Path) -> None:
-    """Write the Stokes film RGB channels as a review image from that same render."""
+def write_rgb_png(exr_path: Path, png_path: Path, *, exposure_stops: float = 0.0) -> dict:
+    """Write a review PNG. The EXR is not modified.
+
+    ``exposure_stops`` is a documented linear multiplier of ``2**stops`` applied
+    only to this PNG, then the same sRGB gamma used for every review image.
+    The default of 0 leaves existing callers unchanged.
+    """
     import mitsuba as mi
 
     require_variant()
@@ -377,10 +391,13 @@ def write_rgb_png(exr_path: Path, png_path: Path) -> None:
     rgb = image[:, :, :3]
     if names[:3] != ["R", "G", "B"]:
         raise PackageError("reason=rgb_names")
-    review = mi.Bitmap(rgb)
+    scale = float(2.0 ** float(exposure_stops))
+    review = mi.Bitmap(np.ascontiguousarray(rgb * scale, dtype=np.float32))
     review = review.convert(mi.Bitmap.PixelFormat.RGB, mi.Struct.Type.UInt8, srgb_gamma=True)
     png_path.parent.mkdir(parents=True, exist_ok=True)
     review.write(str(png_path))
+    report = {"exposure_stops": float(exposure_stops), "linear_scale": scale, "display": "srgb_gamma", "exr_unchanged": True, "png": str(png_path)}
+    return report
 
 
 def grid_shapes(count: int, reflectance: list[float] | None = None) -> list[dict]:
