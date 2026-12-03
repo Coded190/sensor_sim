@@ -64,7 +64,7 @@ def test_wrist_is_behind_tcp_and_t_moves():
     ensure_dynamic(scene, ["gripper_link"])
     assert scene["dyn_t_stem"]["type"] == "instance"
     assert scene["grp_dyn_t_stem"]["mesh"]["bsdf"]["type"] == "conductor"
-    assert scene["grp_dyn_t_stem"]["mesh"]["bsdf"]["material"] == "Al"
+    assert scene["grp_dyn_t_stem"]["mesh"]["bsdf"]["material"] == "Cu"
     assert mi.variant()
     cube = link_cube_matrix(first["link_matrices"]["gripper_link"])
     scales = np.linalg.norm(cube[:3, :3], axis=0)

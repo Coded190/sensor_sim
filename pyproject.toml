@@ -15,6 +15,7 @@ dependencies = [
     "pyyaml>=6.0.3",
     "scikit-learn>=1.9.1",
     "torch==2.15.0",
+    "visionsim",
 ]
 
 [project.scripts]
@@ -37,6 +38,10 @@ environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
 
 [tool.uv.sources]
 torch = { index = "pytorch-cu132" }
+# Sibling checkouts. Layout is <parent>/sensor_sim, <parent>/visionsim, <parent>/src/mitsuba3.
+# The Mitsuba tree is the 3.9.1 fork with reuse_graph. The visionsim tree adds the transmission and emission passes.
+visionsim = { path = "../visionsim", editable = true }
+mitsuba = { path = "../src/mitsuba3", editable = true }
 
 [[tool.uv.index]]
 name = "pytorch-cu132"

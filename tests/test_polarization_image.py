@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from sensor_sim.policy.polarization_image import display_gray, polarization_panels, review_rgb, wrist_rgb
+from sensor_sim.policy.polarization_image import display_color, display_gray, polarization_panels, review_rgb, wrist_rgb
 from sensor_sim.scene_gen.metric_audit import CHANNEL_NAMES
 
 
@@ -38,6 +38,21 @@ def test_dolp_aolp_gate_and_shared_scale():
     assert gray.shape == (2, 2)
     assert float(gray.min()) >= 0.0
     assert float(gray.max()) <= 1.0
+
+
+def test_display_color_separates_sign_and_angle():
+    panels = polarization_panels(_image())
+    scale = float(panels["s_scale"])
+    positive = display_color("wrist_s1", np.array([[scale]], dtype=np.float32), s_scale=scale)[0, 0]
+    negative = display_color("wrist_s1", np.array([[-scale]], dtype=np.float32), s_scale=scale)[0, 0]
+    assert positive[0] > positive[2]
+    assert negative[2] > negative[0]
+    dolp0 = display_color("wrist_dolp", np.array([[0.0]], dtype=np.float32), s_scale=scale)[0, 0]
+    dolp1 = display_color("wrist_dolp", np.array([[1.0]], dtype=np.float32), s_scale=scale)[0, 0]
+    assert float(dolp1[0]) > float(dolp0[0])
+    keep = np.array([[False]], dtype=bool)
+    gated = display_color("wrist_aolp", np.array([[0.4]], dtype=np.float32), s_scale=scale, aolp_keep=keep)[0, 0]
+    assert float(gated.sum()) == 0.0
 
 
 def test_review_scale_maps_the_s0_percentile_to_one():

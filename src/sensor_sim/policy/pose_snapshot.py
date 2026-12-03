@@ -128,6 +128,45 @@ def t_matrix(model: RobotModel, link_matrices: dict[str, np.ndarray], frame_inde
     return matrix
 
 
+def build_snapshot_from_links(
+    model: RobotModel,
+    link_matrices: dict[str, np.ndarray],
+    t_pose: np.ndarray,
+    *,
+    frame_index: int,
+    physics_step: int,
+    joints: dict[str, float],
+) -> dict:
+    """Snapshot from Isaac body poses. This path does not run URDF forward kinematics.
+
+    ``t_pose`` is the rigid-body pose read back from ``/World/PolicyT``. The
+    frame index does not slide the T.
+    """
+    missing_joints = [name for name in CONTROLLED_JOINTS if name not in joints]
+    if missing_joints:
+        raise PoseSnapshotError(f"reason=snapshot_missing_field fields={missing_joints}")
+    missing_links = [name for name in model.links if name not in link_matrices]
+    if missing_links:
+        raise PoseSnapshotError(f"reason=link_missing fields={missing_links}")
+    links = {name: np.asarray(link_matrices[name], dtype=np.float64) for name in model.links}
+    snapshot = {
+        "snapshot_id": f"frame-{int(frame_index):04d}-step-{int(physics_step)}",
+        "physics_step": int(physics_step),
+        "time_s": float(physics_step) / PHYSICS_HZ,
+        "joint_positions": {name: float(joints[name]) for name in CONTROLLED_JOINTS},
+        "link_matrices": {name: matrix.tolist() for name, matrix in links.items()},
+        "t_matrix": np.asarray(t_pose, dtype=np.float64).tolist(),
+        "room_camera": {
+            "origin_m": list(ROOM_ORIGIN_M),
+            "forward": list(ROOM_FORWARD),
+            "up": list(ROOM_UP),
+        },
+        "wrist_camera": wrist_camera(model, links),
+    }
+    validate_snapshot(snapshot)
+    return snapshot
+
+
 def build_snapshot(model: RobotModel, frame_index: int, *, physics_step: int, joints: dict[str, float] | None = None) -> dict:
     """One snapshot. Static kitchen meshes are not included."""
     values = dict(INITIAL_JOINTS if joints is None else joints)

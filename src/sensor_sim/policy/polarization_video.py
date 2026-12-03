@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-from sensor_sim.policy.polarization_image import display_gray
+from sensor_sim.policy.polarization_image import display_color, display_gray
 
 PANEL = 256
 LABELS = (
@@ -66,6 +66,61 @@ def composite_frame(room_rgb: np.ndarray, panels: dict, *, s_scale: float) -> np
     return np.asarray(canvas, dtype=np.uint8)
 
 
+def policy_sheet(
+    room_rgb: np.ndarray,
+    wrist_rgb: np.ndarray,
+    panels: dict,
+    *,
+    s_scale: float,
+    mitsuba_room: np.ndarray | None = None,
+    mitsuba_wrist: np.ndarray | None = None,
+    t_crop: np.ndarray | None = None,
+) -> np.ndarray:
+    """RGB row, then the Mitsuba polarization row.
+
+    The first two tiles are the Isaac frames. Mitsuba room, Mitsuba wrist, and
+    a crop of the T fill the rest of that row when those arrays are passed.
+    """
+    width = PANEL * 5
+    height = PANEL * 2
+    canvas = Image.new("RGB", (width, height), (0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+    tiles = [
+        ("Isaac room RGB", _color_tile(room_rgb)),
+        ("Isaac wrist RGB", _color_tile(wrist_rgb)),
+    ]
+    if mitsuba_room is not None:
+        tiles.append(("Mitsuba room RGB", _color_tile(mitsuba_room)))
+    if mitsuba_wrist is not None:
+        tiles.append(("Mitsuba wrist RGB", _color_tile(mitsuba_wrist)))
+    if t_crop is not None:
+        tiles.append(("T crop", _color_tile(t_crop)))
+    for index, (label, image) in enumerate(tiles):
+        origin = (index * PANEL, 18)
+        canvas.paste(image.resize((PANEL, PANEL - 18)), origin)
+        draw.text((origin[0] + 4, 2), label, fill=(255, 255, 255))
+    paint_falsecolor_row(canvas, panels, s_scale=s_scale)
+    return np.asarray(canvas, dtype=np.uint8)
+
+
+def paint_falsecolor_row(canvas: Image.Image, panels: dict, *, s_scale: float) -> None:
+    """Replace the Mitsuba row with the color-coded polarization panels."""
+    tiles = (
+        ("DoLP  0 black, 1 red", _falsecolor_tile("wrist_dolp", panels["wrist_dolp"], s_scale=s_scale)),
+        ("AoLP  red -90, green 0, blue +90", _falsecolor_tile("wrist_aolp", panels["wrist_aolp"], s_scale=s_scale, aolp_keep=panels.get("wrist_aolp_keep"))),
+        ("S1  blue neg, red pos", _falsecolor_tile("wrist_s1", panels["wrist_s1"], s_scale=s_scale)),
+        ("S2  purple neg, green pos", _falsecolor_tile("wrist_s2", panels["wrist_s2"], s_scale=s_scale)),
+        ("S3  teal neg, orange pos", _falsecolor_tile("wrist_s3", panels["wrist_s3"], s_scale=s_scale)),
+    )
+    draw = ImageDraw.Draw(canvas)
+    draw.rectangle((0, PANEL, canvas.size[0], PANEL * 2), fill=(0, 0, 0))
+    for index, (label, image) in enumerate(tiles):
+        origin = (index * PANEL, PANEL + 18)
+        canvas.paste(image.resize((PANEL, PANEL - 18)), origin)
+        text = f"{label}  scale={s_scale:.4g}" if label.startswith("S") else label
+        draw.text((origin[0] + 4, PANEL + 2), text, fill=(255, 255, 255))
+
+
 def write_mp4(frames: list[np.ndarray], path: Path, *, fps: int = 2) -> None:
     """Encode the composites once with ffmpeg. ``fps`` is the playback rate."""
     import subprocess
@@ -115,6 +170,12 @@ def _color_tile(image: np.ndarray) -> Image.Image:
         array = np.clip(np.asarray(array, dtype=np.float64), 0.0, 1.0)
         array = (array * 255.0).astype(np.uint8)
     return Image.fromarray(array, mode="RGB").resize((PANEL, PANEL), Image.Resampling.BOX)
+
+
+def _falsecolor_tile(panel: str, values: np.ndarray, *, s_scale: float, aolp_keep: np.ndarray | None = None) -> Image.Image:
+    color = display_color(panel, values, s_scale=s_scale, aolp_keep=aolp_keep)
+    rgb = (np.clip(color, 0.0, 1.0) * 255.0).astype(np.uint8)
+    return Image.fromarray(rgb, mode="RGB").resize((PANEL, PANEL), Image.Resampling.BOX)
 
 
 def _gray_tile(panel: str, values: np.ndarray, *, s_scale: float, aolp_keep: np.ndarray | None = None) -> Image.Image:

@@ -25,6 +25,13 @@ REASONS = (
     "panel_scale_zero",
     "sync_incomplete",
     "video_encode_failed",
+    "gpu_mem",
+    "control_window",
+    "duration_ceiling",
+    "policy_device",
+    "policy_failed",
+    "link_missing",
+    "sheet_failed",
 )
 _FIELD_ORDER = (
     "run_id",
@@ -114,7 +121,19 @@ def unfinished(rows: list[dict]) -> list[tuple[str, int | None]]:
 
 def _format(row: dict) -> str:
     parts = [f"event={row['event']}"]
+    used = {"event"}
     for key in _FIELD_ORDER:
         if key in row:
-            parts.append(f"{key}={row[key]}")
+            parts.append(f"{key}={_token(row[key])}")
+            used.add(key)
+    for key in sorted(row):
+        if key not in used:
+            parts.append(f"{key}={_token(row[key])}")
     return " ".join(parts)
+
+
+def _token(value) -> str:
+    if isinstance(value, (list, tuple)):
+        return ",".join(_token(item) for item in value)
+    text = str(value).replace(" ", "_")
+    return text

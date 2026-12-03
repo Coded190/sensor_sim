@@ -8,9 +8,13 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
+from sensor_sim.policy.polarization_image import display_color
 from sensor_sim.scene_gen.convention import STOKES_FRAME
 from sensor_sim.scene_gen.indoor_mitsuba import _bitmap_names, require_variant, write_rgb_png
 from sensor_sim.scene_gen.metric_audit import CHANNEL_NAMES, DOLP_AOLP_MIN, S0_MIN, polarization_from_stokes
+
+DOLP_DISPLAY = "DoLP color stops at 0, 0.25, 0.5, 0.75, 1 are black, blue, cyan, yellow, red. Value is sqrt(S1^2 + S2^2) / S0 where S0 > 1e-4, else 0."
+AOLP_DISPLAY = "AoLP hue maps -pi/2 to pi/2 onto hue 0 to 0.75 (red, green, blue). Black where DoLP < 0.05 or S0 <= 1e-4."
 
 
 def _mean_component(image: np.ndarray, offset: int) -> np.ndarray:
@@ -65,16 +69,12 @@ def write_panels(exr: Path, directory: Path) -> dict:
         limits[name] = limit
         _label(panel, f"{name.upper()} mean of spectral copies, diverging limit {limit:.6g} = 99th percentile of absolute value").save(directory / f"{name}.png")
     dolp = polar["dolp"]
-    dolp_image = np.rint(np.clip(dolp, 0, 1) * 255).astype(np.uint8)
-    _label(np.dstack([dolp_image, dolp_image, dolp_image]), "DoLP = sqrt(S1^2 + S2^2) / S0 where S0 > 1e-4, else 0").save(directory / "dolp.png")
+    dolp_rgb = np.rint(np.clip(display_color("wrist_dolp", dolp, s_scale=1.0), 0.0, 1.0) * 255.0).astype(np.uint8)
+    Image.fromarray(dolp_rgb).save(directory / "dolp.png")
     aolp = polar["aolp"]
-    masked = (s0 > S0_MIN) & (dolp >= DOLP_AOLP_MIN)
-    angle = np.zeros((*aolp.shape, 3), dtype=np.uint8)
-    hue = ((aolp + np.pi / 2) / np.pi * 255).astype(np.uint8)
-    angle[..., 0] = np.where(masked, hue, 0)
-    angle[..., 1] = np.where(masked, 180, 0)
-    angle[..., 2] = np.where(masked, 180, 0)
-    _label(angle, "AoLP = 0.5 * atan2(S2, S1); 0 where DoLP < 0.05 or S0 <= 1e-4").save(directory / "aolp.png")
+    keep = (s0 > S0_MIN) & (dolp >= DOLP_AOLP_MIN)
+    aolp_rgb = np.rint(np.clip(display_color("wrist_aolp", aolp, s_scale=1.0, aolp_keep=keep), 0.0, 1.0) * 255.0).astype(np.uint8)
+    Image.fromarray(aolp_rgb).save(directory / "aolp.png")
     report = {
         "exr": str(exr),
         "shape": list(image.shape),
@@ -84,6 +84,8 @@ def write_panels(exr: Path, directory: Path) -> dict:
         "diverging_limits": limits,
         "dolp_definition": "sqrt(S1^2 + S2^2) / S0 where S0 > 1e-4, else 0",
         "aolp_definition": "0.5 * atan2(S2, S1), stored as 0 where DoLP < 0.05 or S0 <= 1e-4",
+        "dolp_display": DOLP_DISPLAY,
+        "aolp_display": AOLP_DISPLAY,
         "s3_sign": STOKES_FRAME["s3_handedness"],
         "s3_sign_independently_remeasured": False,
         "finite": bool(np.isfinite(image).all()),

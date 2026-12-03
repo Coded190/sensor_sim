@@ -1,10 +1,11 @@
 """One wrist Stokes render. The kitchen is loaded once.
 
 Mesh ``to_world`` is not in ``scene.traverse()`` on Mitsuba 3.9.1. An instance's
-``to_world`` is. The arm and the T are instances of cube shapegroups, so a new
-pose writes those parameters and calls ``params.update()``. The static kitchen
-instances are left alone. The T is aluminum, tilted 60 degrees, so the oblique
-reflection produces S1 and S2. OptiX denoises RGB and S0 only.
+``to_world`` is. The arm is one instance per URDF visual. The T is two aluminum
+cube instances, tilted 60 degrees, so the oblique reflection produces S1 and S2.
+A new pose writes those instance parameters and calls ``params.update()``. The
+static kitchen instances and the ceiling panel are left alone. OptiX denoises
+RGB and S0 only.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ WRIST_HEIGHT = 288
 CUBE_HALF_M = 0.02
 T_TILT_RAD = np.deg2rad(60.0)
 _BOUND: dict[int, tuple] = {}
+_VISUALS: dict[int, list] = {}
 
 
 class MitsubaStepError(RuntimeError):
@@ -71,9 +73,12 @@ def enable_reuse_graph(scene: dict, module_file: str) -> bool:
 
 
 def load_kitchen_scene(bundle: Path, geometry_dir: Path, link_names: list[str]) -> dict:
-    """Build the kitchen dict once and add the arm and T cubes."""
+    """Build the kitchen dict once and add the arm meshes, the ceiling panel, and the T."""
     import mitsuba as mi
 
+    from sensor_sim.policy.scene_artifacts import add_ceiling_panel
+    from sensor_sim.scene_gen.robot_kinematics import load_urdf
+    from sensor_sim.scene_gen.start_state import URDF_PATH
     from sensor_sim.scene_gen.usd_to_mitsuba import build_scene_dict
 
     bundle = Path(bundle)
@@ -83,27 +88,34 @@ def load_kitchen_scene(bundle: Path, geometry_dir: Path, link_names: list[str]) 
         scene = build_scene_dict(manifest, bundle, Path(geometry_dir), variant=VARIANT, recorded_unbound=unbound)
     except Exception as exc:
         raise MitsubaStepError(f"reason=mitsuba_load_failed detail={exc}") from exc
-    ensure_dynamic(scene, link_names)
+    ensure_dynamic(scene, link_names, model=load_urdf(URDF_PATH))
+    add_ceiling_panel(scene)
     enable_reuse_graph(scene, mi.__file__)
     enable_denoise_guides(scene)
     return scene
 
 
-def ensure_dynamic(scene: dict, link_names: list[str]) -> None:
-    """Add arm-link and T cubes if this dict does not already have them."""
-    import mitsuba as mi
+def ensure_dynamic(scene: dict, link_names: list[str], model=None) -> None:
+    """Add the T cubes, and the arm visuals when ``model`` is given.
 
+    Without a model, each name in ``link_names`` stays a gray cube. That path
+    is the small fixture and the instance-pose test. The kitchen loader passes
+    the URDF model, and those cubes are not installed.
+    """
     from sensor_sim.scene_gen.indoor_mitsuba import require_variant
 
     require_variant()
-    gray = {"type": "diffuse", "reflectance": {"type": "rgb", "value": [0.7, 0.7, 0.7]}}
-    # Aluminum, not glass. A dielectric plate at this angle focuses the kitchen
-    # lights into Stokes fireflies, and OptiX then paints that spike across the frame.
-    metal = {"type": "conductor", "material": "Al"}
-    for name in link_names:
-        _install_instance(scene, f"dyn_{_sanitize(name)}", gray)
-    _install_instance(scene, "dyn_t_stem", metal)
-    _install_instance(scene, "dyn_t_bar", metal)
+    # Copper conductor. Aluminum was polarized but gray. Red plastic is
+    # colored but its diffuse lobe does not polarize.
+    copper = {"type": "conductor", "material": "Cu"}
+    if model is not None and id(scene) not in _VISUALS:
+        _install_visuals(scene, model)
+    elif model is None and id(scene) not in _VISUALS:
+        gray = {"type": "diffuse", "reflectance": {"type": "rgb", "value": [0.7, 0.7, 0.7]}}
+        for name in link_names:
+            _install_instance(scene, f"dyn_{_sanitize(name)}", gray)
+    _install_instance(scene, "dyn_t_stem", copper)
+    _install_instance(scene, "dyn_t_bar", copper)
 
 
 def apply_snapshot(scene: dict, snapshot: dict) -> dict:
@@ -132,15 +144,7 @@ def apply_snapshot(scene: dict, snapshot: dict) -> dict:
         origin = np.asarray(wrist["origin_m"], dtype=np.float64)
         forward = np.asarray(wrist["target_m"], dtype=np.float64) - origin
         forward = forward / np.linalg.norm(forward)
-        for name, rows in snapshot["link_matrices"].items():
-            key = f"dyn_{_sanitize(name)}"
-            if key not in scene:
-                continue
-            matrix = link_cube_matrix(rows)
-            if _occludes_wrist(rows, origin, forward):
-                matrix = _hidden_cube()
-                print(f"event=wrist_link_hidden link={name}", flush=True)
-            scene[key]["to_world"] = mi.ScalarTransform4f(matrix)
+        _write_arm(scene, snapshot, origin, forward, bound=False)
         stem, bar = _t_piece_matrices(np.asarray(snapshot["t_matrix"], dtype=np.float64))
         scene["dyn_t_stem"]["to_world"] = mi.ScalarTransform4f(stem)
         scene["dyn_t_bar"]["to_world"] = mi.ScalarTransform4f(bar)
@@ -202,8 +206,14 @@ def split_stokes_and_guides(image: np.ndarray, names: list[str]) -> tuple[np.nda
     """Return the 15 Stokes channels, plus albedo and world normals when present."""
     if image.ndim != 3 or image.shape[2] != len(names):
         raise MitsubaStepError(f"reason=stokes_channel_count shape={getattr(image, 'shape', None)} names={len(names)}")
-    if not np.isfinite(image).all():
-        raise MitsubaStepError("reason=stokes_nonfinite")
+    bad = ~np.isfinite(image)
+    fraction = float(bad.mean()) if bad.size else 0.0
+    if fraction > 0.01:
+        raise MitsubaStepError(f"reason=stokes_nonfinite fraction={fraction:.6g}")
+    if fraction > 0.0:
+        print(f"event=stokes_nonfinite fraction={fraction:.6g} replaced=0", flush=True)
+        image = np.array(image, dtype=np.float32, copy=True)
+        image[bad] = 0.0
     index = {name: position for position, name in enumerate(names)}
     missing = [name for name in CHANNEL_NAMES if name not in index]
     if missing:
@@ -294,6 +304,87 @@ def denoise_stokes_image(
     return denoised
 
 
+def arm_visuals(scene: dict) -> list:
+    """Visual records installed on this scene dict. Empty when the arm is still cubes."""
+    return list(_VISUALS.get(id(scene), []))
+
+
+def _install_visuals(scene: dict, model) -> None:
+    import mitsuba as mi
+
+    from sensor_sim.policy.robot_meshes import arm_visuals as build_visuals
+
+    records = build_visuals(model)
+    groups: dict[str, dict] = {}
+    for record in records:
+        groups.setdefault(
+            record.group,
+            {
+                "type": "shapegroup",
+                "mesh": {
+                    "type": "obj",
+                    "filename": str(_obj_for(record)),
+                    "bsdf": {"type": "diffuse", "reflectance": {"type": "rgb", "value": list(record.rgb)}},
+                },
+            },
+        )
+    for group, plugin in groups.items():
+        scene[group] = plugin
+    for record in records:
+        scene[record.key] = {
+            "type": "instance",
+            "to_world": mi.ScalarTransform4f(),
+            "shapegroup": {"type": "ref", "id": record.group},
+        }
+    _VISUALS[id(scene)] = records
+
+
+def _obj_for(record) -> Path:
+    from sensor_sim.policy.robot_meshes import MESH_DIR
+
+    return MESH_DIR / f"{Path(record.element.filename).stem}.obj"
+
+
+def _write_arm(scene: dict, snapshot: dict, origin: np.ndarray, forward: np.ndarray, *, bound: bool, params=None) -> None:
+    """Write every arm instance. Visuals use ``visual_world``. Cubes stay the fixture path."""
+    import mitsuba as mi
+
+    from sensor_sim.policy.robot_meshes import visual_matrix
+
+    records = _VISUALS.get(id(scene))
+    if records:
+        for record in records:
+            rows = snapshot["link_matrices"].get(record.link)
+            if rows is None:
+                continue
+            hide = record.link == "gripper_frame_link" and _occludes_wrist(rows, origin, forward)
+            if hide:
+                print(f"event=wrist_link_hidden link={record.link} visual={record.key}", flush=True)
+            matrix = visual_matrix(np.asarray(rows, dtype=np.float64), record.element, hide=hide)
+            if bound:
+                key = f"{record.key}.to_world"
+                if key in params:
+                    params[key] = mi.Transform4f(matrix)
+            else:
+                scene[record.key]["to_world"] = mi.ScalarTransform4f(matrix)
+        return
+    for name, rows in snapshot["link_matrices"].items():
+        key = f"dyn_{_sanitize(name)}"
+        if not bound and key not in scene:
+            continue
+        if bound and f"{key}.to_world" not in params:
+            continue
+        matrix = link_cube_matrix(rows)
+        if _occludes_wrist(rows, origin, forward):
+            matrix = _hidden_cube()
+            if not bound:
+                print(f"event=wrist_link_hidden link={name}", flush=True)
+        if bound:
+            params[f"{key}.to_world"] = mi.Transform4f(matrix)
+        else:
+            scene[key]["to_world"] = mi.ScalarTransform4f(matrix)
+
+
 def _install_instance(scene: dict, key: str, bsdf: dict) -> None:
     import mitsuba as mi
 
@@ -327,14 +418,7 @@ def _push_pose(scene: dict, snapshot: dict) -> None:
     origin = np.asarray(wrist["origin_m"], dtype=np.float64)
     forward = np.asarray(wrist["target_m"], dtype=np.float64) - origin
     forward = forward / np.linalg.norm(forward)
-    for name, rows in snapshot["link_matrices"].items():
-        key = f"dyn_{_sanitize(name)}.to_world"
-        if key not in params:
-            continue
-        matrix = link_cube_matrix(rows)
-        if _occludes_wrist(rows, origin, forward):
-            matrix = _hidden_cube()
-        params[key] = mi.Transform4f(matrix)
+    _write_arm(scene, snapshot, origin, forward, bound=True, params=params)
     stem, bar = _t_piece_matrices(np.asarray(snapshot["t_matrix"], dtype=np.float64))
     if "dyn_t_stem.to_world" in params:
         params["dyn_t_stem.to_world"] = mi.Transform4f(stem)

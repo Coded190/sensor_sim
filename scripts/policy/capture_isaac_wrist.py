@@ -24,6 +24,7 @@ import numpy as np
 ROOT = Path("/home/cmoore/sensor_sim")
 OUT = ROOT / "reports/policy/wrist_view"
 USD = ROOT / "reports/scene_interop_audit/work/Kitchen_full_33/roundtrip/preserved/export_scene.usdc"
+VIEW = ROOT / "reports/scene_interop_audit/work/Kitchen_full_33/roundtrip/infinigen_view.json"
 SPP = 64
 APERTURE_MM = 36.0
 
@@ -116,6 +117,11 @@ def _capture() -> dict:
     robot_cfg = copy.deepcopy(SO_ARM101_CFG)
     robot_cfg.prim_path = "/World/Robot"
     robot = Articulation(robot_cfg)
+    from sensor_sim.policy.pose_snapshot import build_snapshot
+    from sensor_sim.policy.scene_artifacts import spawn_isaac
+
+    spawn_pose = build_snapshot(model, 1, physics_step=1, joints=INITIAL_JOINTS)
+    spawn_isaac(sim.stage, np.asarray(spawn_pose["t_matrix"], dtype=np.float64))
     width = WRIST_WIDTH
     height = WRIST_HEIGHT
     fov_deg = WRIST_FOV_DEG
@@ -131,6 +137,22 @@ def _capture() -> dict:
                 focal_length=float(focal),
                 horizontal_aperture=APERTURE_MM,
                 clipping_range=(0.01, 30.0),
+            ),
+        )
+    )
+    view = json.loads(VIEW.read_text(encoding="utf-8"))["camera"]
+    room_width, room_height = [int(value) for value in view.get("resolution", [1280, 720])]
+    room_camera = Camera(
+        CameraCfg(
+            prim_path="/World/SnapshotCamera",
+            update_period=0.0,
+            height=room_height,
+            width=room_width,
+            data_types=["rgb"],
+            spawn=sim_utils.PinholeCameraCfg(
+                focal_length=float(view["lens_mm"]),
+                horizontal_aperture=float(view["sensor_width_mm"]),
+                clipping_range=(0.05, 80.0),
             ),
         )
     )
@@ -195,11 +217,24 @@ def _capture() -> dict:
         white = float((frame.mean(axis=2) > 250).mean())
         print(f"event=isaac_wrist_exposure film_iso={film_iso:g} mean_rgb={mean:.4f} clipped_white={white:.4f}", flush=True)
         chosen = (film_iso, frame, mean, white)
-        if 25.0 <= mean <= 140.0 and white < 0.2:
+        if 50.0 <= mean <= 140.0 and white < 0.2:
             break
     film_iso, frame, mean, white = chosen
     path = OUT / "isaac_wrist_outside.png"
     Image.fromarray(frame, mode="RGB").save(path)
+    shared = ROOT / "reports/policy/shared_artifacts"
+    shared.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(frame, mode="RGB").save(shared / "isaac_wrist.png")
+    room_frame = _room_rgb(sim, room_camera)
+    Image.fromarray(room_frame, mode="RGB").save(shared / "isaac_room.png")
+    print(
+        f"event=isaac_shared wrist={shared / 'isaac_wrist.png'} room={shared / 'isaac_room.png'} "
+        f"film_iso={film_iso:g} spp={SPP}",
+        flush=True,
+    )
+    from render_shared_artifacts import write_sheet
+
+    write_sheet()
     print(f"event=isaac_wrist path={path} film_iso={film_iso:g} mean_rgb={mean:.4f} spp={SPP}", flush=True)
     return {
         "status": "rendered",
@@ -214,6 +249,30 @@ def _capture() -> dict:
         "approach": [float(value) for value in approach],
         "definition": "mean_rgb is the mean of the 8-bit RGB channels. clipped_white is the fraction of pixels whose channel mean is above 250.",
     }
+
+
+def _room_rgb(sim, camera) -> np.ndarray:
+    from sensor_sim.scene_gen.task_scene_connector import pose_wxyz
+
+    view = json.loads(VIEW.read_text(encoding="utf-8"))["camera"]
+    origin = np.asarray(view["origin_m"], dtype=np.float64)
+    # The room session converts the Blender camera to ROS optical.
+    from isaac_room_session import _ros_matrix
+
+    position, quaternion = pose_wxyz(_ros_matrix(view, origin))
+    import torch
+
+    camera.set_world_poses(
+        torch.tensor([position], dtype=torch.float32),
+        torch.tensor([quaternion], dtype=torch.float32),
+        convention="ros",
+    )
+    sim.step(render=True)
+    sim.render()
+    camera.update(1.0 / 120.0)
+    array = camera.data.output["rgb"].detach().cpu().numpy()
+    image = array[0] if array.ndim == 4 else array
+    return np.clip(image[:, :, :3], 0, 255).astype(np.uint8)
 
 
 def main() -> None:

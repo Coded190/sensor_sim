@@ -114,6 +114,90 @@ def polarization_panels(image: np.ndarray) -> dict[str, np.ndarray | float | int
     return panels
 
 
+# Display colors are for the sheet only. The stored panels stay linear.
+# DoLP is clipped to 0–1, the same clip as ``display_gray``.
+_DOLP_STOPS = np.array([0.0, 0.25, 0.5, 0.75, 1.0], dtype=np.float64)
+_DOLP_COLORS = np.array(
+    [
+        [0.02, 0.02, 0.05],
+        [0.12, 0.22, 0.72],
+        [0.05, 0.72, 0.82],
+        [0.95, 0.86, 0.15],
+        [0.86, 0.16, 0.10],
+    ],
+    dtype=np.float64,
+)
+_STOKES_ENDS = {
+    "wrist_s1": (np.array([0.15, 0.35, 0.95]), np.array([0.92, 0.18, 0.12])),
+    "wrist_s2": (np.array([0.55, 0.15, 0.85]), np.array([0.15, 0.75, 0.25])),
+    "wrist_s3": (np.array([0.05, 0.65, 0.70]), np.array([0.95, 0.55, 0.08])),
+}
+_STOKES_ZERO = np.array([0.18, 0.18, 0.18], dtype=np.float64)
+
+
+def display_color(panel: str, values: np.ndarray, *, s_scale: float, aolp_keep: np.ndarray | None = None) -> np.ndarray:
+    """RGB in 0–1 for one polarization panel.
+
+    DoLP uses five stops from black through blue, cyan, and yellow to red.
+    Values outside 0–1 clip to the end stops. AoLP maps ``(-pi/2, pi/2]``
+    onto hue 0–0.75 (red, green, blue) so the two ends stay different.
+    Gated AoLP pixels are black. S1–S3 share ``s_scale``: zero is dark gray,
+    the negative end is the first color of the pair, and the positive end is
+    the second. S1 is blue/red, S2 is purple/green, S3 is teal/orange.
+    """
+    array = np.asarray(values, dtype=np.float64)
+    if panel == "wrist_dolp":
+        rgb = _lerp_stops(np.clip(array, 0.0, 1.0), _DOLP_STOPS, _DOLP_COLORS)
+    elif panel == "wrist_aolp":
+        hue = 0.75 * np.clip((array + np.pi / 2.0) / np.pi, 0.0, 1.0)
+        rgb = _hsv_to_rgb(hue, np.ones_like(hue), np.ones_like(hue))
+        if aolp_keep is not None:
+            rgb[~np.asarray(aolp_keep, dtype=bool)] = 0.0
+    elif panel in _STOKES_ENDS:
+        if not np.isfinite(s_scale) or s_scale <= 0.0:
+            raise PolarizationImageError("reason=panel_scale_zero")
+        signed = np.clip(array / s_scale, -1.0, 1.0)
+        negative, positive = _STOKES_ENDS[panel]
+        weight = np.abs(signed)[..., None]
+        end = np.where(signed[..., None] >= 0.0, positive, negative)
+        rgb = (1.0 - weight) * _STOKES_ZERO + weight * end
+    else:
+        raise PolarizationImageError(f"reason=panel_shape panel={panel}")
+    return np.clip(rgb, 0.0, 1.0).astype(np.float32)
+
+
+def _lerp_stops(values: np.ndarray, stops: np.ndarray, colors: np.ndarray) -> np.ndarray:
+    position = np.clip(np.asarray(values, dtype=np.float64), float(stops[0]), float(stops[-1]))
+    index = np.searchsorted(stops, position, side="right") - 1
+    index = np.clip(index, 0, len(stops) - 2)
+    span = stops[index + 1] - stops[index]
+    local = (position - stops[index]) / np.maximum(span, 1e-12)
+    return (1.0 - local[..., None]) * colors[index] + local[..., None] * colors[index + 1]
+
+
+def _hsv_to_rgb(hue: np.ndarray, saturation: np.ndarray, value: np.ndarray) -> np.ndarray:
+    sector = np.floor(hue * 6.0).astype(np.int32) % 6
+    fraction = hue * 6.0 - np.floor(hue * 6.0)
+    p = value * (1.0 - saturation)
+    q = value * (1.0 - fraction * saturation)
+    t = value * (1.0 - (1.0 - fraction) * saturation)
+    channels = (
+        (value, t, p),
+        (q, value, p),
+        (p, value, t),
+        (p, q, value),
+        (t, p, value),
+        (value, p, q),
+    )
+    rgb = np.empty(hue.shape + (3,), dtype=np.float64)
+    for index, (red, green, blue) in enumerate(channels):
+        mask = sector == index
+        rgb[mask, 0] = red[mask]
+        rgb[mask, 1] = green[mask]
+        rgb[mask, 2] = blue[mask]
+    return rgb
+
+
 def display_gray(panel: str, values: np.ndarray, *, s_scale: float, aolp_keep: np.ndarray | None = None) -> np.ndarray:
     """Grayscale 0–1 image for one labeled panel."""
     array = np.asarray(values, dtype=np.float64)

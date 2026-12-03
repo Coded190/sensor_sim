@@ -3,9 +3,9 @@
 Call chain: this script, Isaac room RGB and ``pose_snapshot``, ``mitsuba_step``,
 ``polarization_image``, ``observation_sync``, ``polarization_video``.
 
-The sample ladder is 16, then 4, then 1. It stops at the first setting whose
-frames-2–8 median ``observation_seconds`` is at or under 1.67 s. Frame 1 is
-startup. SmolVLA is not loaded.
+``--isaac`` is the live loop. SmolVLA is told ``Move the T.`` and the run
+lasts 30 seconds of control time at 16 samples. The eight-frame ladder remains
+the path without ``--isaac``.
 
 ``--fixture`` renders a small dielectric sphere instead of the kitchen, so the
 logging and the video can be checked without the 249 kitchen meshes. The
@@ -15,6 +15,8 @@ default is the kitchen bundle.
 from __future__ import annotations
 
 import argparse
+import os
+import time
 import uuid
 from pathlib import Path
 
@@ -40,7 +42,12 @@ def main() -> None:
     parser.add_argument("--spp", type=int, default=0, help="run one sample count instead of the ladder")
     args = parser.parse_args()
     model = load_urdf(URDF_PATH)
-    physics_step, room_rgb = _sources(args.isaac and not args.fixture)
+    if args.isaac and not args.fixture:
+        try:
+            _run_live(model)
+        finally:
+            os._exit(0)
+    physics_step, room_rgb = _sources(False)
     ladder = (args.spp,) if args.spp else SPP_LADDER
     for spp in ladder:
         run_id = f"wrist-{spp}spp-{uuid.uuid4().hex[:8]}"
@@ -81,6 +88,176 @@ def _scene(model, *, fixture: bool) -> dict:
     if not (BUNDLE / "room_scene_manifest.json").is_file():
         raise SystemExit(f"reason=mitsuba_load_failed path={BUNDLE}")
     return load_kitchen_scene(BUNDLE, GEOMETRY, list(model.links))
+
+
+def _run_live(model) -> None:
+    """Isaac, then the Mitsuba warmup, then SmolVLA for the control window.
+
+    Entry: ``scripts/policy/time_wrist_polarization.py --isaac``.
+    """
+    import uuid
+
+    from sensor_sim.policy.live_loop import run_live
+    from sensor_sim.policy.mitsuba_process import MitsubaProcess
+    from sensor_sim.policy.policy_process import PolicyProcess
+    from sensor_sim.policy.pose_snapshot import INITIAL_JOINTS, build_snapshot_from_links
+    from sensor_sim.policy.scene_artifacts import GPU_LIMIT_MIB, LIVE_SPP, TASK
+    from sensor_sim.policy.time_loop import gpu_used_mib
+    from sensor_sim.scene_gen.robot_kinematics import CONTROLLED_JOINTS
+
+    from isaac_room_session import IsaacRoom, launch
+
+    launch()
+    room = IsaacRoom()
+    run_id = f"live-{uuid.uuid4().hex[:8]}"
+    run_dir = RUNS / run_id
+    log = StepLog(run_dir, run_id)
+    mitsuba = MitsubaProcess(run_dir / "mitsuba")
+    mitsuba.start()
+    state = {"command": None}
+
+    def advance(frame_index, pending):
+        joints = dict(INITIAL_JOINTS) if pending is None else pending
+        step_index = room.hold(joints, teleport=pending is None)
+        measured = room.measured_joints()
+        links = room.link_matrices(model)
+        pose, delta = room.t_pose()
+        return {
+            "frame_index": int(frame_index),
+            "physics_step": step_index,
+            "joints": measured,
+            "link_matrices": links,
+            "t_pose": pose,
+            "t_delta_m": delta,
+            "n_links_updated": len(links),
+        }
+
+    def grab(advanced):
+        snapshot = build_snapshot_from_links(
+            model,
+            advanced["link_matrices"],
+            advanced["t_pose"],
+            frame_index=advanced["frame_index"],
+            physics_step=advanced["physics_step"],
+            joints=advanced["joints"],
+        )
+        room.set_wrist(snapshot["wrist_camera"])
+        room._sim.render()
+        observed = dict(advanced)
+        observed["snapshot"] = snapshot
+        observed["room_rgb"] = room.rgb(advanced["frame_index"])
+        observed["wrist_rgb"] = room.wrist_rgb()
+        return observed
+
+    def render(snapshot, frame_index, frame_dir):
+        return mitsuba.render(snapshot, frame_dir / "wrist_stokes.exr", LIVE_SPP, 7 + int(frame_index))
+
+    print(f"event=live_warmup_start run_id={run_id} spp={LIVE_SPP} task={TASK}", flush=True)
+    warmup_clock = time.perf_counter()
+    initial = advance(0, None)
+    warmed = grab(initial)
+    record_clock = time.perf_counter()
+    _stokes, graph, _render_s = render(warmed["snapshot"], 0, run_dir / "warmup")
+    graph_record_seconds = time.perf_counter() - record_clock
+    if graph != "record":
+        raise SystemExit(f"reason=missing_graph_record graph={graph}")
+    policy = PolicyProcess(run_dir / "policy")
+    ready = policy.start()
+    from sensor_sim.policy.smolvla_batch import build_batch
+    from sensor_sim.policy.polarization_image import polarization_panels
+
+    panels = polarization_panels(_stokes)
+    built = build_batch(
+        room_rgb=warmed["room_rgb"],
+        wrist_rgb=panels["wrist"],
+        joints=np.asarray([warmed["joints"][name] for name in CONTROLLED_JOINTS], dtype=np.float32),
+        panels=panels,
+    )
+    probe = policy.infer(built["batch"], built["polarization"])
+    gpu = gpu_used_mib()
+    warmup_seconds = time.perf_counter() - warmup_clock
+    fields = {
+        "graph_record_seconds": round(graph_record_seconds, 4),
+        "policy_load_seconds": ready.get("policy_load_seconds"),
+        "policy_device": probe.get("policy_device"),
+        "gpu_mem_mib": gpu,
+        "gpu_limit_mib": GPU_LIMIT_MIB,
+        "spp": LIVE_SPP,
+        "task": TASK,
+        "warmup_seconds": round(warmup_seconds, 4),
+    }
+    if gpu > GPU_LIMIT_MIB:
+        log.end("warmup", status="failed", reason="gpu_mem", duration_ms=warmup_seconds * 1000.0, **fields)
+        log.end("run_stop", status="failed", reason="gpu_mem", duration_ms=0.0, n_frames=0, control_seconds=0.0, median_observation_seconds=None, p99_observation_seconds=None)
+        policy.close()
+        mitsuba.close()
+        raise SystemExit(f"reason=gpu_mem gpu_mem_mib={gpu} limit={GPU_LIMIT_MIB}")
+    log.end("warmup", status="succeeded", reason="ok", duration_ms=warmup_seconds * 1000.0, **fields)
+    summary = run_live(
+        log=log,
+        model=model,
+        spp=LIVE_SPP,
+        advance=advance,
+        grab=grab,
+        render=render,
+        policy=policy.infer,
+        command=lambda joints: state.__setitem__("command", joints),
+        gpu_used=gpu_used_mib,
+        sheet_dir=run_dir,
+    )
+    # The next advance reads ``pending`` from run_live, not ``state``.
+    del state
+    _encode(run_dir, summary["n_frames"])
+    policy.close()
+    mitsuba.close()
+    print(
+        f"event=run_stop reason={summary['reason']} n_frames={summary['n_frames']} "
+        f"median_observation_seconds={summary['median_observation_seconds']} "
+        f"p99_observation_seconds={summary['p99_observation_seconds']}",
+        flush=True,
+    )
+
+
+def _attach(path: Path) -> None:
+    import mitsuba as mi
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("", encoding="utf-8")
+    mi.set_log_level(mi.LogLevel.Info)
+    mi.logger().add_appender(mi.StreamAppender(str(path)))
+
+
+def _encode(run_dir: Path, n_frames: int) -> None:
+    import subprocess
+
+    if n_frames <= 0:
+        return
+    video = run_dir / "sheet.mp4"
+    completed = subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-loglevel",
+            "error",
+            "-framerate",
+            "30",
+            "-start_number",
+            "1",
+            "-i",
+            str(run_dir / "frames" / "%d" / "sheet.png"),
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(video),
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        print(f"event=video_encode_failed detail={completed.stderr.decode('utf-8', errors='replace')[:400]}", flush=True)
+    else:
+        print(f"event=sheet_video path={video} playback_fps=30 n_frames={n_frames}", flush=True)
 
 
 def _sources(use_isaac: bool):
