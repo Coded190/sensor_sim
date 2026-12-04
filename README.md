@@ -6,7 +6,15 @@ Phase 0 replicates Mitsuba 3's quickstart, the polarized Cornell box, and the di
 
 The project uses [uv](https://docs.astral.sh/uv/). Mitsuba and Dr.Jit are pinned in `uv.lock`. `uv sync` installs `torch==2.15.0` from the CUDA 13.2 index `https://download.pytorch.org/whl/cu132`, which is the `2.15.0+cu132` wheel. A machine that needs the CPU wheel changes that index URL to `https://download.pytorch.org/whl/cpu` and runs `uv lock` again.
 
-The sensor stack uses two sibling checkouts next to this repo: `../visionsim` and `../src/mitsuba3`. `visionsim` supplies the Cycles transmission and emission passes. The Mitsuba checkout is the 3.9.1 tree with `reuse_graph` on the Stokes integrator. `uv sync` installs both from those paths. The PyPI Mitsuba wheel does not include `reuse_graph`.
+The sensor stack uses two sibling checkouts next to this repo: `../visionsim` and `../src/mitsuba3`. `visionsim` supplies the Cycles transmission and emission passes. The Mitsuba checkout is the 3.9.1 tree with `reuse_graph` on the Stokes integrator. `uv sync` installs both from those paths. The PyPI Mitsuba wheel does not include `reuse_graph`, and `uv sync` fails with Mitsuba not installed when `../src/mitsuba3` is missing.
+
+The fork is the patch `third_party/mitsuba-reuse-graph.patch`, taken from local commit `ade83b1` on top of Mitsuba tag `v3.9.1` (`478e193`). Create the tree before `uv sync`:
+
+```bash
+bash scripts/setup/install_mitsuba_fork.sh
+```
+
+That clones `https://github.com/mitsuba-renderer/mitsuba3.git` at tag `v3.9.1` into `../src/mitsuba3`, applies the patch, initializes the Mitsuba submodules, and runs `uv sync`. The first sync compiles Mitsuba. A later check prints `event=mitsuba_fork_ok` when `m_reuse_graph` is in the tree that `import mitsuba` loaded.
 
 ```bash
 uv sync

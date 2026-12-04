@@ -1,0 +1,741 @@
+diff --git a/include/mitsuba/core/field.h b/include/mitsuba/core/field.h
+index 3589df8..0b3e4a4 100644
+--- a/include/mitsuba/core/field.h
++++ b/include/mitsuba/core/field.h
+@@ -47,6 +47,8 @@ struct field<DeviceType, HostType,
+     const DeviceType& value()  const { return m_scalar; }
+     DeviceType& value() { return m_scalar; }
+     const DeviceType& scalar() const { return m_scalar; }
++    /// Host and device storage are the same object in scalar variants.
++    void refresh_scalar() {}
+     DeviceType* ptr() { return &m_scalar; }
+     field& operator=(const field& f) {
+         m_scalar = f.m_scalar;
+@@ -85,6 +87,8 @@ struct field<DeviceType, HostType,
+     const DeviceType& value()  const { return m_value; }
+     DeviceType& value()  { return m_value; }
+     const HostType& scalar() const { return m_scalar; }
++    /// Copy the device value back to the host scalar without replacing device indices.
++    void refresh_scalar() { m_scalar = dr::slice<HostType>(m_value); }
+     DeviceType* ptr() { return &m_value; }
+     field& operator=(const field& f) {
+         m_value  = f.m_value;
+diff --git a/include/mitsuba/core/keep_index.h b/include/mitsuba/core/keep_index.h
+new file mode 100644
+index 0000000..deed6b9
+--- /dev/null
++++ b/include/mitsuba/core/keep_index.h
+@@ -0,0 +1,101 @@
++#pragma once
++
++#include <tuple>
++#include <utility>
++
++#include <drjit/array.h>
++#include <drjit/array_traverse.h>
++#include <drjit-core/jit.h>
++
++NAMESPACE_BEGIN(mitsuba)
++
++/**
++ * Copy ``src`` into ``dst`` without replacing evaluated DrJit indices.
++ *
++ * A pose update has to change the camera and instance matrices, and the OptiX
++ * handle has to change, while a frozen render keeps reading the same variable
++ * indices. When ``dst`` is already an evaluated array of the same type and
++ * width, the bytes are copied into that allocation. Otherwise ``dst`` takes
++ * ``src`` and is made opaque so the next update can be done in place.
++ */
++template <typename T>
++void keep_index(T &dst, const T &src);
++
++namespace detail {
++
++template <typename Dst, typename Src, size_t... Is>
++void keep_index_tuple(Dst &&dst, Src &&src, std::index_sequence<Is...>) {
++    (keep_index(drjit::get<Is>(dst), drjit::get<Is>(src)), ...);
++}
++
++template <typename T>
++void keep_index_leaf(T &dst, const T &src) {
++    if (!src.index()) {
++        dst = src;
++        return;
++    }
++    dr::eval(src);
++    uint32_t src_index = src.index();
++    bool compatible = dst.index() &&
++                      jit_var_size(dst.index()) == jit_var_size(src_index) &&
++                      jit_var_type(dst.index()) == jit_var_type(src_index) &&
++                      jit_var_state(dst.index()) == VarState::Evaluated;
++    if (!compatible) {
++        dst = src;
++        dr::make_opaque(dst);
++        return;
++    }
++
++    void *dst_ptr = nullptr;
++    uint32_t dst_ref = jit_var_data(dst.index(), &dst_ptr);
++    void *src_ptr = nullptr;
++    uint32_t src_ref = jit_var_data(src_index, &src_ptr);
++    VarInfo info = jit_var_info(dst_ref);
++    jit_memcpy(info.backend, dst_ptr, src_ptr,
++               info.size * jit_type_size(info.type));
++    jit_var_dec_ref(dst_ref);
++    jit_var_dec_ref(src_ref);
++}
++
++} // namespace detail
++
++/**
++ * Point ``field`` back at a stable transform after a parameter write.
++ *
++ * ``SceneParameters`` replaces the traversed transform before
++ * ``parameters_changed`` runs. A frozen kernel still reads the previous
++ * indices, so the new matrix is copied into ``stable`` and the field is
++ * pointed back at that allocation.
++ */
++template <typename Field, typename Transform>
++void restore_stable_transform(Field &field, Transform &stable, bool &ready) {
++    Transform incoming = field.value();
++    incoming.update();
++    if (!ready) {
++        stable = incoming;
++        dr::make_opaque(stable);
++        ready = true;
++    } else {
++        keep_index(stable, incoming);
++    }
++    field.value() = stable;
++    field.refresh_scalar();
++}
++
++template <typename T>
++void keep_index(T &dst, const T &src) {
++    if constexpr (dr::is_jit_v<T> && dr::depth_v<T> == 1) {
++        detail::keep_index_leaf(dst, src);
++    } else if constexpr (dr::is_traversable_v<T>) {
++        auto dst_fields = dr::fields(dst);
++        auto src_fields = dr::fields(src);
++        constexpr size_t count =
++            std::tuple_size_v<std::decay_t<decltype(dst_fields)>>;
++        detail::keep_index_tuple(dst_fields, src_fields,
++                                 std::make_index_sequence<count>{});
++    } else {
++        dst = src;
++    }
++}
++
++NAMESPACE_END(mitsuba)
+diff --git a/include/mitsuba/render/integrator.h b/include/mitsuba/render/integrator.h
+index bb7b779..20d93f1 100644
+--- a/include/mitsuba/render/integrator.h
++++ b/include/mitsuba/render/integrator.h
+@@ -15,6 +15,8 @@
+ #include <mitsuba/render/shape.h>
+ #include <mitsuba/render/medium.h>
+ 
++#include <vector>
++
+ NAMESPACE_BEGIN(mitsuba)
+ 
+ /**
+@@ -486,6 +488,26 @@ protected:
+      */
+     uint32_t m_samples_per_pass;
+ 
++    /// Replay the recorded vectorized render instead of tracing it again.
++    bool m_reuse_graph = false;
++    void *m_graph_recording = nullptr;
++    uint32_t m_graph_inputs = 0;
++    std::vector<uint32_t> m_graph_input_indices;
++    uint32_t m_graph_outputs = 0;
++    uint32_t m_graph_ndim = 0;
++    size_t m_graph_shape[4] = {};
++    uint32_t m_graph_width = 0;
++    uint32_t m_graph_height = 0;
++    uint32_t m_graph_spp = 0;
++    uint32_t m_graph_channels = 0;
++    const void *m_graph_scene = nullptr;
++
++    void clear_recorded_graph();
++    std::vector<uint32_t> graph_inputs(const Scene *scene, const Sensor *sensor) const;
++    bool replay_recorded_graph(const Scene *scene, const Sensor *sensor,
++                               uint32_t width, uint32_t height, uint32_t spp,
++                               uint32_t channels, TensorXf &result);
++
+     MI_TRAVERSE_CB(Base)
+ };
+ 
+diff --git a/src/render/integrator.cpp b/src/render/integrator.cpp
+index beec8fd..58a7d35 100644
+--- a/src/render/integrator.cpp
++++ b/src/render/integrator.cpp
+@@ -1,5 +1,11 @@
+ #include <mutex>
+ #include <atomic>
++#include <string>
++#include <unordered_set>
++#include <utility>
++#include <vector>
++
++#include <drjit-core/jit.h>
+ 
+ #include <drjit/morton.h>
+ #include <mitsuba/core/fwd.h>
+@@ -137,6 +143,9 @@ MI_VARIANT SamplingIntegrator<Float, Spectrum>::SamplingIntegrator(const Propert
+         m_block_size = block_size;
+     }
+ 
++    m_reuse_graph = props.get<bool>("reuse_graph", false);
++    if (m_reuse_graph)
++        Log(Info, "event=reuse_graph_ctor enabled=1");
+     m_samples_per_pass = props.get<uint32_t>("samples_per_pass", (uint32_t) -1);
+     if (m_samples_per_pass != (uint32_t) -1) {
+         Log(Warn, "The 'samples_per_pass' is deprecated, as a poor choice of "
+@@ -146,7 +155,179 @@ MI_VARIANT SamplingIntegrator<Float, Spectrum>::SamplingIntegrator(const Propert
+     }
+ }
+ 
+-MI_VARIANT SamplingIntegrator<Float, Spectrum>::~SamplingIntegrator() { }
++MI_VARIANT SamplingIntegrator<Float, Spectrum>::~SamplingIntegrator() {
++    clear_recorded_graph();
++}
++
++MI_VARIANT void SamplingIntegrator<Float, Spectrum>::clear_recorded_graph() {
++    if (m_graph_recording) {
++        jit_freeze_destroy(static_cast<Recording *>(m_graph_recording));
++        m_graph_recording = nullptr;
++    }
++    m_graph_inputs = 0;
++    for (uint32_t index : m_graph_input_indices)
++        jit_var_dec_ref(index);
++    m_graph_input_indices.clear();
++    m_graph_outputs = 0;
++    m_graph_scene = nullptr;
++}
++
++MI_VARIANT std::vector<uint32_t>
++SamplingIntegrator<Float, Spectrum>::graph_inputs(const Scene *scene,
++                                                  const Sensor *sensor) const {
++    struct Collected {
++        std::vector<uint32_t> indices;
++        std::vector<std::pair<std::string, std::string>> domains;
++    } collected;
++
++    auto callback = [](void *payload, uint64_t index, const char *variant,
++                       const char *domain) {
++        auto *out = static_cast<Collected *>(payload);
++        if (variant && variant[0] && domain && domain[0]) {
++            bool known = false;
++            for (const auto &item : out->domains) {
++                if (item.first == variant && item.second == domain) {
++                    known = true;
++                    break;
++                }
++            }
++            if (!known)
++                out->domains.emplace_back(variant, domain);
++        }
++        uint32_t jit_index = (uint32_t) index;
++        if (!jit_index)
++            return;
++        VarState state = jit_var_state(jit_index);
++        if (state == VarState::Literal || state == VarState::Undefined ||
++            state == VarState::Invalid)
++            return;
++        out->indices.push_back(jit_index);
++    };
++
++    dr::scoped_set_flag traversal(JitFlag::EnableObjectTraversal, true);
++    if (scene)
++        scene->traverse_1_cb_ro(&collected, callback);
++    if (sensor)
++        sensor->traverse_1_cb_ro(&collected, callback);
++
++    // Spectral film conversion reads the global CIE 1931 tables (95 samples).
++    // Those arrays are not part of the scene, so a frozen kernel rejects them
++    // unless they are listed as inputs.
++    if constexpr (is_spectral_v<Spectrum> && dr::is_cuda_v<Float>) {
++        auto tables = detail::get_color_space_tables<dr::CUDAArray<float>>();
++        for (size_t channel = 0; channel < 3; ++channel) {
++            callback(&collected, tables.xyz[channel].index(), "", "");
++            callback(&collected, tables.srgb[channel].index(), "", "");
++        }
++        callback(&collected, tables.d65.index(), "", "");
++    }
++
++    std::unordered_set<const void *> seen;
++    if (scene)
++        seen.insert(scene);
++    if (sensor)
++        seen.insert(sensor);
++    for (const auto &domain : collected.domains) {
++        uint32_t bound = jit_registry_id_bound(domain.first.c_str(),
++                                               domain.second.c_str());
++        std::vector<void *> pointers(bound, nullptr);
++        jit_registry_get_pointers(domain.first.c_str(), domain.second.c_str(),
++                                  pointers.data());
++        for (void *pointer : pointers) {
++            if (!pointer || !seen.insert(pointer).second)
++                continue;
++            static_cast<const drjit::TraversableBase *>(pointer)
++                ->traverse_1_cb_ro(&collected, callback);
++        }
++    }
++
++    std::vector<uint32_t> unique;
++    unique.reserve(collected.indices.size());
++    std::unordered_set<uint32_t> used;
++    for (uint32_t index : collected.indices) {
++        if (used.insert(index).second)
++            unique.push_back(index);
++    }
++
++    bool scheduled = false;
++    for (uint32_t index : unique)
++        scheduled |= (bool) jit_var_schedule(index);
++    if (scheduled)
++        jit_eval();
++
++    std::vector<uint32_t> ready;
++    ready.reserve(unique.size());
++    for (uint32_t index : unique) {
++        if (jit_var_state(index) == VarState::Evaluated)
++            ready.push_back(index);
++    }
++    return ready;
++}
++
++MI_VARIANT bool SamplingIntegrator<Float, Spectrum>::replay_recorded_graph(
++    const Scene *scene, const Sensor *sensor, uint32_t width, uint32_t height,
++    uint32_t spp, uint32_t channels, TensorXf &result) {
++    if (!m_graph_recording)
++        return false;
++    if (m_graph_scene != scene || m_graph_width != width ||
++        m_graph_height != height || m_graph_spp != spp ||
++        m_graph_channels != channels) {
++        clear_recorded_graph();
++        return false;
++    }
++
++    if (m_graph_input_indices.size() != m_graph_inputs || m_graph_outputs != 1 ||
++        m_graph_ndim == 0 || m_graph_ndim > 4) {
++        Log(Info, "event=graph_retrace reason=input_count inputs=%zu expected=%u outputs=%u",
++            m_graph_input_indices.size(), m_graph_inputs, m_graph_outputs);
++        clear_recorded_graph();
++        return false;
++    }
++
++    auto *recording = static_cast<Recording *>(m_graph_recording);
++    if (!jit_freeze_dry_run(recording, m_graph_input_indices.data())) {
++        Log(Info, "event=graph_retrace reason=dry_run");
++        clear_recorded_graph();
++        return false;
++    }
++
++    Timer timer;
++    std::vector<uint32_t> outputs(m_graph_outputs, 0);
++    jit_freeze_replay(recording, m_graph_input_indices.data(), outputs.data());
++    if (m_graph_outputs != 1 || m_graph_ndim == 0 || m_graph_ndim > 4) {
++        for (uint32_t index : outputs)
++            jit_var_dec_ref(index);
++        Log(Info, "event=graph_retrace reason=output_layout outputs=%u",
++            m_graph_outputs);
++        clear_recorded_graph();
++        return false;
++    }
++
++    if constexpr (!dr::is_jit_v<Float>) {
++        for (uint32_t index : outputs)
++            jit_var_dec_ref(index);
++        DRJIT_MARK_USED(timer);
++        return false;
++    } else {
++        Float values;
++        if constexpr (dr::is_diff_v<Float>) {
++            // The replayed index is a JIT variable. Attach it without
++            // treating that raw index as an AD reference.
++            uint64_t attached = ad_var_new(outputs[0]);
++            jit_var_dec_ref(outputs[0]);
++            values = Float::steal(attached);
++        } else {
++            values = Float::steal(outputs[0]);
++        }
++        for (size_t i = 1; i < outputs.size(); ++i)
++            jit_var_dec_ref(outputs[i]);
++        result = TensorXf(std::move(values), m_graph_ndim, m_graph_shape);
++        dr::sync_thread();
++        Log(Info, "event=graph_replay render_seconds=%.4f",
++            (float) timer.value() / 1000.f);
++        return true;
++    }
++}
+ 
+ MI_VARIANT typename SamplingIntegrator<Float, Spectrum>::TensorXf
+ SamplingIntegrator<Float, Spectrum>::render(Scene *scene,
+@@ -305,6 +486,50 @@ SamplingIntegrator<Float, Spectrum>::render(Scene *scene,
+             evaluate = true;
+         }
+ 
++        // Records the kernel launches inside this scope. The destructor aborts
++        // the recording if render_sample throws before jit_freeze_stop.
++        struct GraphRecord {
++            JitBackend backend = JitBackend::None;
++            bool active = false;
++            std::vector<uint32_t> inputs;
++            Timer timer;
++            ~GraphRecord() {
++                if (active)
++                    jit_freeze_abort(backend);
++            }
++        } graph_record;
++
++        if constexpr (dr::is_jit_v<Float>) {
++            // mi.render() asks for a symbolic tensor (evaluate=false) and
++            // launches the kernel afterwards. The freeze window has to include
++            // that launch, so a reuse_graph render evaluates inside this call.
++            if (m_reuse_graph && n_passes == 1 && develop && !evaluate) {
++                Log(Info, "event=reuse_graph force_evaluate=1");
++                evaluate = true;
++            }
++            if (m_reuse_graph)
++                Log(Info,
++                    "event=reuse_graph enabled=1 passes=%u evaluate=%d develop=%d",
++                    n_passes, (int) evaluate, (int) develop);
++            if (m_reuse_graph && n_passes == 1 && evaluate && develop) {
++                TensorXf replayed;
++                if (replay_recorded_graph(scene, sensor, film_size.x(),
++                                          film_size.y(), spp,
++                                          (uint32_t) n_channels, replayed)) {
++                    Log(Info, "Rendering finished. (took %s)",
++                        util::time_string((float) m_render_timer.value(), true));
++                    return replayed;
++                }
++                graph_record.inputs = graph_inputs(scene, sensor);
++                graph_record.backend = dr::backend_v<Float>;
++                jit_freeze_start(graph_record.backend,
++                                 graph_record.inputs.empty() ? nullptr
++                                                             : graph_record.inputs.data(),
++                                 (uint32_t) graph_record.inputs.size());
++                graph_record.active = true;
++            }
++        }
++
+         // Inform the sampler about the passes (needed in vectorized modes)
+         sampler->set_samples_per_wavefront(spp_per_pass);
+ 
+@@ -386,6 +611,56 @@ SamplingIntegrator<Float, Spectrum>::render(Scene *scene,
+ 
+             dr::sync_thread();
+         }
++
++        if (graph_record.active) {
++            float record_seconds = (float) graph_record.timer.value();
++            graph_record.active = false;
++            std::vector<uint32_t> raw_outputs;
++            dr::traverse_1_fn_ro(
++                result, &raw_outputs,
++                [](void *payload, uint64_t index, const char *, const char *) {
++                    uint32_t jit_index = (uint32_t) index;
++                    if (jit_index &&
++                        jit_var_state(jit_index) == VarState::Evaluated) {
++                        static_cast<std::vector<uint32_t> *>(payload)
++                            ->push_back(jit_index);
++                    }
++                });
++            std::vector<uint32_t> outputs;
++            std::unordered_set<uint32_t> seen_outputs;
++            for (uint32_t index : raw_outputs) {
++                if (seen_outputs.insert(index).second)
++                    outputs.push_back(index);
++            }
++            try {
++                m_graph_recording = jit_freeze_stop(
++                    graph_record.backend, outputs.data(),
++                    (uint32_t) outputs.size());
++            } catch (const std::exception &error) {
++                clear_recorded_graph();
++                Log(Warn, "event=graph_retrace reason=stop detail=%s",
++                    error.what());
++                throw;
++            }
++            for (uint32_t index : m_graph_input_indices)
++                jit_var_dec_ref(index);
++            m_graph_input_indices = graph_record.inputs;
++            for (uint32_t index : m_graph_input_indices)
++                jit_var_inc_ref(index);
++            m_graph_inputs = (uint32_t) m_graph_input_indices.size();
++            m_graph_outputs = (uint32_t) outputs.size();
++            m_graph_ndim = (uint32_t) std::min<size_t>(result.shape().size(), 4);
++            for (uint32_t axis = 0; axis < m_graph_ndim; ++axis)
++                m_graph_shape[axis] = result.shape()[axis];
++            m_graph_width = film_size.x();
++            m_graph_height = film_size.y();
++            m_graph_spp = spp;
++            m_graph_channels = (uint32_t) n_channels;
++            m_graph_scene = scene;
++            Log(Info,
++                "event=graph_record render_seconds=%.4f inputs=%u outputs=%u",
++                record_seconds / 1000.f, m_graph_inputs, m_graph_outputs);
++        }
+     }
+ 
+     if (!m_stop && (evaluate || !dr::is_jit_v<Float>))
+diff --git a/src/render/scene_optix.inl b/src/render/scene_optix.inl
+index 40765d9..99ef9f4 100644
+--- a/src/render/scene_optix.inl
++++ b/src/render/scene_optix.inl
+@@ -459,12 +459,29 @@ static void optix_rebuild_accel(
+     // depending on a ray tracing call). The by-value OptixAccel dies with the
+     // Scene, so the callback owns the heap MiOptixSceneState it captures.
+ 
+-    // Prevents the pipeline to be released when updating the scene parameters
+-    if (accel_handle.index())
+-        jit_var_set_callback(accel_handle.index(), nullptr, nullptr);
+-    accel_handle = dr::opaque<UInt64>(s.ias_handle);
++    // A pose rebuild writes the new IAS handle into the existing variable.
++    // Replacing it would change the DrJit index that a frozen kernel reads.
++    // The free callback stays on that index and still owns this heap state.
++    // ``sbt_handle`` is not replaced here: init() publishes it once, and SBT
++    // updates keep that same struct pointer.
++    bool reuse_handle = accel_handle.index() &&
++                        jit_var_size(accel_handle.index()) == 1 &&
++                        jit_var_state(accel_handle.index()) == VarState::Evaluated;
++    if (reuse_handle) {
++        void *ptr = nullptr;
++        uint32_t ref = jit_var_data(accel_handle.index(), &ptr);
++        uint64_t handle = (uint64_t) s.ias_handle;
++        jit_memset_async(JitBackend::CUDA, ptr, 1, (uint32_t) sizeof(uint64_t),
++                         &handle);
++        jit_var_dec_ref(ref);
++    } else {
++        // Prevents the pipeline to be released when updating the scene parameters
++        if (accel_handle.index())
++            jit_var_set_callback(accel_handle.index(), nullptr, nullptr);
++        accel_handle = dr::opaque<UInt64>(s.ias_handle);
++    }
+ 
+-    jit_var_set_callback(
++    if (!reuse_handle) jit_var_set_callback(
+         accel_handle.index(),
+         [](uint32_t /* index */, int should_free, void *payload) {
+             if (should_free) {
+diff --git a/src/sensors/perspective.cpp b/src/sensors/perspective.cpp
+index 1495682..72cb4d6 100644
+--- a/src/sensors/perspective.cpp
++++ b/src/sensors/perspective.cpp
+@@ -2,6 +2,7 @@
+ #include <mitsuba/core/properties.h>
+ #include <mitsuba/core/transform.h>
+ #include <mitsuba/core/bbox.h>
++#include <mitsuba/core/keep_index.h>
+ 
+ NAMESPACE_BEGIN(mitsuba)
+ 
+@@ -144,6 +145,8 @@ public:
+         if (m_to_world.scalar().has_scale())
+             Throw("Scale factors in the camera-to-world transformation are not allowed!");
+ 
++        restore_stable_transform(m_to_world, m_stable_to_world, m_has_stable_to_world);
++
+         m_principal_point_offset = ScalarPoint2f(
+             props.get<ScalarFloat>("principal_point_offset_x", 0.f),
+             props.get<ScalarFloat>("principal_point_offset_y", 0.f)
+@@ -165,36 +168,48 @@ public:
+         if (keys.empty() || string::contains(keys, "to_world")) {
+             if (m_to_world.scalar().has_scale())
+                 Throw("Scale factors in the camera-to-world transformation are not allowed!");
+-            m_to_world = m_to_world.value().update();
++            // The parameter write replaced to_world. Put the new matrix back
++            // into the indices the recorded kernel already reads.
++            restore_stable_transform(m_to_world, m_stable_to_world, m_has_stable_to_world);
+         }
+ 
+         update_camera_transforms();
+     }
+ 
+     void update_camera_transforms() {
+-        m_sample_to_camera = perspective_projection(
++        ProjectiveTransform4f sample_to_camera = perspective_projection(
+             m_film->size(), m_film->crop_size(), m_film->crop_offset(),
+             m_x_fov, Float(m_near_clip), Float(m_far_clip)).inverse();
+ 
+         // Position differentials on the near plane
+-        m_dx = m_sample_to_camera * Point3f(1.f / m_resolution.x(), 0.f, 0.f) -
+-               m_sample_to_camera * Point3f(0.f);
+-        m_dy = m_sample_to_camera * Point3f(0.f, 1.f / m_resolution.y(), 0.f)
+-             - m_sample_to_camera * Point3f(0.f);
++        Vector3f dx = sample_to_camera * Point3f(1.f / m_resolution.x(), 0.f, 0.f) -
++                      sample_to_camera * Point3f(0.f);
++        Vector3f dy = sample_to_camera * Point3f(0.f, 1.f / m_resolution.y(), 0.f)
++                    - sample_to_camera * Point3f(0.f);
+ 
+         /* Precompute some data for importance(). Please
+            look at that function for further details. */
+-        Point3f pmin(m_sample_to_camera * Point3f(0.f, 0.f, 0.f)),
+-                pmax(m_sample_to_camera * Point3f(1.f, 1.f, 0.f));
++        Point3f pmin(sample_to_camera * Point3f(0.f, 0.f, 0.f)),
++                pmax(sample_to_camera * Point3f(1.f, 1.f, 0.f));
+ 
+-        m_image_rect.reset();
+-        m_image_rect.expand(Point2f(pmin.x(), pmin.y()) / pmin.z());
+-        m_image_rect.expand(Point2f(pmax.x(), pmax.y()) / pmax.z());
+-        m_normalization = 1.f / m_image_rect.volume();
++        BoundingBox2f image_rect;
++        image_rect.expand(Point2f(pmin.x(), pmin.y()) / pmin.z());
++        image_rect.expand(Point2f(pmax.x(), pmax.y()) / pmax.z());
++        Float normalization = 1.f / image_rect.volume();
+         m_needs_sample_3 = false;
+ 
++        // Keep the indices that sample_ray reads. A later pose then changes
++        // the values without forcing the path graph to be recorded again.
++        keep_index(m_sample_to_camera, sample_to_camera);
++        keep_index(m_dx, dx);
++        keep_index(m_dy, dy);
++        keep_index(m_x_fov, Float(m_x_fov));
++        keep_index(m_image_rect.min, image_rect.min);
++        keep_index(m_image_rect.max, image_rect.max);
++        keep_index(m_normalization, normalization);
++        keep_index(m_principal_point_offset, m_principal_point_offset);
+         dr::make_opaque(m_sample_to_camera, m_dx, m_dy, m_x_fov,
+-                        m_image_rect, m_normalization, m_principal_point_offset);
++                        m_normalization, m_principal_point_offset);
+     }
+ 
+     std::pair<Ray3f, Spectrum> sample_ray(Float time, Float wavelength_sample,
+@@ -414,6 +429,8 @@ private:
+     Float m_x_fov;
+     Vector3f m_dx, m_dy;
+     Vector2f m_principal_point_offset;
++    std::decay_t<decltype(m_to_world.value())> m_stable_to_world;
++    bool m_has_stable_to_world = false;
+ 
+     MI_TRAVERSE_CB(Base, m_sample_to_camera, m_image_rect,
+                    m_normalization, m_x_fov, m_dx, m_dy,
+diff --git a/src/sensors/thinlens.cpp b/src/sensors/thinlens.cpp
+index 8d0ea54..664dd3d 100644
+--- a/src/sensors/thinlens.cpp
++++ b/src/sensors/thinlens.cpp
+@@ -3,6 +3,7 @@
+ #include <mitsuba/core/transform.h>
+ #include <mitsuba/core/bbox.h>
+ #include <mitsuba/core/warp.h>
++#include <mitsuba/core/keep_index.h>
+ 
+ NAMESPACE_BEGIN(mitsuba)
+ 
+@@ -163,6 +164,8 @@ public:
+         if (m_to_world.scalar().has_scale())
+             Throw("Scale factors in the camera-to-world transformation are not allowed!");
+ 
++        restore_stable_transform(m_to_world, m_stable_to_world, m_has_stable_to_world);
++
+         update_camera_transforms();
+ 
+         m_needs_sample_3 = true;
+@@ -181,35 +184,41 @@ public:
+         if (keys.empty() || string::contains(keys, "to_world")) {
+             if (m_to_world.scalar().has_scale())
+                 Throw("Scale factors in the camera-to-world transformation are not allowed!");
+-            m_to_world = m_to_world.value().update();
++            restore_stable_transform(m_to_world, m_stable_to_world, m_has_stable_to_world);
+         }
+ 
+         update_camera_transforms();
+     }
+ 
+     void update_camera_transforms() {
+-        m_sample_to_camera = perspective_projection(
++        ProjectiveTransform4f sample_to_camera = perspective_projection(
+             m_film->size(), m_film->crop_size(), m_film->crop_offset(),
+             m_x_fov, Float(m_near_clip), Float(m_far_clip)).inverse();
+ 
+         // Position differentials on the near plane
+-        m_dx = m_sample_to_camera * Point3f(1.f / m_resolution.x(), 0.f, 0.f)
+-             - m_sample_to_camera * Point3f(0.f);
+-        m_dy = m_sample_to_camera * Point3f(0.f, 1.f / m_resolution.y(), 0.f)
+-             - m_sample_to_camera * Point3f(0.f);
++        Vector3f dx = sample_to_camera * Point3f(1.f / m_resolution.x(), 0.f, 0.f)
++                    - sample_to_camera * Point3f(0.f);
++        Vector3f dy = sample_to_camera * Point3f(0.f, 1.f / m_resolution.y(), 0.f)
++                    - sample_to_camera * Point3f(0.f);
+ 
+         /* Precompute some data for importance(). Please
+            look at that function for further details. */
+-        Point3f pmin(m_sample_to_camera * Point3f(0.f, 0.f, 0.f)),
+-                pmax(m_sample_to_camera * Point3f(1.f, 1.f, 0.f));
+-
+-        m_image_rect.reset();
+-        m_image_rect.expand(Point2f(pmin.x(), pmin.y()) / pmin.z());
+-        m_image_rect.expand(Point2f(pmax.x(), pmax.y()) / pmax.z());
+-        m_normalization = 1.f / m_image_rect.volume();
+-
+-        dr::make_opaque(m_sample_to_camera, m_dx, m_dy,
+-                        m_x_fov, m_image_rect, m_normalization);
++        Point3f pmin(sample_to_camera * Point3f(0.f, 0.f, 0.f)),
++                pmax(sample_to_camera * Point3f(1.f, 1.f, 0.f));
++
++        BoundingBox2f image_rect;
++        image_rect.expand(Point2f(pmin.x(), pmin.y()) / pmin.z());
++        image_rect.expand(Point2f(pmax.x(), pmax.y()) / pmax.z());
++        Float normalization = 1.f / image_rect.volume();
++
++        keep_index(m_sample_to_camera, sample_to_camera);
++        keep_index(m_dx, dx);
++        keep_index(m_dy, dy);
++        keep_index(m_x_fov, Float(m_x_fov));
++        keep_index(m_image_rect.min, image_rect.min);
++        keep_index(m_image_rect.max, image_rect.max);
++        keep_index(m_normalization, normalization);
++        dr::make_opaque(m_sample_to_camera, m_dx, m_dy, m_x_fov, m_normalization);
+     }
+ 
+     ProjectiveTransform4f projection_transform() const override {
+@@ -385,6 +394,8 @@ private:
+     Float m_normalization;
+     Float m_x_fov;
+     Vector3f m_dx, m_dy;
++    std::decay_t<decltype(m_to_world.value())> m_stable_to_world;
++    bool m_has_stable_to_world = false;
+ };
+ 
+ MI_EXPORT_PLUGIN(ThinLensCamera)
+diff --git a/src/shapes/instance.cpp b/src/shapes/instance.cpp
+index a2add5e..8585fbb 100644
+--- a/src/shapes/instance.cpp
++++ b/src/shapes/instance.cpp
+@@ -1,4 +1,5 @@
+ #include <mitsuba/core/fwd.h>
++#include <mitsuba/core/keep_index.h>
+ #include <mitsuba/core/properties.h>
+ #include <mitsuba/render/fwd.h>
+ #include <mitsuba/render/shape.h>
+@@ -78,6 +79,7 @@ public:
+         m_shape_type = ShapeType::Instance;
+ 
+         dr::make_opaque(m_to_world);
++        restore_stable_transform(m_to_world, m_stable_to_world, m_has_stable_to_world);
+     }
+ 
+     void traverse(TraversalCallback *cb) override {
+@@ -86,7 +88,9 @@ public:
+ 
+     void parameters_changed(const std::vector<std::string> &keys) override {
+         if (keys.empty() || string::contains(keys, "to_world")) {
+-            m_to_world = m_to_world.value().update();
++            // Update a copy, then write the bytes into the existing device
++            // indices. The OptiX IAS is built from the host scalar.
++            restore_stable_transform(m_to_world, m_stable_to_world, m_has_stable_to_world);
+             mark_dirty();
+         }
+         Base::parameters_changed();
+@@ -276,6 +280,8 @@ public:
+     MI_DECLARE_CLASS(Instance)
+ private:
+    ref<ShapeGroup_> m_shapegroup;
++   std::decay_t<decltype(m_to_world.value())> m_stable_to_world;
++   bool m_has_stable_to_world = false;
+ 
+    MI_TRAVERSE_CB(Base, m_shapegroup)
+ };
