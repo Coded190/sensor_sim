@@ -1,0 +1,15 @@
+diff --git a/pyproject.toml b/pyproject.toml
+index 4dca0e1..26946c5 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -50,6 +50,10 @@ logging.level = "INFO"
+ # causing configuration to fail. Allow them to configure anyway.
+ [tool.scikit-build.cmake.define]
+ CMAKE_POLICY_VERSION_MINIMUM = "3.5"
++# sensor_sim compiles these variants. The Stokes renders use
++# cuda_ad_spectral_polarized. Upstream's default list does not include it,
++# and a fresh uv sync would otherwise omit it.
++MI_DEFAULT_VARIANTS = "scalar_rgb,scalar_spectral,cuda_ad_rgb,cuda_ad_mono_polarized,cuda_ad_spectral_polarized"
+ 
+ 
+ [tool.cibuildwheel]

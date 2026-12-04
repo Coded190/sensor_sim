@@ -8,21 +8,13 @@ The project uses [uv](https://docs.astral.sh/uv/). Mitsuba and Dr.Jit are pinned
 
 The sensor stack uses two sibling checkouts next to this repo: `../visionsim` and `../src/mitsuba3`. `uv sync` installs both from those paths. The PyPI Mitsuba wheel does not include `reuse_graph`, and upstream VisionSim does not include the transmission and emission passes. `uv sync` fails when either directory is missing.
 
-The VisionSim passes are `third_party/visionsim-transmission-emission.patch`, the local commit `990c043` on top of upstream `eda2b4b`. Create that tree before `uv sync`. This does not push to `wision-lab/visionsim`:
+Create both sibling trees, apply both patches, and compile with one command. This does not push to `wision-lab/visionsim` or `mitsuba-renderer/mitsuba3`:
 
 ```bash
-bash scripts/setup/install_visionsim_passes.sh
+bash scripts/setup/install_forks.sh
 ```
 
-That clones `https://github.com/wision-lab/visionsim.git` into `../visionsim`, checks out `eda2b4b`, and applies the patch. Success is the line `event=visionsim_passes_ok`.
-
-The fork is the patch `third_party/mitsuba-reuse-graph.patch`, taken from local commit `ade83b1` on top of Mitsuba tag `v3.9.1` (`478e193`). Create the tree before `uv sync`:
-
-```bash
-bash scripts/setup/install_mitsuba_fork.sh
-```
-
-That clones `https://github.com/mitsuba-renderer/mitsuba3.git` at tag `v3.9.1` into `../src/mitsuba3`, applies the patch, initializes the Mitsuba submodules, and runs `uv sync`. The first sync compiles Mitsuba. A later check prints `event=mitsuba_fork_ok` when `m_reuse_graph` is in the tree that `import mitsuba` loaded.
+That script calls `scripts/setup/install_visionsim_passes.sh`, then `scripts/setup/install_mitsuba_fork.sh`. The VisionSim step clones `https://github.com/wision-lab/visionsim.git` into `../visionsim`, checks out `eda2b4b`, and applies `third_party/visionsim-transmission-emission.patch` (local commit `990c043`). The Mitsuba step clones `https://github.com/mitsuba-renderer/mitsuba3.git` at tag `v3.9.1` into `../src/mitsuba3`, applies `third_party/mitsuba-reuse-graph.patch` (local commit `ade83b1` on `478e193`) and `third_party/mitsuba-variants.patch`. The variants patch sets `MI_DEFAULT_VARIANTS` so the build includes `cuda_ad_spectral_polarized`. Upstream's default list does not. The first `uv sync` compiles Mitsuba and can take a long time. The script prints `event=mitsuba_compile_still_running` every 30 seconds while that compile is quiet. Success is `event=visionsim_passes_ok` and then `event=mitsuba_fork_ok`. `event=mitsuba_fork_ok` means `m_reuse_graph` is in the loaded tree and `cuda_ad_spectral_polarized` is in `mi.variants()`.
 
 ```bash
 uv sync
