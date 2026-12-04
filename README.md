@@ -6,7 +6,15 @@ Phase 0 replicates Mitsuba 3's quickstart, the polarized Cornell box, and the di
 
 The project uses [uv](https://docs.astral.sh/uv/). Mitsuba and Dr.Jit are pinned in `uv.lock`. `uv sync` installs `torch==2.15.0` from the CUDA 13.2 index `https://download.pytorch.org/whl/cu132`, which is the `2.15.0+cu132` wheel. A machine that needs the CPU wheel changes that index URL to `https://download.pytorch.org/whl/cpu` and runs `uv lock` again.
 
-The sensor stack uses two sibling checkouts next to this repo: `../visionsim` and `../src/mitsuba3`. `visionsim` supplies the Cycles transmission and emission passes. The Mitsuba checkout is the 3.9.1 tree with `reuse_graph` on the Stokes integrator. `uv sync` installs both from those paths. The PyPI Mitsuba wheel does not include `reuse_graph`, and `uv sync` fails with Mitsuba not installed when `../src/mitsuba3` is missing.
+The sensor stack uses two sibling checkouts next to this repo: `../visionsim` and `../src/mitsuba3`. `uv sync` installs both from those paths. The PyPI Mitsuba wheel does not include `reuse_graph`, and upstream VisionSim does not include the transmission and emission passes. `uv sync` fails when either directory is missing.
+
+The VisionSim passes are `third_party/visionsim-transmission-emission.patch`, the local commit `990c043` on top of upstream `eda2b4b`. Create that tree before `uv sync`. This does not push to `wision-lab/visionsim`:
+
+```bash
+bash scripts/setup/install_visionsim_passes.sh
+```
+
+That clones `https://github.com/wision-lab/visionsim.git` into `../visionsim`, checks out `eda2b4b`, and applies the patch. Success is the line `event=visionsim_passes_ok`.
 
 The fork is the patch `third_party/mitsuba-reuse-graph.patch`, taken from local commit `ade83b1` on top of Mitsuba tag `v3.9.1` (`478e193`). Create the tree before `uv sync`:
 

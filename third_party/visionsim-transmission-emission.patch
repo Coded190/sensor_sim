@@ -1,0 +1,423 @@
+diff --git a/docs/source/sections/blender/groundtruths.rst b/docs/source/sections/blender/groundtruths.rst
+index 58c54db..967015b 100644
+--- a/docs/source/sections/blender/groundtruths.rst
++++ b/docs/source/sections/blender/groundtruths.rst
+@@ -150,6 +150,18 @@ See :doc:`Light Passes <../../tutorials/light-passes>` for rendered examples of
+ 
+ |
+ 
++Transmission and Emission Passes
++--------------------------------
++
++Transmission passes record light that refracts through a surface. Emission records lamps and emissive surfaces. Both are separate from the diffuse and glossy lobes.
++
++- **Transmission Direct, Indirect, and Color:** Same split as the glossy passes. Saved under ``transmission/direct``, ``transmission/indirect``, and ``transmission/color``.
++- **Emission:** One pass, saved under ``emission``.
++
++See :meth:`include_transmission_pass <visionsim.simulate.blender.BlenderService.exposed_include_transmission_pass>` and :meth:`include_emission_pass <visionsim.simulate.blender.BlenderService.exposed_include_emission_pass>`.
++
++|
++
+ Point Maps
+ ----------
+ 
+diff --git a/tests/conftest.py b/tests/conftest.py
+index 5c94d3b..de8adda 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -145,6 +145,8 @@ def cube_dataset(tmp_path_factory, executable) -> Path:
+         client.include_materials()
+         client.include_diffuse_pass()
+         client.include_specular_pass()
++        client.include_transmission_pass()
++        client.include_emission_pass()
+         client.include_points()
+         client.prepare_thermal(device="cpu", bake_samples=4, irradiance_texture_size=64)
+         client.include_thermal(radiance=True, preview=True)
+diff --git a/tests/simulate/test_render.py b/tests/simulate/test_render.py
+index dba3eac..0f1eb98 100644
+--- a/tests/simulate/test_render.py
++++ b/tests/simulate/test_render.py
+@@ -38,6 +38,10 @@ from visionsim.simulate.config import ThermalConfig
+         "specular/direct",
+         "specular/indirect",
+         # "specular/light",
++        "transmission/color",
++        "transmission/direct",
++        "transmission/indirect",
++        "emission",
+         "points",
+         "previews/points",
+         "temperature",
+@@ -96,6 +100,10 @@ def test_id_indices(cube_dataset, id_type):
+         ("specular/direct", ["RGB"]),
+         ("specular/indirect", ["RGB"]),
+         # ("specular/light", ["RGB"]),
++        ("transmission/color", ["RGB"]),
++        ("transmission/direct", ["RGB"]),
++        ("transmission/indirect", ["RGB"]),
++        ("emission", ["RGB"]),
+         ("points", ["RGB"]),
+         ("temperature", ["V"]),
+         ("thermal_radiance", ["V"]),
+@@ -134,6 +142,10 @@ def test_groundtruth_exrs(cube_dataset, subdir, channels):
+         ("specular/direct", (50, 50, 3), False),
+         ("specular/indirect", (50, 50, 3), False),
+         # ("specular/light", (50, 50, 3)),
++        ("transmission/color", (50, 50, 3), False),
++        ("transmission/direct", (50, 50, 3), False),
++        ("transmission/indirect", (50, 50, 3), False),
++        ("emission", (50, 50, 3), False),
+         ("points", (50, 50, 3), False),
+         ("temperature", (50, 50, 1), True),
+         ("thermal_radiance", (50, 50, 1), True),
+diff --git a/tests/test_docstrings.py b/tests/test_docstrings.py
+index 9b59fa6..0fb5bc7 100644
+--- a/tests/test_docstrings.py
++++ b/tests/test_docstrings.py
+@@ -42,6 +42,8 @@ def get_public_members(obj, module=None):
+         (blender.BlenderService.exposed_include_materials, config.MaterialsConfig),
+         (blender.BlenderService.exposed_include_diffuse_pass, config.DiffusePassConfig),
+         (blender.BlenderService.exposed_include_specular_pass, config.SpecularPassConfig),
++        (blender.BlenderService.exposed_include_transmission_pass, config.TransmissionPassConfig),
++        (blender.BlenderService.exposed_include_emission_pass, config.EmissionPassConfig),
+         (blender.BlenderService.exposed_include_points, config.PointsConfig),
+         (blender.BlenderService.exposed_include_thermal, config.ThermalConfig),
+     ],
+diff --git a/visionsim/cli/blender.py b/visionsim/cli/blender.py
+index 021fc7d..cf2ccc0 100644
+--- a/visionsim/cli/blender.py
++++ b/visionsim/cli/blender.py
+@@ -493,6 +493,8 @@ def optimize_rate(
+     probe_config.include_composites = False
+     probe_config.include_diffuse_pass = False
+     probe_config.include_specular_pass = False
++    probe_config.include_transmission_pass = False
++    probe_config.include_emission_pass = False
+     probe_config.include_depths = max_depth is not None
+     probe_config.include_normals = False
+     probe_config.include_segmentations = False
+diff --git a/visionsim/simulate/blender.py b/visionsim/simulate/blender.py
+index 4f5ed35..c381ae6 100644
+--- a/visionsim/simulate/blender.py
++++ b/visionsim/simulate/blender.py
+@@ -664,6 +664,25 @@ class BlenderService(rpyc.Service):
+         db = SqliteDatabase(str(db_path), pragmas=_DEFAULT_PRAGMAS)
+         self._outputs[subpath] = (node, slot, db, camera_defaults)
+ 
++    def _use_gpu_denoiser(self) -> None:
++        """Prefer the GPU OpenImageDenoise device for beauty and light-pass denoising."""
++        cycles = self.scene.cycles
++        compositor = self.scene.render
++        changed = False
++        if hasattr(cycles, "denoising_use_gpu") and not cycles.denoising_use_gpu:
++            cycles.denoising_use_gpu = True
++            changed = True
++        if hasattr(compositor, "compositor_device") and compositor.compositor_device != "GPU":
++            compositor.compositor_device = "GPU"
++            changed = True
++        if changed:
++            self.log.info(
++                "denoise_device event=gpu denoiser=%s cycles_gpu=%s compositor=%s",
++                getattr(cycles, "denoiser", "unknown"),
++                getattr(cycles, "denoising_use_gpu", "missing"),
++                getattr(compositor, "compositor_device", "missing"),
++            )
++
+     def _include_output(
+         self,
+         subpath: str,
+@@ -721,6 +740,7 @@ class BlenderService(rpyc.Service):
+             # "Denoising Albedo" and "Denoising Normal" outputs from the
+             # render layers node. These guide the denoiser and produce
+             # significantly cleaner results than denoising the image alone.
++            self._use_gpu_denoiser()
+             self.view_layer.cycles.denoising_store_passes = True
+             denoise_node = self.tree.nodes.new("CompositorNodeDenoise")
+             self.tree.links.new(source_socket, denoise_node.inputs["Image"])
+@@ -1581,6 +1601,103 @@ class BlenderService(rpyc.Service):
+                 denoise=apply_denoise,
+             )
+ 
++    @require_initialized_service
++    def exposed_include_transmission_pass(
++        self,
++        file_format: FILE_FORMATS = "OPEN_EXR",
++        color_mode: COLOR_MODES = "RGB",
++        exr_codec: EXR_CODECS = "DWAA",
++        bit_depth: Literal[8, 16, 32] = 32,
++        denoise: bool = True,
++    ) -> None:
++        """Sets up Blender compositor to include transmission light passes for rendered images.
++
++        For CYCLES and EEVEE, this includes: Transmission Direct, Transmission Indirect and Transmission Color.
++        Refraction through a dielectric is recorded here instead of in the combined residual.
++
++        Note:
++            When using CYCLES, these extra light passes might be very noisy, especially the indirect ones,
++            as they rely on raytracing. To mitigate this, you can either increase the number of samples, or the threshold in the :meth:`cycles_settings <exposed_cycles_settings>`, or/and use the denoise option.
++
++        Args:
++            file_format (str, optional): Format to save transmission passes as. Defaults to "OPEN_EXR".
++            color_mode (str, optional): Typically one of ('BW', 'RGB', 'RGBA'). Defaults to "RGB".
++            exr_codec (str, optional): Codec used to compress exr file. Only used when ``file_format="OPEN_EXR"``. Defaults to "DWAA".
++            bit_depth (int, optional): Bit depth per channel. Defaults to 32 bits.
++            denoise (bool, optional): If true, apply Cycles denoising to the direct and indirect passes
++                before saving. The colour pass is left undenoised as it is noise-free by nature.
++                Has no effect when not using Cycles. Defaults to True.
++        """
++        if not hasattr(self.view_layer, "use_pass_transmission_direct"):
++            self.log.warning("light_pass event=skip kind=transmission reason=view_layer_flag_missing")
++            return
++
++        full_name = bpy.app.version >= (5, 0, 0)
++        passes = [
++            ("Transmission Direct" if full_name else "TransDir", "transmission/direct", denoise),
++            ("Transmission Indirect" if full_name else "TransInd", "transmission/indirect", denoise),
++            ("Transmission Color" if full_name else "TransCol", "transmission/color", False),
++        ]
++        self.view_layer.use_pass_transmission_direct = True
++        self.view_layer.use_pass_transmission_indirect = True
++        self.view_layer.use_pass_transmission_color = True
++        self.log.info("light_pass event=include kind=transmission denoise=%s", denoise)
++        for pass_name, subpath, apply_denoise in passes:
++            self._include_output(
++                subpath,
++                self.render_layers.outputs[pass_name],
++                label=f"{pass_name} Output",
++                file_format=file_format,
++                color_mode=color_mode,
++                exr_codec=exr_codec,
++                bit_depth=bit_depth,
++                denoise=apply_denoise,
++            )
++
++    @require_initialized_service
++    def exposed_include_emission_pass(
++        self,
++        file_format: FILE_FORMATS = "OPEN_EXR",
++        color_mode: COLOR_MODES = "RGB",
++        exr_codec: EXR_CODECS = "DWAA",
++        bit_depth: Literal[8, 16, 32] = 32,
++        denoise: bool = True,
++    ) -> None:
++        """Sets up Blender compositor to include the emission light pass for rendered images.
++
++        This is the single Cycles/EEVEE emission pass. Lamps and emissive surfaces are recorded
++        here instead of being mixed into the combined residual.
++
++        Note:
++            Emission can still be noisy where it is seen through other surfaces. The denoise option
++            applies to this pass. It has no effect when not using Cycles.
++
++        Args:
++            file_format (str, optional): Format to save the emission pass as. Defaults to "OPEN_EXR".
++            color_mode (str, optional): Typically one of ('BW', 'RGB', 'RGBA'). Defaults to "RGB".
++            exr_codec (str, optional): Codec used to compress exr file. Only used when ``file_format="OPEN_EXR"``. Defaults to "DWAA".
++            bit_depth (int, optional): Bit depth per channel. Defaults to 32 bits.
++            denoise (bool, optional): If true, apply Cycles denoising before saving.
++                Has no effect when not using Cycles. Defaults to True.
++        """
++        if not hasattr(self.view_layer, "use_pass_emit"):
++            self.log.warning("light_pass event=skip kind=emission reason=view_layer_flag_missing")
++            return
++
++        pass_name = "Emission" if bpy.app.version >= (5, 0, 0) else "Emit"
++        self.view_layer.use_pass_emit = True
++        self.log.info("light_pass event=include kind=emission denoise=%s", denoise)
++        self._include_output(
++            "emission",
++            self.render_layers.outputs[pass_name],
++            label=f"{pass_name} Output",
++            file_format=file_format,
++            color_mode=color_mode,
++            exr_codec=exr_codec,
++            bit_depth=bit_depth,
++            denoise=denoise,
++        )
++
+     @require_initialized_service
+     def exposed_include_points(
+         self,
+@@ -2411,6 +2528,8 @@ class BlenderService(rpyc.Service):
+ 
+         if use_denoising is not None:
+             self.scene.cycles.use_denoising = use_denoising
++            if use_denoising:
++                self._use_gpu_denoiser()
+ 
+         if max_samples is not None:
+             self.scene.cycles.samples = max_samples
+diff --git a/visionsim/simulate/blender.pyi b/visionsim/simulate/blender.pyi
+index c7f7a60..e46ff5f 100644
+--- a/visionsim/simulate/blender.pyi
++++ b/visionsim/simulate/blender.pyi
+@@ -736,6 +736,28 @@ class BlenderService(rpyc.Service):
+                 Has no effect when not using Cycles. Defaults to True.
+         """
+ 
++    @require_initialized_service
++    def exposed_include_transmission_pass(
++        self,
++        file_format: FILE_FORMATS = "OPEN_EXR",
++        color_mode: COLOR_MODES = "RGB",
++        exr_codec: EXR_CODECS = "DWAA",
++        bit_depth: Literal[8, 16, 32] = 32,
++        denoise: bool = True,
++    ) -> None:
++        """Sets up Blender compositor to include transmission light passes for rendered images."""
++
++    @require_initialized_service
++    def exposed_include_emission_pass(
++        self,
++        file_format: FILE_FORMATS = "OPEN_EXR",
++        color_mode: COLOR_MODES = "RGB",
++        exr_codec: EXR_CODECS = "DWAA",
++        bit_depth: Literal[8, 16, 32] = 32,
++        denoise: bool = True,
++    ) -> None:
++        """Sets up Blender compositor to include the emission light pass for rendered images."""
++
+     @require_initialized_service
+     def exposed_include_points(
+         self, preview: bool = True, exr_codec: EXR_CODECS = "DWAA", bit_depth: Literal[16, 32] = 32
+@@ -1774,6 +1796,28 @@ class BlenderClient:
+                 Has no effect when not using Cycles. Defaults to True.
+         """
+ 
++    @type_check_only
++    def include_transmission_pass(
++        self,
++        file_format: FILE_FORMATS = "OPEN_EXR",
++        color_mode: COLOR_MODES = "RGB",
++        exr_codec: EXR_CODECS = "DWAA",
++        bit_depth: Literal[8, 16, 32] = 32,
++        denoise: bool = True,
++    ) -> None:
++        """Sets up Blender compositor to include transmission light passes for rendered images."""
++
++    @type_check_only
++    def include_emission_pass(
++        self,
++        file_format: FILE_FORMATS = "OPEN_EXR",
++        color_mode: COLOR_MODES = "RGB",
++        exr_codec: EXR_CODECS = "DWAA",
++        bit_depth: Literal[8, 16, 32] = 32,
++        denoise: bool = True,
++    ) -> None:
++        """Sets up Blender compositor to include the emission light pass for rendered images."""
++
+     @type_check_only
+     def include_points(
+         self, preview: bool = True, exr_codec: EXR_CODECS = "DWAA", bit_depth: Literal[16, 32] = 32
+@@ -2811,6 +2855,28 @@ class BlenderClients(tuple):
+                 Has no effect when not using Cycles. Defaults to True.
+         """
+ 
++    @type_check_only
++    def include_transmission_pass(
++        self,
++        file_format: FILE_FORMATS = "OPEN_EXR",
++        color_mode: COLOR_MODES = "RGB",
++        exr_codec: EXR_CODECS = "DWAA",
++        bit_depth: Literal[8, 16, 32] = 32,
++        denoise: bool = True,
++    ) -> None:
++        """Sets up Blender compositor to include transmission light passes for rendered images."""
++
++    @type_check_only
++    def include_emission_pass(
++        self,
++        file_format: FILE_FORMATS = "OPEN_EXR",
++        color_mode: COLOR_MODES = "RGB",
++        exr_codec: EXR_CODECS = "DWAA",
++        bit_depth: Literal[8, 16, 32] = 32,
++        denoise: bool = True,
++    ) -> None:
++        """Sets up Blender compositor to include the emission light pass for rendered images."""
++
+     @type_check_only
+     def include_points(
+         self, preview: bool = True, exr_codec: EXR_CODECS = "DWAA", bit_depth: Literal[16, 32] = 32
+diff --git a/visionsim/simulate/config.py b/visionsim/simulate/config.py
+index e22d2fe..617d2db 100644
+--- a/visionsim/simulate/config.py
++++ b/visionsim/simulate/config.py
+@@ -144,6 +144,38 @@ class SpecularPassConfig:
+     """If true, apply denoising to the direct and indirect specular passes (Cycles only)"""
+ 
+ 
++@dataclass
++class TransmissionPassConfig:
++    """For more information see :meth:`include_transmission_pass <visionsim.simulate.blender.BlenderService.exposed_include_transmission_pass>`."""
++
++    file_format: FILE_FORMATS = "OPEN_EXR"
++    """File format used to save transmission passes"""
++    color_mode: Literal["BW", "RGB", "RGBA"] = "RGB"
++    """Mode to save transmission passes in: grayscale, color or color+alpha"""
++    exr_codec: EXR_CODECS = "DWAA"
++    """Encoding used to compress EXRs"""
++    bit_depth: Literal[8, 16, 32] = 32
++    """Bit depth used for saving transmission passes"""
++    denoise: bool = True
++    """If true, apply denoising to the direct and indirect transmission passes (Cycles only)"""
++
++
++@dataclass
++class EmissionPassConfig:
++    """For more information see :meth:`include_emission_pass <visionsim.simulate.blender.BlenderService.exposed_include_emission_pass>`."""
++
++    file_format: FILE_FORMATS = "OPEN_EXR"
++    """File format used to save the emission pass"""
++    color_mode: Literal["BW", "RGB", "RGBA"] = "RGB"
++    """Mode to save the emission pass in: grayscale, color or color+alpha"""
++    exr_codec: EXR_CODECS = "DWAA"
++    """Encoding used to compress EXRs"""
++    bit_depth: Literal[8, 16, 32] = 32
++    """Bit depth used for saving the emission pass"""
++    denoise: bool = True
++    """If true, apply denoising to the emission pass (Cycles only)"""
++
++
+ @dataclass
+ class PointsConfig:
+     """For more information see :meth:`include_points <visionsim.simulate.blender.BlenderService.exposed_include_points>`."""
+@@ -323,6 +355,14 @@ class RenderConfig(ConfigIO):
+     """If true, enable specular light pass outputs"""
+     specular_pass: SpecularPassConfig = field(default_factory=SpecularPassConfig)
+     """Specular light passes configuration options"""
++    include_transmission_pass: bool = False
++    """If true, enable transmission light pass outputs"""
++    transmission_pass: TransmissionPassConfig = field(default_factory=TransmissionPassConfig)
++    """Transmission light passes configuration options"""
++    include_emission_pass: bool = False
++    """If true, enable the emission light pass output"""
++    emission_pass: EmissionPassConfig = field(default_factory=EmissionPassConfig)
++    """Emission light pass configuration options"""
+     include_points: bool = False
+     """If true, enable world-space point map outputs"""
+     points: PointsConfig = field(default_factory=PointsConfig)
+@@ -395,6 +435,8 @@ class RenderConfig(ConfigIO):
+             config.include_materials = True
+             config.include_diffuse_pass = True
+             config.include_specular_pass = True
++            config.include_transmission_pass = True
++            config.include_emission_pass = True
+             config.include_points = True
+             config.include_thermal = True
+ 
+diff --git a/visionsim/simulate/job.py b/visionsim/simulate/job.py
+index a0f548b..67918f7 100644
+--- a/visionsim/simulate/job.py
++++ b/visionsim/simulate/job.py
+@@ -101,6 +101,10 @@ def _prepare_render_job(
+         client.include_diffuse_pass(**asdict(config.diffuse_pass))
+     if config.include_specular_pass:
+         client.include_specular_pass(**asdict(config.specular_pass))
++    if config.include_transmission_pass:
++        client.include_transmission_pass(**asdict(config.transmission_pass))
++    if config.include_emission_pass:
++        client.include_emission_pass(**asdict(config.emission_pass))
+     if config.include_points:
+         client.include_points(**asdict(config.points))
+     if config.include_thermal:
