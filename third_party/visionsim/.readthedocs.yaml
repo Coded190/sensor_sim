@@ -1,0 +1,22 @@
+# Read the Docs configuration file
+# See https://docs.readthedocs.io/en/stable/config-file/v2.html for details
+
+# Required
+version: 2
+
+# Set the OS, Python version, and other tools you might need
+build:
+  os: ubuntu-24.04
+  tools:
+    python: "3.14"
+  jobs:
+    install:
+      # Since the install step is overridden, pip is no longer updated automatically.
+      - pip install --upgrade pip
+      # Force torch to use CPU
+      - pip install torch --index-url https://download.pytorch.org/whl/cpu 
+      - pip install . --group docs
+
+# Build documentation in the "docs/" directory with Sphinx
+sphinx:
+   configuration: docs/source/conf.py

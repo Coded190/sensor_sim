@@ -8,7 +8,7 @@ The task id on every run is `place_t`. The room changes. The task does not.
 
 `place_t` places one object, the T, on one mark.
 
-- Prompt, identical in every room and every policy: `Place the T on the mark.`
+- Prompt, identical in every room: `Place the T on the mark.`
 - Object: the same T mesh in every room.
 - Start: drawn from the ±4 cm box around that room's goal. The box is the one recorded in `src/sensor_sim/policy/collect.py`.
 - Goal: one pose per room, position and yaw in that room's frame. The pose is the only placement that changes with the room.
@@ -18,10 +18,8 @@ The task id on every run is `place_t`. The room changes. The task does not.
 | kitchen1 | | | unset |
 | diningroom | | | unset |
 | ultramodern | | | unset |
-| livingroom | | | unset |
-| bathroom | | | unset |
 
-Eval does not start while any goal row is `unset`.
+Eval does not start while any goal row is `unset`. The three values are measured from that room's blend before they are written. The floor is the largest upward face cluster at the lowest height. The support is the largest upward face cluster 0.65 m to 1.20 m above the floor with area at least 0.05 m². The mark lies on that support, inset 5 cm from its boundary. The Franka base stands on the floor, outside the support, with the mark inside 0.80 m of `panda_link0`. A damped least-squares solve must put `panda_hand` 10 cm above the mark with hand +Z down. Goal yaw is the horizontal direction from the base to the mark, in radians in the room frame. A room that does not converge is `reason=unreachable` and stays `unset`. Livingroom and bathroom are not rooms in this experiment.
 
 ### Predicate
 
@@ -37,37 +35,35 @@ The slot predicate in `tasks.py` also requires the object to be attached. `place
 
 ## Scenes
 
-Five rooms. Stokes graph replay has been measured for `kitchen1` only. A room without a measured replay median does not enter the dataset render until that median is written in the table below.
+Three rooms. Stokes graph replay has been measured for `kitchen1` only. A room without a measured replay median does not enter the dataset render until that median is written in the table below.
 
 | Room | What it is | Blend |
 | --- | --- | --- |
 | kitchen1 | Cabinets, counters, and appliances | `reports/multimodal_frames/kitchen1/props/scene.blend` |
 | diningroom | A dining table and chairs | `reports/multimodal_frames/diningroom/props/scene.blend` |
 | ultramodern | A modern open interior | `reports/multimodal_frames/ultramodern/props/scene.blend` |
-| livingroom | LivingRoom 21, upholstered furniture, a different floor plan | `dataset/qualification/asset_realism/source_runs/LivingRoom_full_21_retry/scene.blend` |
-| bathroom | Bathroom 63, tile, a basin, and glass | `dataset/qualification/asset_realism/source_runs/Bathroom_full_63/scene.blend` |
 
-`kitchen_full_33` is another kitchen and is not a room in this experiment. `visionsim_kitchen1` is `kitchen1` under the visionsim asset name and is not a second room. `cube` is a test blend. Bedroom is omitted because the full Bedroom Mitsuba package hit a CUDA out-of-memory error on a 16 GB GPU.
+Livingroom and bathroom were removed so the experiment is these three rooms. `kitchen_full_33` is another kitchen and is not a room in this experiment. `visionsim_kitchen1` is `kitchen1` under the visionsim asset name and is not a second room. `cube` is a test blend. Bedroom is omitted because the full Bedroom Mitsuba package hit a CUDA out-of-memory error on a 16 GB GPU.
 
 ## Franka
 
 The arm is a Franka Panda. State is 8 numbers: 7 arm joints plus one gripper width. The action is 5 numbers, the definition in `src/sensor_sim/policy/arm.py`: a delta in x, y, z, and yaw, plus the absolute gripper width. `PolicyNet` already maps an 8-D state and a 5-D action.
 
-`arm.py` scales the link lengths to a reach of about 0.25 m so the arm fits the 0.6 m Cornell room. These five rooms use published Panda link lengths and the same joint-axis order (Z, Y, Z, Y, Z, Y, Z). The scaled lengths stay in the gray-room model.
+`arm.py` scales the link lengths to a reach of about 0.25 m so the arm fits the 0.6 m Cornell room. These three rooms use the published Panda URDF `panda_arm_hand.urdf` (Isaac Sim `franka_description`) and the same joint-axis order (Z, Y, Z, Y, Z, Y, Z). The scaled lengths stay in the gray-room model. Forward kinematics go through `link_transforms` with `panda_joint1` through `panda_joint7`. The SO-101 names in `CONTROLLED_JOINTS` are not this arm.
 
-Control is 20 Hz. The physics step is 0.002 s (500 Hz), the timestep already set on that MuJoCo model. Episode duration is 5.0 s, so every policy receives 100 control steps. SmolVLA replans every 50 steps, which is two chunks in the episode. ACT's chunk of 8 is replaned until the same 100 steps are filled. The SO-101 rates in `docs/kitchen_policy.md` (120 Hz physics, 30 Hz control, 6 joints) are not this card.
+Control is 20 Hz. The physics step is 0.002 s (500 Hz), the timestep already set on that MuJoCo model. Episode duration is 5.0 s, so ACT receives 100 control steps. ACT's chunk of 8 is replaned until those 100 steps are filled. The SO-101 rates in `docs/kitchen_policy.md` (120 Hz physics, 30 Hz control, 6 joints) are not this card.
 
-The wrist camera is parented to the Franka hand. One offset is used in every room.
+The wrist camera is parented to `panda_hand`. One offset is used in every room. Hand +Z points toward the fingers. The finger joints in the URDF sit at `z=0.0584`. The fingertip plane is the maximum Z of the finger mesh in the hand frame, measured from that mesh.
 
 | Field | Value | status |
 | --- | --- | --- |
-| Parent | Franka hand | |
-| Translation (m) | | unset |
-| Rotation | | unset |
+| Parent | `panda_hand` | |
+| Translation (m) | `(0, 0, fingertip_z - 0.05)` once `fingertip_z` is measured | unset |
+| Rotation | pitch about hand +Y, locked by the kitchen1 still | unset |
 
-Eval does not start while this offset is `unset`.
+The translation is 5 cm back from the fingertip plane toward the wrist. The camera looks along its local -Z, the same Mitsuba convention as `pose_snapshot.py`. The starting pitch aims at a point 5 cm past the fingertips and 8 cm below the finger line. One kitchen1 still checks the mark. If the mark falls outside the central 60% of the 512 film, the pitch changes in 5 degree steps and the centering value is locked for all three rooms. Eval does not start while this offset is `unset`.
 
-SmolVLA's published checkpoint was trained on an SO-101. A SmolVLA run fine-tunes that checkpoint onto this 8-D state and 5-D action. The optimizer cap for SmolVLA is 2,000 steps. The LeRobot default decay is 30,000 steps. The manifest records `optimizer_steps=2000`.
+This experiment does not train SmolVLA. The worker at `scripts/policy/smolvla_worker.py` is not on the card.
 
 ## Locked card
 
@@ -101,11 +97,9 @@ Both conditions come from one Mitsuba render of each frame. The saved frame hold
 
 DoLP and AoLP are not a third condition. They are derived from S1, S2, and S0. Channel formulas for the saved arrays are the ones in `docs/kitchen_policy.md`: spectral copies are averaged, and `S0 <= 1e-4` yields zeros. How a policy uses those arrays is that policy's fusion.
 
-## Per-policy fusion
+## ACT fusion
 
-Each policy fuses inside its own module. The other policy does not import that module. Both policies read the same saved arrays.
-
-### ACT
+ACT is the only policy on this card.
 
 Fusion lives in `src/sensor_sim/policy/nets.py`. `PolicyNet` adds a second image through `fuse`. Those weights start at zero, so the first forward matches the RGB net. For `stokes`, that second stream is this policy's 3-channel map of S1, S2, S3. Each channel is divided by S0, clipped to `[-1, 1]`, then shifted into `[0, 1]`. The stem of that stream is the only new weights. `s0_rgb` sets `use_second=False`.
 
@@ -118,26 +112,13 @@ Call chain:
 3. `PolicyNet.forward` in `nets.py` consumes that pair.
 4. The ACT loss is mean absolute error against the action chunk.
 
-### SmolVLA
-
-Fusion lives in `scripts/policy/smolvla_worker.py`. Room RGB and wrist S0 RGB stay on the frozen SigLIP path. S1, S2, and S3 become extra prefix tokens from a linear projection that exists only in that worker. `train_expert_only` stays true. The projection is created after `set_requires_grad`, so the expert-only freeze does not turn it off. This 16 GB machine does not load those weights. A SmolVLA run requires at least 20 GiB free and `optimizer_steps=2000`.
-
-Call chain:
-
-1. The same saved arrays as ACT.
-2. `smolvla_worker.py` sends room RGB and S0 RGB through SigLIP.
-3. The worker's own projection turns S1, S2, S3 into prefix tokens.
-4. The loss is LeRobot's flow-matching loss on the action chunk.
-
-A later policy adds a section and its own module. It uses this card and these saved arrays.
-
 ## Metrics
 
-Scores are computed per policy and per scene. Policies are not pooled. Episodes are not pooled across scenes before the rate. A higher ACT score than a SmolVLA score is not a sensor result, because the fusion modules differ.
+Scores are computed per scene. Episodes are not pooled across scenes before the rate.
 
 **Success rate.** The fraction of the 20 eval episodes that meet the predicate. One episode is one binary trial.
 
-**Paired difference.** For one policy, one scene, and one seed: the `stokes` success rate minus the `s0_rgb` success rate. The scene score is the mean of seeds 0, 1, and 2. The policy headline is the unweighted mean of the five scene scores. Each room has one vote. A scene with no finished pair is left out of the mean and listed as missing. It is not entered as zero. Every pair has `task_id=place_t`.
+**Paired difference.** For one scene and one seed: the `stokes` success rate minus the `s0_rgb` success rate. The scene score is the mean of seeds 0, 1, and 2. The headline is the unweighted mean of the three scene scores. Each room has one vote. A scene with no finished pair is left out of the mean and listed as missing. It is not entered as zero. Every pair has `task_id=place_t`.
 
 **Final position error.** The median, over the 20 eval episodes, of the last-step position error in meters.
 
@@ -154,37 +135,34 @@ Scores are computed per policy and per scene. Policies are not pooled. Episodes 
 | kitchen1 | 0.390 s | `reports/policy/policy_arrival/spp32/kitchen1/timing.json`, Stokes replay |
 | diningroom | 0.390 s | `kitchen1_stand_in`, replace before that dataset render |
 | ultramodern | 0.390 s | `kitchen1_stand_in`, replace before that dataset render |
-| livingroom | 0.390 s | `kitchen1_stand_in`, replace before that dataset render |
-| bathroom | 0.390 s | `kitchen1_stand_in`, replace before that dataset render |
 
 `dataset_render_s = n_episodes × episode_steps × arrival_s`, with 60 episodes (50 train and 10 validation) and 100 steps. One render stores S0 through S3, so the two conditions do not render twice.
 
 - One scene at 0.390 s: 60 × 100 × 0.390 = 2,340 s (39.0 min).
-- Five scenes: 5 × 2,340 = 11,700 s (3.25 h).
+- Three scenes: 3 × 2,340 = 7,020 s (1.95 h).
 
 This extends the measured per-frame median across every training frame. It is not a timed dataset render. Scene load is assumed to stay outside the steady-state median because the median already drops frame 1.
 
 Eval re-renders, because the arm moves. `eval_render_s = n_checkpoints × 20 × 100 × arrival_s`.
 
-ACT is 5 scenes × 3 seeds × 2 conditions = 30 checkpoints. At 0.390 s per frame: 30 × 20 × 100 × 0.390 = 23,400 s (6.50 h). SmolVLA repeats those 30 checkpoints on the other machine: another 6.50 h of render, plus the policy forward, which this clock excludes.
+ACT is 3 scenes × 3 seeds × 2 conditions = 18 checkpoints. At 0.390 s per frame: 18 × 20 × 100 × 0.390 = 14,040 s (3.90 h). The policy forward is outside this clock.
 
 Training wall clock is not in the repo. Each run logs `event=train policy=... scene=... condition=... seed=... task_id=place_t train_seconds=...`. No GPU-hour figure is claimed for training until that log exists.
 
 The step count is defined so the log can be checked. `src/sensor_sim/policy/train.py` sets `steps = max(8, len(rows) * 40 // 8)` per epoch, and `MAX_RGB_EPOCHS` is 20. The literal 40 is the frame count that function was written with. This experiment's episode is 100 frames, so the budget substitutes 100: `max(8, 50 × 100 // 8) = 625` steps per epoch. Twenty epochs are 12,500 steps per ACT run. Both conditions use that budget. The same function can return before 20 epochs when, from epoch 5 on, the latest loss is above 99% of the minimum of the previous two epochs. That early stop is not part of this card. A run that stops early records the stop in the manifest and does not count as a finished pair.
 
-The 30 ACT runs and their renders are the work scheduled on this 16 GB machine. The 30 SmolVLA runs load only where free VRAM is at least 20 GiB.
+The 18 ACT runs and their renders are the scheduled work. A run waits until some GPU has enough free memory for that step, and it uses the GPU with the most free memory. Another process may keep the rest of that GPU. Frames stay on local disk under `reports/rss_place_t/`. The NAS is not used.
 
 ## Runs
 
-Minimum figure, ACT only. One task, five rooms, both sensor conditions.
+Minimum figure, ACT only. One task, three rooms, both sensor conditions.
 
-1. Five dataset renders, one per room, after that room has a Stokes replay median.
-2. Thirty ACT trains: 5 scenes × 3 seeds × 2 conditions. `task_id` is `place_t` on every train.
-3. Thirty ACT evals, 20 episodes each, the same task.
+1. Three dataset renders, one per room, after that room has a Stokes replay median.
+2. Eighteen ACT trains: 3 scenes × 3 seeds × 2 conditions. `task_id` is `place_t` on every train.
+3. Eighteen ACT evals, 20 episodes each, the same task.
 
 | policy | scenes | seeds | conditions | trains |
 | --- | --- | --- | --- | --- |
-| ACT | 5 | 0, 1, 2 | s0_rgb, stokes | 30 |
-| SmolVLA | 5 | 0, 1, 2 | s0_rgb, stokes | 30 |
+| ACT | 3 | 0, 1, 2 | s0_rgb, stokes | 18 |
 
-Sixty trains is the two-policy experiment. The SmolVLA thirty repeat the ACT card on the larger GPU. The two policies are not pooled. Thirty ACT trains are the minimum that still covers every room and both sensor conditions.
+Eighteen ACT trains are the minimum that still covers every room and both sensor conditions. Nine finished pairs is that minimum. Dropping a room or a seed changes the headline.

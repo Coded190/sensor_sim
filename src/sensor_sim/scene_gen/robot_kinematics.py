@@ -24,6 +24,7 @@ CONTROLLED_JOINTS = (
     "wrist_roll",
     "gripper",
 )
+PANDA_JOINTS = tuple(f"panda_joint{index}" for index in range(1, 8))
 ARM_JOINTS = CONTROLLED_JOINTS[:5]
 TCP_JOINT = "gripper_frame_joint"
 
@@ -74,6 +75,7 @@ class RobotModel:
     collisions: list[MeshElement]
     inertial_origin_m: dict[str, np.ndarray] = field(default_factory=dict)
     children: dict[str, list[Joint]] = field(default_factory=dict)
+    controlled_joint_names: tuple[str, ...] = ()
 
     def joint(self, name: str) -> Joint:
         for item in self.joints:
@@ -82,10 +84,11 @@ class RobotModel:
         raise RobotKinematicsError(f"reason=joint_missing name={name}")
 
     def controlled_positions(self, values: list[float] | np.ndarray) -> dict[str, float]:
+        names = self.controlled_joint_names or CONTROLLED_JOINTS
         array = [float(value) for value in values]
-        if len(array) != len(CONTROLLED_JOINTS):
-            raise RobotKinematicsError(f"reason=joint_width got={len(array)}")
-        return dict(zip(CONTROLLED_JOINTS, array, strict=True))
+        if len(array) != len(names):
+            raise RobotKinematicsError(f"reason=joint_width got={len(array)} expected={len(names)}")
+        return dict(zip(names, array, strict=True))
 
     def link_transforms(self, positions: dict[str, float], base: np.ndarray | None = None) -> dict[str, np.ndarray]:
         """Map each link into the world frame.
@@ -120,15 +123,25 @@ class RobotModel:
         return self.tcp_in_gripper()[:3, :3] @ np.array([0.0, 0.0, 1.0])
 
 
-def load_urdf(path: Path) -> RobotModel:
+def load_urdf(path: Path, *, require_controlled: bool = False) -> RobotModel:
     path = Path(path)
     text = path.read_text(encoding="utf-8")
-    model = parse_urdf(text, path)
+    model = parse_urdf(text, path, require_controlled=require_controlled)
     model.sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
     return model
 
 
-def parse_urdf(text: str, path: Path | None = None) -> RobotModel:
+def controlled_names_for(joint_names: list[str] | set[str]) -> tuple[str, ...]:
+    """Panda joints win when both arms are absent. SO-101 names stay the fallback."""
+    present = set(joint_names)
+    if all(name in present for name in PANDA_JOINTS):
+        return PANDA_JOINTS
+    if all(name in present for name in CONTROLLED_JOINTS):
+        return CONTROLLED_JOINTS
+    return ()
+
+
+def parse_urdf(text: str, path: Path | None = None, *, require_controlled: bool = False) -> RobotModel:
     try:
         root = ET.fromstring(text)
     except ET.ParseError as exc:
@@ -154,9 +167,10 @@ def parse_urdf(text: str, path: Path | None = None) -> RobotModel:
     roots = [name for name in links if name not in child_links]
     if len(roots) != 1:
         raise RobotKinematicsError(f"reason=root_count roots={roots}")
-    for name in CONTROLLED_JOINTS:
-        if name not in names:
-            raise RobotKinematicsError(f"reason=controlled_joint_missing name={name}")
+    if require_controlled:
+        for name in CONTROLLED_JOINTS:
+            if name not in names:
+                raise RobotKinematicsError(f"reason=controlled_joint_missing name={name}")
     visuals: list[MeshElement] = []
     collisions: list[MeshElement] = []
     inertial_origin_m: dict[str, np.ndarray] = {}
@@ -180,6 +194,7 @@ def parse_urdf(text: str, path: Path | None = None) -> RobotModel:
         collisions=collisions,
         inertial_origin_m=inertial_origin_m,
         children=children_of,
+        controlled_joint_names=controlled_names_for(names),
     )
     return model
 
@@ -248,7 +263,10 @@ def deterministic_configurations(model: RobotModel) -> list[list[float]]:
 
     The default matches ``SO_ARM101_CFG.init_state.joint_pos``. The fractions
     are 0.2, 0.4, 0.6, 0.8, and 1.0 of the closed interval from lower to upper.
+    A Panda model raises ``reason=so101_pose`` because that six-number pose is not its home.
     """
+    if model.controlled_joint_names != CONTROLLED_JOINTS:
+        raise RobotKinematicsError("reason=so101_pose")
     default = [0.0, 0.0, 0.0, 1.57, 0.0, 0.0]
     poses = [default]
     for fraction in (0.2, 0.4, 0.6, 0.8, 1.0):

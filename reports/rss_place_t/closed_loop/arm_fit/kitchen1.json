@@ -1,0 +1,7 @@
+{
+  "scene": "kitchen1",
+  "gripper_fit_m": 0.015906657470865296,
+  "arm_fit_median_m": 0.011487883887208542,
+  "passed": 1,
+  "joints_source": "fit_place_t_base"
+}

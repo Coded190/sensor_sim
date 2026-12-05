@@ -25,6 +25,7 @@ CUBE_HALF_M = 0.02
 T_TILT_RAD = np.deg2rad(60.0)
 _BOUND: dict[int, tuple] = {}
 _VISUALS: dict[int, list] = {}
+_TEE_MESH: set[int] = set()
 
 
 class MitsubaStepError(RuntimeError):
@@ -32,8 +33,19 @@ class MitsubaStepError(RuntimeError):
 
 
 def source_mitsuba_build(module_file: str) -> bool:
-    """True when this process imported the local Mitsuba source tree."""
-    return "src/mitsuba3" in module_file.replace("\\", "/")
+    """True when this process imported the local Mitsuba source tree.
+
+    An editable install loads a ``site-packages`` extension. ``direct_url.json``
+    still names ``src/mitsuba3`` for that install.
+    """
+    path = module_file.replace("\\", "/")
+    if "src/mitsuba3" in path:
+        return True
+    dist = Path(module_file).resolve().parent.parent / "mitsuba-3.9.1.dist-info" / "direct_url.json"
+    if not dist.is_file():
+        return False
+    url = json.loads(dist.read_text(encoding="utf-8")).get("url", "")
+    return "src/mitsuba3" in url.replace("\\", "/")
 
 
 GUIDE_AOV = "albedo:albedo,sh_normal:sh_normal"
@@ -76,9 +88,9 @@ def load_kitchen_scene(bundle: Path, geometry_dir: Path, link_names: list[str]) 
     """Build the kitchen dict once and add the arm meshes, the ceiling panel, and the T."""
     import mitsuba as mi
 
+    from sensor_sim.policy.franka_placement import PANDA_URDF
     from sensor_sim.policy.scene_artifacts import add_ceiling_panel
     from sensor_sim.scene_gen.robot_kinematics import load_urdf
-    from sensor_sim.scene_gen.start_state import URDF_PATH
     from sensor_sim.scene_gen.usd_to_mitsuba import build_scene_dict
 
     bundle = Path(bundle)
@@ -88,14 +100,14 @@ def load_kitchen_scene(bundle: Path, geometry_dir: Path, link_names: list[str]) 
         scene = build_scene_dict(manifest, bundle, Path(geometry_dir), variant=VARIANT, recorded_unbound=unbound)
     except Exception as exc:
         raise MitsubaStepError(f"reason=mitsuba_load_failed detail={exc}") from exc
-    ensure_dynamic(scene, link_names, model=load_urdf(URDF_PATH))
+    ensure_dynamic(scene, link_names, model=load_urdf(PANDA_URDF), urdf_path=PANDA_URDF)
     add_ceiling_panel(scene)
     enable_reuse_graph(scene, mi.__file__)
     enable_denoise_guides(scene)
     return scene
 
 
-def ensure_dynamic(scene: dict, link_names: list[str], model=None) -> None:
+def ensure_dynamic(scene: dict, link_names: list[str], model=None, urdf_path=None) -> None:
     """Add the T cubes, and the arm visuals when ``model`` is given.
 
     Without a model, each name in ``link_names`` stays a gray cube. That path
@@ -109,7 +121,7 @@ def ensure_dynamic(scene: dict, link_names: list[str], model=None) -> None:
     # colored but its diffuse lobe does not polarize.
     copper = {"type": "conductor", "material": "Cu"}
     if model is not None and id(scene) not in _VISUALS:
-        _install_visuals(scene, model)
+        _install_visuals(scene, model, urdf_path=urdf_path)
     elif model is None and id(scene) not in _VISUALS:
         gray = {"type": "diffuse", "reflectance": {"type": "rgb", "value": [0.7, 0.7, 0.7]}}
         for name in link_names:
@@ -145,9 +157,14 @@ def apply_snapshot(scene: dict, snapshot: dict) -> dict:
         forward = np.asarray(wrist["target_m"], dtype=np.float64) - origin
         forward = forward / np.linalg.norm(forward)
         _write_arm(scene, snapshot, origin, forward, bound=False)
-        stem, bar = _t_piece_matrices(np.asarray(snapshot["t_matrix"], dtype=np.float64))
-        scene["dyn_t_stem"]["to_world"] = mi.ScalarTransform4f(stem)
-        scene["dyn_t_bar"]["to_world"] = mi.ScalarTransform4f(bar)
+        pose = np.asarray(snapshot["t_matrix"], dtype=np.float64)
+        if id(scene) in _TEE_MESH:
+            scene["dyn_t_stem"]["to_world"] = mi.ScalarTransform4f(pose)
+            scene["dyn_t_bar"]["to_world"] = mi.ScalarTransform4f(_hidden_cube())
+        else:
+            stem, bar = _t_piece_matrices(pose)
+            scene["dyn_t_stem"]["to_world"] = mi.ScalarTransform4f(stem)
+            scene["dyn_t_bar"]["to_world"] = mi.ScalarTransform4f(bar)
         _push_pose(scene, snapshot)
     except MitsubaStepError:
         raise
@@ -174,8 +191,29 @@ def load_bound_scene(scene: dict):
     return loaded
 
 
+def enable_distance_aov(scene: dict) -> None:
+    """Append a depth AOV. The channel name on the film is ``depth.T``."""
+    integrator = scene.get("integrator")
+    nested = integrator.get("integrator") if isinstance(integrator, dict) else None
+    if not isinstance(nested, dict) or nested.get("type") != "aov":
+        raise MitsubaStepError("reason=distance_missing")
+    aovs = str(nested.get("aovs", ""))
+    if "depth:depth" not in aovs.split(","):
+        nested["aovs"] = f"{aovs},depth:depth" if aovs else "depth:depth"
+    print("event=distance_aov enabled=1 channel=depth.T", flush=True)
+
+
 def render_wrist(scene: dict, exr_path: Path, spp: int, seed: int) -> np.ndarray:
     """Render the already loaded scene, denoise, and write the EXR."""
+    return render_wrist_products(scene, exr_path, spp, seed)["stokes"]
+
+
+def render_wrist_products(scene: dict, exr_path: Path, spp: int, seed: int) -> dict:
+    """Denoised 15-channel Stokes film plus ``depth.T`` when the AOV is enabled.
+
+    ``distance_m`` is None when the loaded integrator has no depth channel.
+    The closed loop treats that as ``reason=distance_missing``.
+    """
     import mitsuba as mi
 
     try:
@@ -183,8 +221,12 @@ def render_wrist(scene: dict, exr_path: Path, spp: int, seed: int) -> np.ndarray
             load_bound_scene(scene)
         loaded, _params = _BOUND[id(scene)]
         mi.set_log_level(mi.LogLevel.Info)
-        image = np.array(mi.render(loaded, spp=int(spp), seed=int(seed)))
-        denoised = denoise_wrist_render(loaded, image)
+        raw = np.array(mi.render(loaded, spp=int(spp), seed=int(seed)))
+        names = film_channel_names(loaded)
+        distance = None
+        if "depth.T" in names:
+            distance = np.asarray(raw[:, :, names.index("depth.T")], dtype=np.float64)
+        denoised = denoise_wrist_render(loaded, raw)
     except MitsubaStepError:
         raise
     except Exception as exc:
@@ -194,7 +236,12 @@ def render_wrist(scene: dict, exr_path: Path, spp: int, seed: int) -> np.ndarray
         raise MitsubaStepError(f"reason=mitsuba_reload_failed detail={exc}") from exc
     Path(exr_path).parent.mkdir(parents=True, exist_ok=True)
     mi.Bitmap(np.ascontiguousarray(denoised, dtype=np.float32), channel_names=list(CHANNEL_NAMES)).write(str(exr_path))
-    return denoised
+    print(
+        f"event=wrist_products spp={int(spp)} seed={int(seed)} "
+        f"stokes={tuple(denoised.shape)} distance={None if distance is None else tuple(distance.shape)}",
+        flush=True,
+    )
+    return {"stokes": denoised, "distance_m": distance}
 
 
 def film_channel_names(loaded) -> list[str]:
@@ -309,12 +356,13 @@ def arm_visuals(scene: dict) -> list:
     return list(_VISUALS.get(id(scene), []))
 
 
-def _install_visuals(scene: dict, model) -> None:
+def _install_visuals(scene: dict, model, urdf_path=None) -> None:
     import mitsuba as mi
 
     from sensor_sim.policy.robot_meshes import arm_visuals as build_visuals
+    from sensor_sim.scene_gen.start_state import URDF_PATH
 
-    records = build_visuals(model)
+    records = build_visuals(model, urdf_path=URDF_PATH if urdf_path is None else Path(urdf_path))
     groups: dict[str, dict] = {}
     for record in records:
         groups.setdefault(
@@ -385,6 +433,108 @@ def _write_arm(scene: dict, snapshot: dict, origin: np.ndarray, forward: np.ndar
             scene[key]["to_world"] = mi.ScalarTransform4f(matrix)
 
 
+def install_tee_mesh(scene: dict, obj_path: Path) -> None:
+    """Replace the T cubes with one instance of the centered setup mesh."""
+    import mitsuba as mi
+
+    copper = {"type": "conductor", "material": "Cu"}
+    scene["grp_dyn_t_stem"] = {
+        "type": "shapegroup",
+        "mesh": {"type": "obj", "filename": str(obj_path), "face_normals": True, "bsdf": copper},
+    }
+    scene["dyn_t_stem"] = {
+        "type": "instance",
+        "to_world": mi.ScalarTransform4f(),
+        "shapegroup": {"type": "ref", "id": "grp_dyn_t_stem"},
+    }
+    if "dyn_t_bar" in scene:
+        scene["dyn_t_bar"]["to_world"] = mi.ScalarTransform4f(_hidden_cube())
+    _TEE_MESH.add(id(scene))
+    print(f"event=mitsuba_t mesh={obj_path} instance=dyn_t_stem", flush=True)
+
+
+def clone_rgb_scene(scene: dict) -> dict:
+    """A path-traced copy. Stereo, iToF, and events render this scene, not the Stokes film."""
+    import copy
+
+    cloned = copy.deepcopy(scene)
+    path = {"type": "path"}
+    integrator = {"type": "aov", "aovs": "depth:depth,albedo:albedo", "integrator": path}
+    if scene.get("integrator", {}).get("reuse_graph"):
+        integrator["reuse_graph"] = True
+    cloned["integrator"] = integrator
+    if id(scene) in _TEE_MESH:
+        _TEE_MESH.add(id(cloned))
+    return cloned
+
+
+def rgb_channel_map(width: int, aov: list[str]) -> dict[str, int]:
+    """Map Mitsuba channel names onto a developed RGB film.
+
+    ``aov_names()`` lists ``integrator.R/G/B/A`` plus the requested AOVs. An
+    ``hdrfilm`` with ``pixel_format=rgb`` stores RGB, not the alpha channel, so
+    a 7-wide image is RGB, ``depth.T``, and three albedo channels.
+    """
+    names = [str(name) for name in aov]
+    if width == len(names):
+        return {name: index for index, name in enumerate(names)}
+    if width == 3 + len(names):
+        return {name: 3 + index for index, name in enumerate(names)} | {"R": 0, "G": 1, "B": 2}
+    without_alpha = [name for name in names if name != "integrator.A"]
+    if width == len(without_alpha):
+        return {name: index for index, name in enumerate(without_alpha)}
+    extras = [name for name in names if not name.startswith("integrator.")]
+    if width == 3 + len(extras):
+        return {name: 3 + index for index, name in enumerate(extras)} | {"R": 0, "G": 1, "B": 2}
+    mapped = {"R": 0, "G": 1, "B": 2}
+    if "depth.T" in names and width > 3:
+        mapped["depth.T"] = 3
+    return mapped
+
+
+def render_rgb_products(scene: dict, spp: int, seed: int) -> dict:
+    """RGB, depth, and albedo from the path-traced wrist scene."""
+    import mitsuba as mi
+
+    try:
+        if id(scene) not in _BOUND:
+            load_bound_scene(scene)
+        loaded, _params = _BOUND[id(scene)]
+        raw = np.array(mi.render(loaded, spp=int(spp), seed=int(seed)))
+        aov = [str(name) for name in loaded.integrator().aov_names()]
+        channels = rgb_channel_map(int(raw.shape[-1]), aov)
+        print(
+            f"event=rgb_channels width={raw.shape[-1]} "
+            + " ".join(f"{name}={index}" for name, index in channels.items()),
+            flush=True,
+        )
+    except MitsubaStepError:
+        raise
+    except Exception as exc:
+        text = str(exc).lower()
+        if "out of memory" in text or "outofmemory" in text:
+            raise MitsubaStepError(f"reason=mitsuba_oom detail={exc}") from exc
+        raise MitsubaStepError(f"reason=mitsuba_reload_failed detail={exc}") from exc
+    rgb = np.asarray(raw[:, :, :3], dtype=np.float64)
+    distance = np.asarray(raw[:, :, channels["depth.T"]], dtype=np.float64) if "depth.T" in channels else None
+    if all(name in channels for name in ALBEDO_NAMES):
+        albedo = np.mean([raw[:, :, channels[name]] for name in ALBEDO_NAMES], axis=0)
+    else:
+        albedo = np.clip(rgb.mean(axis=-1), 0.0, 1.0)
+        print("event=rgb_albedo source=rgb_mean", flush=True)
+    print(
+        f"event=rgb_products spp={int(spp)} seed={int(seed)} rgb={tuple(rgb.shape)} "
+        f"distance={None if distance is None else tuple(distance.shape)}",
+        flush=True,
+    )
+    return {
+        "rgb": rgb.astype(np.float32),
+        "distance_m": None if distance is None else distance.astype(np.float64),
+        "albedo": np.asarray(albedo, dtype=np.float64),
+        "intensity": rgb.mean(axis=-1).astype(np.float64),
+    }
+
+
 def _install_instance(scene: dict, key: str, bsdf: dict) -> None:
     import mitsuba as mi
 
@@ -419,7 +569,12 @@ def _push_pose(scene: dict, snapshot: dict) -> None:
     forward = np.asarray(wrist["target_m"], dtype=np.float64) - origin
     forward = forward / np.linalg.norm(forward)
     _write_arm(scene, snapshot, origin, forward, bound=True, params=params)
-    stem, bar = _t_piece_matrices(np.asarray(snapshot["t_matrix"], dtype=np.float64))
+    pose = np.asarray(snapshot["t_matrix"], dtype=np.float64)
+    if id(scene) in _TEE_MESH:
+        stem = pose
+        bar = _hidden_cube()
+    else:
+        stem, bar = _t_piece_matrices(pose)
     if "dyn_t_stem.to_world" in params:
         params["dyn_t_stem.to_world"] = mi.Transform4f(stem)
     if "dyn_t_bar.to_world" in params:

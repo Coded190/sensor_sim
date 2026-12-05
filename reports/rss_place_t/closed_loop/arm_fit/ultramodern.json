@@ -1,0 +1,7 @@
+{
+  "scene": "ultramodern",
+  "gripper_fit_m": 0.00965922914692332,
+  "arm_fit_median_m": 0.008005457618152703,
+  "passed": 1,
+  "joints_source": "fit_place_t_base"
+}

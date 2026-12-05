@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Install the VisionSim tree that contains the Cycles transmission and emission passes.
 #
-# uv sync reads ../visionsim. That directory is not in the sensor_sim git repo,
-# and the passes are not on wision-lab/visionsim. This script clones that
-# upstream at eda2b4b and applies third_party/visionsim-transmission-emission.patch.
+# uv sync reads third_party/visionsim. That tree is in this repo and already
+# contains the transmission and emission passes. If it is absent, this script
+# clones wision-lab/visionsim at eda2b4b and applies
+# third_party/visionsim-transmission-emission.patch.
 # It does not push anywhere and it does not run uv sync.
 #
 # A full git clone prints little until the pack finishes, and a credential
@@ -16,7 +17,7 @@ export GIT_TERMINAL_PROMPT=0
 export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new}"
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-DEST="${VISIONSIM_ROOT:-"$ROOT/../visionsim"}"
+DEST="${VISIONSIM_ROOT:-"$ROOT/third_party/visionsim"}"
 PATCH="$ROOT/third_party/visionsim-transmission-emission.patch"
 BASE="eda2b4bb3f578562cefa7e449f6845375d58e41f"
 REMOTE="https://github.com/wision-lab/visionsim.git"
@@ -54,7 +55,7 @@ if [[ ! -f "$PATCH" ]]; then
   exit 1
 fi
 
-if [[ ! -d "$DEST/.git" ]]; then
+if [[ ! -d "$DEST/.git" && ! -f "$DEST/visionsim/simulate/config.py" ]]; then
   mkdir -p "$(dirname "$DEST")"
   echo "event=visionsim_clone_start dest=$DEST"
   pulse_start "event=visionsim_clone_still_running dest=$DEST"

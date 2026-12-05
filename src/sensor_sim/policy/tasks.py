@@ -50,7 +50,20 @@ def success(task: str, family: str, radius: float, poses: list[dict]) -> bool:
         if len(tail) < HOLD_FRAMES:
             return False
         return all(pose["attached"] and float(pose["position"][2]) >= radius + LIFT_M for pose in tail)
+    if task == "place_t":
+        return place_t_episode_success(poses[-1])
     raise ValueError(f"unknown task {task}")
+
+
+def place_t_episode_success(last: dict) -> bool:
+    """Last of 100 control steps. The T is released, so the gripper must be open.
+
+    Position error is ``||position - goal||`` in meters. Yaw error is the
+    absolute wrapped angle. Attachment is not required.
+    """
+    position_error = float(np.linalg.norm(np.asarray(last["position"], dtype=np.float64) - np.asarray(last["goal"], dtype=np.float64)))
+    yaw_error = abs(float((float(last["yaw"]) - float(last["goal_yaw"]) + np.pi) % (2.0 * np.pi) - np.pi))
+    return position_error <= POSITION_TOLERANCE_M and yaw_error <= YAW_TOLERANCE_RAD and bool(last["gripper_open"])
 
 
 def _clip_delta(current: np.ndarray, target: np.ndarray) -> np.ndarray:

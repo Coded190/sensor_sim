@@ -1,4 +1,5 @@
 .venv/
+.vendor/
 outputs/
 __pycache__/
 *.py[cod]

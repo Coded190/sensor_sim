@@ -2,8 +2,8 @@
 # Install the Mitsuba 3.9.1 tree that contains reuse_graph and the CUDA
 # polarized variants.
 #
-# uv sync reads ../src/mitsuba3. That directory is not in the sensor_sim git
-# repo. This script clones tag v3.9.1, applies
+# uv sync reads third_party/mitsuba3, which is the patched tree in this repo.
+# If that tree is absent, this script clones tag v3.9.1 and applies
 # third_party/mitsuba-reuse-graph.patch and third_party/mitsuba-variants.patch,
 # then runs uv sync, which compiles the tree into .venv.
 #
@@ -22,11 +22,16 @@
 #   submodules when the DrJit cmake-defaults directory is missing.
 # - uv sync -v streams the compiler log. Without -v, uv hides it until the
 #   Mitsuba build finishes.
+# - CUDA_VISIBLE_DEVICES is cleared for the compile. nanobind stubgen imports
+#   Mitsuba, and a visible GPU makes that process spin in the CUDA shutdown.
+# - A CMake cache whose ninja binary is gone is deleted. uv would otherwise
+#   reuse it and fail the rebuild.
+# - The import check requires direct_url.json to point at this source tree and
+#   requires reuse_graph in libmitsuba.so. A PyPI wheel has neither.
 #
 # Layout after a successful run:
-#   <parent>/sensor_sim
-#   <parent>/src/mitsuba3
-#   <parent>/visionsim          (required before uv sync; install_forks.sh clones it)
+#   sensor_sim/third_party/mitsuba3
+#   sensor_sim/third_party/visionsim   (required before uv sync)
 
 set -euo pipefail
 
@@ -34,7 +39,7 @@ export GIT_TERMINAL_PROMPT=0
 export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new}"
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-DEST="${MITSUBA_SRC:-"$ROOT/../src/mitsuba3"}"
+DEST="${MITSUBA_SRC:-"$ROOT/third_party/mitsuba3"}"
 PATCH="$ROOT/third_party/mitsuba-reuse-graph.patch"
 VARIANT_PATCH="$ROOT/third_party/mitsuba-variants.patch"
 TAG="v3.9.1"
@@ -74,12 +79,12 @@ if [[ ! -f "$PATCH" || ! -f "$VARIANT_PATCH" ]]; then
   exit 1
 fi
 
-if [[ ! -d "$ROOT/../visionsim/visionsim" ]]; then
-  echo "event=visionsim_missing detail=run_install_forks_sh_first path=$ROOT/../visionsim" >&2
+if [[ ! -d "$ROOT/third_party/visionsim/visionsim" && ! -d "$ROOT/../visionsim/visionsim" ]]; then
+  echo "event=visionsim_missing detail=run_install_forks_sh_first path=$ROOT/third_party/visionsim" >&2
   exit 1
 fi
 
-if [[ ! -d "$DEST/.git" ]]; then
+if [[ ! -d "$DEST/.git" && ! -f "$DEST/include/mitsuba/render/integrator.h" ]]; then
   mkdir -p "$(dirname "$DEST")"
   echo "event=mitsuba_clone_start dest=$DEST tag=$TAG"
   git clone --progress --branch "$TAG" --depth 1 "$REMOTE" "$DEST"
@@ -137,7 +142,33 @@ if [[ -d "$DEST/build" ]]; then
   done < <(find "$DEST/build" -name mitsuba.conf -type f)
 fi
 
+# The cp312 build directory is the one this machine compiles. A missing
+# polarized library means the venv is still on a wheel or an older config.
+BUILD_DIR="$DEST/build/cp312-cp312-linux_x86_64"
+shopt -s nullglob
+polarized_libs=("$BUILD_DIR"/python/mitsuba/cuda_ad_spectral_polarized*.so)
+shopt -u nullglob
+if [[ ${#polarized_libs[@]} -eq 0 ]]; then
+  cache="$BUILD_DIR/CMakeCache.txt"
+  if [[ -f "$cache" ]]; then
+    ninja_path="$(sed -n 's/^CMAKE_MAKE_PROGRAM[^=]*=//p' "$cache" | head -1)"
+    if [[ -n "$ninja_path" && ! -x "$ninja_path" ]]; then
+      rm -f "$cache"
+      echo "event=mitsuba_cmake_cache_reset reason=ninja_missing"
+    fi
+  fi
+  echo "event=mitsuba_reinstall reason=polarized_library_missing"
+  stale=1
+fi
+
 cd "$ROOT"
+export PATH="${HOME}/.local/bin:${PATH}"
+if ! command -v uv >/dev/null 2>&1; then
+  echo "event=mitsuba_fork_missing reason=uv_missing" >&2
+  exit 1
+fi
+export CUDA_VISIBLE_DEVICES=""
+export MITSUBA_SRC="$DEST"
 echo "event=mitsuba_compile_start detail=uv_sync_compiles_mitsuba expected_quiet_gaps_during_one_compiler_invocation stale=$stale"
 pulse_start "event=mitsuba_compile_still_running dest=$DEST"
 if [[ "$stale" == 1 ]]; then
@@ -149,29 +180,44 @@ pulse_stop
 echo "event=mitsuba_compile_done"
 
 uv run python - <<PY
-import mitsuba as mi
+import json
+import os
 from pathlib import Path
+
+import mitsuba as mi
 
 required = "${REQUIRED_VARIANT}"
 compiled = list(mi.variants())
 print("event=mitsuba_variants list=" + ",".join(compiled))
-print(f"event=mitsuba_import file={mi.__file__}")
+loaded = Path(mi.__file__).resolve()
+print(f"event=mitsuba_import file={loaded}")
 if required not in compiled:
-    raise SystemExit(f"event=mitsuba_variant_missing required={required}")
+    raise SystemExit(
+        "event=mitsuba_variant_missing required="
+        + required
+        + " available="
+        + ",".join(sorted(compiled))
+    )
 
-candidates = []
-src = Path(mi.__file__).resolve()
-for parent in src.parents:
-    candidate = parent / "include" / "mitsuba" / "render" / "integrator.h"
-    if candidate.is_file():
-        candidates.append(candidate)
-        break
-text = ""
-for candidate in candidates:
-    text = candidate.read_text()
-    print(f"event=mitsuba_header path={candidate}")
-    break
-if "m_reuse_graph" not in text:
+dest = Path(os.environ["MITSUBA_SRC"]).resolve()
+header = dest / "include" / "mitsuba" / "render" / "integrator.h"
+if not header.is_file() or "m_reuse_graph" not in header.read_text(encoding="utf-8"):
     raise SystemExit("event=mitsuba_wrong_tree detail=reuse_graph_missing")
+print(f"event=mitsuba_header path={header}")
+dist = loaded.parent.parent / "mitsuba-3.9.1.dist-info" / "direct_url.json"
+record = json.loads(dist.read_text(encoding="utf-8")) if dist.is_file() else {}
+source = record.get("url", "")
+print(
+    "event=mitsuba_direct_url url="
+    + source
+    + " editable="
+    + str(int(bool(record.get("dir_info", {}).get("editable"))))
+)
+if source != dest.as_uri():
+    raise SystemExit("event=mitsuba_wrong_tree detail=not_local_src")
+library = loaded.parent / "libmitsuba.so"
+blob = library.read_bytes()
+if b"reuse_graph" not in blob or b"graph_replay" not in blob:
+    raise SystemExit("event=mitsuba_wrong_tree detail=binary_missing_reuse_graph")
 print("event=mitsuba_fork_ok")
 PY

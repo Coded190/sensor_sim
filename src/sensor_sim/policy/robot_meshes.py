@@ -68,14 +68,37 @@ def visual_matrix(link_matrix: np.ndarray, element: MeshElement, *, hide: bool) 
     return visual_world(np.asarray(link_matrix, dtype=np.float64), element)
 
 
+def mesh_file(filename: str, urdf_path: Path) -> Path:
+    """STL path for one URDF mesh.
+
+    ``package://franka_description/...`` resolves beside the Panda URDF.
+    A ``.dae`` visual uses the collision STL of the same stem. SO-101 paths
+    stay relative to the URDF directory.
+    """
+    text = str(filename)
+    if text.startswith("package://"):
+        from sensor_sim.policy.franka_placement import package_path
+
+        path = package_path(text, Path(urdf_path))
+    else:
+        path = Path(urdf_path).parent / text
+    if path.suffix.lower() == ".dae":
+        collision = Path(str(path).replace("/visual/", "/collision/")).with_suffix(".stl")
+        if not collision.is_file():
+            raise FileNotFoundError(f"reason=panda_mesh_missing path={collision}")
+        return collision
+    if not path.is_file():
+        raise FileNotFoundError(f"reason=mesh_missing path={path}")
+    return path
+
+
 def arm_visuals(model: RobotModel, *, urdf_path: Path = URDF_PATH, dest_dir: Path = MESH_DIR) -> list[ArmVisual]:
     """One record per URDF visual. Shapegroups are shared by STL and material."""
-    root = Path(urdf_path).parent
     groups: dict[tuple[str, str], str] = {}
     records = []
     for element in model.visuals:
         rgb = material_rgb(element.material)
-        stl = root / element.filename
+        stl = mesh_file(element.filename, urdf_path)
         obj = cache_obj(stl, dest_dir)
         material = element.material or "fallback"
         group_id = (str(obj), material)

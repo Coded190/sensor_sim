@@ -8,10 +8,10 @@
 # Call chain:
 #   install_forks.sh
 #     -> scripts/setup/install_visionsim_passes.sh
-#          clones ../visionsim at eda2b4b and applies
+#          uses third_party/visionsim, or clones eda2b4b and applies
 #          third_party/visionsim-transmission-emission.patch
 #     -> scripts/setup/install_mitsuba_fork.sh
-#          clones ../src/mitsuba3 at v3.9.1, applies
+#          uses third_party/mitsuba3, or clones v3.9.1 and applies
 #          third_party/mitsuba-reuse-graph.patch and
 #          third_party/mitsuba-variants.patch, fetches submodules, runs uv sync
 #

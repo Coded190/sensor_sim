@@ -38,10 +38,10 @@ environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
 
 [tool.uv.sources]
 torch = { index = "pytorch-cu132" }
-# Sibling checkouts. Layout is <parent>/sensor_sim, <parent>/visionsim, <parent>/src/mitsuba3.
-# The Mitsuba tree is the 3.9.1 fork with reuse_graph. The visionsim tree adds the transmission and emission passes.
-visionsim = { path = "../visionsim", editable = true }
-mitsuba = { path = "../src/mitsuba3", editable = true }
+# Patched sources live in the repo so another machine does not need the sibling checkouts.
+# Mitsuba 3.9.1 includes reuse_graph and the CUDA polarized variants. VisionSIM includes the transmission and emission passes.
+visionsim = { path = "third_party/visionsim", editable = true }
+mitsuba = { path = "third_party/mitsuba3", editable = true }
 
 [[tool.uv.index]]
 name = "pytorch-cu132"

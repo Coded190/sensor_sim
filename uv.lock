@@ -390,7 +390,7 @@ wheels = [
 
 [[package]]
 name = "mitsuba"
-source = { editable = "../src/mitsuba3" }
+source = { editable = "third_party/mitsuba3" }
 dependencies = [
     { name = "drjit" },
 ]
@@ -986,14 +986,14 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "matplotlib", specifier = ">=3.11.2" },
-    { name = "mitsuba", editable = "../src/mitsuba3" },
+    { name = "mitsuba", editable = "third_party/mitsuba3" },
     { name = "mujoco", specifier = ">=4.0.1" },
     { name = "numpy", specifier = ">=2.5.4" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "scikit-learn", specifier = ">=1.9.1" },
     { name = "torch", specifier = "==2.15.0", index = "https://download.pytorch.org/whl/cu132" },
-    { name = "visionsim", editable = "../visionsim" },
+    { name = "visionsim", editable = "third_party/visionsim" },
 ]
 
 [[package]]
@@ -1132,7 +1132,7 @@ wheels = [
 
 [[package]]
 name = "visionsim"
-source = { editable = "../visionsim" }
+source = { editable = "third_party/visionsim" }
 dependencies = [
     { name = "ephemeral-port-reserve" },
     { name = "fastdigest" },
