@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
+from sensor_sim.paths import reuse_graph_header, visionsim_root
 from sensor_sim.policy.franka_control import (
     DEFAULT_JOINTS,
     finger_targets,
@@ -38,6 +39,10 @@ HAND_TRACK_M = 0.05
 EPISODE_STEPS = 100
 CHUNK = 8
 CHUNK_BUDGET_S = CHUNK / CONTROL_HZ
+# LeRobot-style execution horizons. ACT plays the full chunk; diffusion
+# keeps T_a < T_p (paper receding horizon) so model_call_hz differs.
+ACT_ACTION_STEPS = 8
+DIFFUSION_ACTION_STEPS = 4
 STEREO_BASELINE_M = 0.065
 STEREO_FOCAL_PX = 512.0
 POLICY_IMAGE = 128
@@ -50,13 +55,44 @@ RQ3_CONDITIONS = {
     "itof": (("itof",), False),
     "events": (("events",), False),
     "imu": ((), True),
+    "stereo_imu": (("stereo",), True),
     "all": (POLICY_SENSORS, True),
 }
+
+
+def action_steps_for_policy(kind: str) -> int:
+    """How many predicted actions to execute before the next observation."""
+    if kind == "act":
+        return ACT_ACTION_STEPS
+    if kind == "diffusion":
+        return DIFFUSION_ACTION_STEPS
+    raise ClosedLoopError(f"reason=unknown_policy kind={kind}")
+
+
+def model_call_hz(kind: str) -> float:
+    """Observation / sample_chunk rate while control runs at CONTROL_HZ."""
+    return float(CONTROL_HZ) / float(action_steps_for_policy(kind))
+
+
+def observation_budget_s(kind: str) -> float:
+    """Wall time available to measure sensors while the action queue drains."""
+    return float(action_steps_for_policy(kind)) / float(CONTROL_HZ)
+
+
+def net_forwards_per_chunk(kind: str) -> int:
+    """ACT: one forward. Diffusion: eight denoise_epsilon predicts."""
+    if kind == "act":
+        return 1
+    if kind == "diffusion":
+        return 8
+    raise ClosedLoopError(f"reason=unknown_policy kind={kind}")
+
+
 PANDA_STATE_NAMES = (*PANDA_JOINTS, "panda_finger_joint1")
 FORBIDDEN_ARM = ("shoulder_pan", "gripper_link")
 SENSOR_NAMES = ("polarization", "stereo", "itof", "events", "imu")
 SCENES = ("kitchen1", "diningroom", "ultramodern")
-REUSE_HEADER = Path("/home/cmoore/src/mitsuba3/include/mitsuba/render/integrator.h")
+REUSE_HEADER = reuse_graph_header()
 
 
 class ClosedLoopError(RuntimeError):
@@ -400,6 +436,8 @@ class FakeFrankaEnv:
             self.t_position = self._t0.copy()
         self.t_yaw = 0.0
         self.poses = [self.hand.copy()]
+        self.park_offset_m = float(DEFAULT_PARK_OFFSET_M)
+        self._force_peak_n = {"tee": 0.0, "fingers": 0.0}
         return self.packet()
 
     def packet(self) -> dict:
@@ -425,6 +463,9 @@ class FakeFrankaEnv:
             "gripper_open": bool(self.gripper > 0.5),
             "urdf": str(PANDA_URDF),
             "mitsuba_snapshot": snapshot,
+            "park_offset_m": float(getattr(self, "park_offset_m", DEFAULT_PARK_OFFSET_M)),
+            "tee_force_peak_n": float(getattr(self, "_force_peak_n", {}).get("tee", 0.0)),
+            "finger_force_peak_n": float(getattr(self, "_force_peak_n", {}).get("fingers", 0.0)),
         }
 
     def step(self, action: np.ndarray, *, log: bool = True) -> dict:
@@ -461,12 +502,17 @@ class FakeFrankaEnv:
                 self.poses.append(self.hand.copy())
         self.gripper = float(np.clip(command[4], 0.0, 1.0))
         finger_targets(self.gripper)
-        if float(np.linalg.norm(pinch_before - before)) <= BESIDE_M + 0.015:
+        park = float(getattr(self, "park_offset_m", DEFAULT_PARK_OFFSET_M))
+        if float(np.linalg.norm(pinch_before - before)) <= park + 0.01:
             self.t_position, self.t_yaw = kinematic_contact(pinch_before, self.t_position, self.t_yaw, command)
+            # Fake contact force so scripted_push advances into the push phase.
+            self._force_peak_n = {"tee": max(self._force_peak_n.get("tee", 0.0), CONTACT_FORCE_N), "fingers": max(self._force_peak_n.get("fingers", 0.0), CONTACT_FORCE_N)}
         self.control_step += 1
         packet = self.packet()
         packet["t_delta_m"] = float(np.linalg.norm(self.t_position - before))
         packet["hand_delta_m"] = float(np.linalg.norm(self.hand[:3, 3] - before_hand))
+        packet["tee_force_peak_n"] = float(self._force_peak_n["tee"])
+        packet["finger_force_peak_n"] = float(self._force_peak_n["fingers"])
         if not log:
             return packet
         event_line(
@@ -476,6 +522,8 @@ class FakeFrankaEnv:
             action=",".join(f"{value:.6g}" for value in command),
             t_delta_m=packet["t_delta_m"],
             hand_delta_m=packet["hand_delta_m"],
+            tee_force_peak_n=packet["tee_force_peak_n"],
+            finger_force_peak_n=packet["finger_force_peak_n"],
             backend="fake",
             urdf="panda_arm_hand",
         )
@@ -494,14 +542,25 @@ class FakeFrankaEnv:
 # Closed fingertips, from the Panda URDF: finger joint at 0.0584 m plus the
 # collision mesh, which ends 0.1123 m along ``panda_hand`` +Z.
 PINCH_OFFSET_M = 0.1123
-# tee.obj is about 5 cm across. Park the pinch just outside that face, on the
-# side opposite the goal, so the fingers meet the T instead of starting in it.
-BESIDE_M = 0.04
+# Park 1 mm outside the convex hull along the push axis. The old fixed 4 cm
+# left a 1.5 cm air gap on kitchen1, so the fingers never touched the T.
+PARK_CLEARANCE_M = 0.001
+# Drive this far past the outer face once parked, so the finger meshes overlap
+# the convex hull instead of stopping on the geometric pinch point.
+CONTACT_OVERLAP_M = 0.015
+# After contact, command the fingers this far past the current T centroid.
+PUSH_DISTANCE_M = 0.03
+# Finger-T force that ends the joint-state write and starts the free drive.
+CONTACT_FORCE_N = 0.05
+# Fallback when a packet has no tee mesh (fake env unit tests).
+DEFAULT_PARK_OFFSET_M = 0.026
+# Kept for FakeFrankaEnv kinematic threshold readers.
+BESIDE_M = DEFAULT_PARK_OFFSET_M
 # The straight drop met the island with the hand near z=0.26 m and PhysX logged
 # non-finite bounds. Stay at least this far above the T until the pinch is over
 # the contact point, then descend.
 APPROACH_CLEARANCE_M = 0.12
-ARRIVE_M = 0.02
+ARRIVE_M = 0.01
 
 
 def pinch_world(hand: np.ndarray) -> np.ndarray:
@@ -510,33 +569,82 @@ def pinch_world(hand: np.ndarray) -> np.ndarray:
     return pose[:3, 3] + pose[:3, 2] * PINCH_OFFSET_M
 
 
-def beside_point(position: np.ndarray, goal: np.ndarray) -> np.ndarray:
-    """Contact point at the T height, on the face opposite the goal."""
+def push_direction_xy(position: np.ndarray, goal: np.ndarray) -> np.ndarray:
+    """Unit XY from the T toward the goal. Defaults to +X when they coincide."""
     position = np.asarray(position, dtype=np.float64).reshape(3)
     goal = np.asarray(goal, dtype=np.float64).reshape(3)
     horizontal = goal[:2] - position[:2]
     length = float(np.linalg.norm(horizontal))
-    direction = np.array([1.0, 0.0]) if length < 1e-6 else horizontal / length
+    if length < 1e-6:
+        return np.array([1.0, 0.0], dtype=np.float64)
+    return horizontal / length
+
+
+def hull_radius_xy(vertices: np.ndarray, yaw: float, direction_xy: np.ndarray) -> float:
+    """Support radius of the centered tee in world XY along ``direction_xy``."""
+    direction = np.asarray(direction_xy, dtype=np.float64).reshape(2)
+    length = float(np.linalg.norm(direction))
+    if length < 1e-12:
+        raise ClosedLoopError("reason=park_direction_zero")
+    direction = direction / length
+    cosine, sine = float(np.cos(yaw)), float(np.sin(yaw))
+    # World XY = R_z(yaw) @ local XY, so local = R^T @ world.
+    local_dir = np.array(
+        [cosine * direction[0] + sine * direction[1], -sine * direction[0] + cosine * direction[1]],
+        dtype=np.float64,
+    )
+    local = np.asarray(vertices, dtype=np.float64)[:, :2]
+    return float(np.max(local @ local_dir))
+
+
+def park_offset_m(
+    vertices: np.ndarray,
+    yaw: float,
+    position: np.ndarray,
+    goal: np.ndarray,
+    *,
+    clearance_m: float = PARK_CLEARANCE_M,
+) -> float:
+    """Distance from the T centroid to the park point: hull radius + clearance."""
+    direction = push_direction_xy(position, goal)
+    return hull_radius_xy(vertices, float(yaw), direction) + float(clearance_m)
+
+
+def beside_point(position: np.ndarray, goal: np.ndarray, park_offset: float | None = None) -> np.ndarray:
+    """Park point at the T height, on the face opposite the goal."""
+    position = np.asarray(position, dtype=np.float64).reshape(3)
+    goal = np.asarray(goal, dtype=np.float64).reshape(3)
+    direction = push_direction_xy(position, goal)
+    offset = DEFAULT_PARK_OFFSET_M if park_offset is None else float(park_offset)
     point = position.copy()
-    point[:2] = position[:2] - direction * BESIDE_M
+    point[:2] = position[:2] - direction * offset
     return point
 
 
 def scripted_push(packet: dict) -> np.ndarray:
-    """Move over the T, descend onto the far face, then push toward the mark.
+    """Approach the hull park, close into contact, then push a fixed distance.
 
-    The command is the full pinch translation. A straight line from the start
-    pinch to the T centroid drove the links through the island. The push starts
-    only once the pinch is at ``beside_point``.
+    Phases:
+    1. Fly above the park (hull radius + 1 mm), then descend.
+    2. Drive 1 mm into the hull so the fingers overlap the T.
+    3. Once finger force is reported (or the pinch has crossed the face in the
+       fake env), push through the centroid by ``PUSH_DISTANCE_M``.
     """
     hand = np.asarray(packet["hand_pose"], dtype=np.float64)
     pinch = pinch_world(hand)
     position = np.asarray(packet["t_position"], dtype=np.float64)
     goal = np.asarray(packet["goal"], dtype=np.float64)
-    beside = beside_point(position, goal)
+    direction = push_direction_xy(position, goal)
+    park_offset = float(packet.get("park_offset_m", DEFAULT_PARK_OFFSET_M))
+    beside = beside_point(position, goal, park_offset)
     remaining = beside - pinch
     arrived = float(np.linalg.norm(remaining)) <= ARRIVE_M
     clearance_z = float(position[2]) + APPROACH_CLEARANCE_M
+    # Force only. A geometric face-cross on Isaac let the push start while the
+    # fingers were still tunneling through the T with no PhysX contact.
+    force_peak = max(float(packet.get("tee_force_peak_n", 0.0)), float(packet.get("finger_force_peak_n", 0.0)))
+    contacted = force_peak >= CONTACT_FORCE_N
+    gripper = 0.0
     if not arrived:
         target = beside.copy()
         if float(np.linalg.norm(remaining[:2])) > ARRIVE_M:
@@ -544,11 +652,18 @@ def scripted_push(packet: dict) -> np.ndarray:
         elif float(pinch[2]) > clearance_z + 1e-4:
             target[2] = clearance_z
         delta = target - pinch
-        gripper = 0.0
+    elif not contacted:
+        # Slight overlap: park is 1 mm outside, step 1 mm past the face.
+        target = position.copy()
+        target[:2] = position[:2] - direction * (park_offset - PARK_CLEARANCE_M - CONTACT_OVERLAP_M)
+        delta = target - pinch
     else:
-        delta = goal - position
-        delta[2] = 0.0
-        gripper = 1.0 if float(np.linalg.norm(delta)) < 0.02 else 0.0
+        # Through the centroid, then PUSH_DISTANCE_M past it along the goal axis.
+        target = position.copy()
+        target[:2] = position[:2] + direction * PUSH_DISTANCE_M
+        delta = target - pinch
+        if float(np.linalg.norm(goal[:2] - position[:2])) < 0.02:
+            gripper = 1.0
     yaw = float(packet["goal_yaw"] - packet["t_yaw"])
     yaw = max(-0.05, min(0.05, yaw))
     return np.array([delta[0], delta[1], delta[2], yaw, gripper], dtype=np.float32)
@@ -1111,6 +1226,11 @@ class SensorSession:
         )
         render_s = sum(seconds[name] for name in seconds if not name.startswith("fast_"))
         fast_render_s = sum(seconds[name] for name in seconds if name.startswith("fast_"))
+        # Encode covers VisionSIM taps/events/IMU after the film grabs.
+        if "physical" in versions:
+            seconds["imu"] = float(pair.get("physical_encode_s", 0.0))
+        if "fast" in versions:
+            seconds["fast_imu"] = float(pair.get("fast_encode_s", 0.0))
         pair["sensor_seconds"] = seconds
         pair["render_seconds"] = render_s
         pair["fast_seconds"] = fast_render_s + pair.get("fast_encode_s", 0.0)
@@ -1171,7 +1291,7 @@ def bundle_meshes(root: Path, scene: str) -> list[dict]:
 def _visionsim():
     import sys
 
-    root = "/home/cmoore/visionsim"
+    root = str(visionsim_root())
     if root not in sys.path:
         sys.path.insert(0, root)
 

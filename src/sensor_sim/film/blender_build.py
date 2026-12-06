@@ -29,7 +29,11 @@ def find_blender() -> Path | None:
     on_path = shutil.which("blender")
     if on_path:
         return Path(on_path)
-    candidates = [ROOT / "tools" / "blender-4.5.9-linux-x64" / "blender"]
+    from sensor_sim.paths import blender_bin
+
+    preferred = blender_bin()
+    candidates = [preferred] if preferred.is_file() else []
+    candidates.append(ROOT / "tools" / "blender-5.0.1-linux-x64" / "blender")
     for directory in SEARCH_DIRS:
         if not directory.exists():
             continue

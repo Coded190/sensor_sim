@@ -22,7 +22,8 @@ from sensor_sim.scene_gen.robot_reachability import (
     world_aabb_targets,
 )
 
-URDF = "/home/cmoore/moore/isaac_so_arm101/src/isaac_so_arm101/robots/trs_so101/urdf/so_arm101.urdf"
+import os
+URDF = os.environ.get("SENSOR_SIM_SO101_URDF", "so_arm101.urdf")
 
 
 def test_tangent_basis_is_orthonormal_and_perpendicular_to_the_approach():

@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from sensor_sim.paths import blender_bin
 from sensor_sim.policy.franka_placement import (
     SUPPORT_MAX_M,
     SUPPORT_MIN_M,
@@ -37,7 +38,7 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "reports/rss_place_t/deliverables"
 ROOMS = ("kitchen1", "diningroom", "ultramodern")
 CONDITIONS = ("s0_rgb", "stokes", "stereo", "imu", "itof", "events")
-BLENDER = ROOT / "tools/blender-5.0.1-linux-x64/blender"
+BLENDER = blender_bin()
 
 
 def write_png(path: Path, image: np.ndarray) -> None:

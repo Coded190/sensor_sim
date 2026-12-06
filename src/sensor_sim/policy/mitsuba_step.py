@@ -36,16 +36,16 @@ def source_mitsuba_build(module_file: str) -> bool:
     """True when this process imported the local Mitsuba source tree.
 
     An editable install loads a ``site-packages`` extension. ``direct_url.json``
-    still names ``src/mitsuba3`` for that install.
+    still names ``third_party/mitsuba3`` (or a legacy ``src/mitsuba3`` path).
     """
     path = module_file.replace("\\", "/")
-    if "src/mitsuba3" in path:
+    if "third_party/mitsuba3" in path or "src/mitsuba3" in path:
         return True
     dist = Path(module_file).resolve().parent.parent / "mitsuba-3.9.1.dist-info" / "direct_url.json"
     if not dist.is_file():
         return False
-    url = json.loads(dist.read_text(encoding="utf-8")).get("url", "")
-    return "src/mitsuba3" in url.replace("\\", "/")
+    url = json.loads(dist.read_text(encoding="utf-8")).get("url", "").replace("\\", "/")
+    return "third_party/mitsuba3" in url or "src/mitsuba3" in url
 
 
 GUIDE_AOV = "albedo:albedo,sh_normal:sh_normal"

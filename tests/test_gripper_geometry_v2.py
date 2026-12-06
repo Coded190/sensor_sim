@@ -131,8 +131,10 @@ def test_real_jaw_faces_are_valid_and_face_each_other_on_the_source_mesh():
     from sensor_sim.scene_gen.pad_surface import PAD_MESHES, audit_pads, load_stl
     from sensor_sim.scene_gen.robot_kinematics import load_urdf
 
-    urdf = "/home/cmoore/moore/isaac_so_arm101/src/isaac_so_arm101/robots/trs_so101/urdf/so_arm101.urdf"
-    audit_path = "/home/cmoore/sensor_sim/dataset/task_scene/reports/so_arm101_collision_approximation_audit.json"
+    import os
+    from sensor_sim.paths import repo_path
+    urdf = os.environ.get("SENSOR_SIM_SO101_URDF", "so_arm101.urdf")
+    audit_path = str(repo_path("dataset/task_scene/reports/so_arm101_collision_approximation_audit.json"))
     report = audit_pads(urdf, audit_path)
     assert report["pair"]["source_surfaces_face_each_other"]
     assert report["status"] == "blocked"

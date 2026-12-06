@@ -21,7 +21,8 @@ from sensor_sim.policy.franka_placement import PANDA_URDF, ROOMS, base_matrix, l
 from sensor_sim.policy.place_t_log import event_line  # noqa: E402
 from sensor_sim.policy.rollout_scene import arm_triangles, t_triangles, write_obj  # noqa: E402
 
-BLENDER = ROOT / "tools/blender-5.0.1-linux-x64/blender"
+from sensor_sim.paths import blender_bin  # noqa: E402
+BLENDER = blender_bin()
 SETUP = ROOT / "reports/rss_place_t/setup"
 
 

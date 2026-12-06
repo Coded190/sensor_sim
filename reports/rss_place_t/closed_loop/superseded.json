@@ -1,0 +1,13 @@
+{
+  "loop": "open_chunk",
+  "reason": "train_fused repeated one image and evaluate_chunk scored the summed expert chunk. The action was not applied to Isaac, and the next observation was not regenerated.",
+  "trees": [
+    "reports/rss_place_t/trains_matrix",
+    "reports/rss_place_t/rq2_matrix"
+  ],
+  "also_open_chunk": [
+    "reports/rss_place_t/rq3_matrix"
+  ],
+  "stopped_pids": [4096736, 4152687],
+  "dispatcher_shell_pid": 4096732
+}

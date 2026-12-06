@@ -23,7 +23,8 @@ from sensor_sim.scene_gen.indoor_transform import (
 )
 from sensor_sim.scene_gen.mesh_io import write_obj
 
-BLENDER = Path("tools/blender-4.5.9-linux-x64/blender")
+from sensor_sim.paths import blender_bin
+BLENDER = blender_bin()
 TRIANGLE = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 1.0]], dtype=np.float64)
 REST_NORMAL = np.cross(TRIANGLE[1] - TRIANGLE[0], TRIANGLE[2] - TRIANGLE[0])
 REST_NORMAL = REST_NORMAL / np.linalg.norm(REST_NORMAL)

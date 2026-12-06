@@ -5,7 +5,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-TASK = Path("/home/cmoore/sensor_sim/dataset/task_scene")
+import os
+
+from sensor_sim.paths import repo_path
+
+TASK = Path(os.environ.get("SENSOR_SIM_TASK_ROOT", str(repo_path("dataset/task_scene")))).expanduser()
 REPORTS = TASK / "reports"
 
 

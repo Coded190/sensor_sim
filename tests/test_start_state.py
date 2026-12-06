@@ -22,10 +22,12 @@ from sensor_sim.scene_gen.start_state import (
     validate_start_state,
 )
 
-ROOT = Path("/home/cmoore/sensor_sim")
+from sensor_sim.paths import repo_path
+ROOT = repo_path()
 MANIFEST = ROOT / "dataset" / "task_scene" / "scenes" / "pick_can" / "scene_manifest.json"
 TABLE = ROOT / "dataset" / "task_scene" / "library" / "table_dining" / "1.0.0" / "geometry" / "collision.obj"
-CONFIG = Path("/home/cmoore/moore/isaac_so_arm101/src/isaac_so_arm101/robots/trs_so101/so_arm101.py")
+import os
+CONFIG = Path(os.environ.get("SENSOR_SIM_SO101_CONFIG", "so_arm101.py"))
 
 
 def _digest(path: Path) -> str:

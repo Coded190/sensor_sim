@@ -29,7 +29,9 @@ from sensor_sim.scene_gen.tabletop_render import mitsuba_bsdf
 logger = logging.getLogger("sensor_sim.scene_gen.material_review")
 
 ROOT = Path("dataset/qualification/material_wrap_review")
-BLENDER = Path("tools/blender-4.5.9-linux-x64/blender")
+from sensor_sim.paths import blender_bin
+
+BLENDER = blender_bin()
 ADDON_COMMIT = "8848ded5e5df575f2cd0a9c10061d3f6b7137905"
 RENDER_SEED = 17521
 RESOLUTION = (640, 480)

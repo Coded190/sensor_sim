@@ -18,14 +18,22 @@ from pathlib import Path
 
 import numpy as np
 
+from sensor_sim.paths import panda_urdf, repo_path
 from sensor_sim.policy.place_t_log import event_line
 from sensor_sim.scene_gen.robot_kinematics import RobotModel, load_urdf, visual_world
 
-PANDA_URDF = Path(
-    "/home/cmoore/isaacsim/exts/isaacsim.asset.importer.urdf/data/urdf/robots/"
-    "franka_description/robots/panda_arm_hand.urdf"
-)
 PANDA_JOINTS = tuple(f"panda_joint{index}" for index in range(1, 8))
+
+
+def _panda_urdf_default() -> Path:
+    try:
+        return panda_urdf()
+    except FileNotFoundError:
+        # Stay under the repo so Path.resolve() never walks into a machine home.
+        return repo_path(".missing_external", "panda_arm_hand.urdf")
+
+
+PANDA_URDF = _panda_urdf_default()
 REACH_M = 0.80
 PUBLISHED_REACH_M = 0.855
 SUPPORT_MIN_M = 0.65
@@ -37,10 +45,11 @@ BASE_CLEARANCE_M = 0.05
 HAND_ABOVE_MARK_M = 0.10
 AIM_PAST_TIP_M = 0.05
 AIM_BELOW_FINGER_M = 0.08
+# Paths are relative to the repo root.
 ROOMS = {
-    "kitchen1": Path("reports/multimodal_frames/kitchen1/props/scene.blend"),
-    "diningroom": Path("reports/multimodal_frames/diningroom/props/scene.blend"),
-    "ultramodern": Path("reports/multimodal_frames/ultramodern/props/scene.blend"),
+    "kitchen1": Path("reports/rss_place_t/setup/kitchen1.blend"),
+    "diningroom": Path("reports/rss_place_t/setup/diningroom.blend"),
+    "ultramodern": Path("reports/rss_place_t/setup/ultramodern.blend"),
 }
 
 
@@ -49,10 +58,11 @@ def link_transforms_ready(model: RobotModel, positions: dict[str, float], base: 
     return model.link_transforms(positions, base)
 
 
-def load_panda(path: Path = PANDA_URDF) -> RobotModel:
-    if not Path(path).is_file():
-        raise FileNotFoundError(f"reason=urdf_missing path={path}")
-    return load_urdf(path)
+def load_panda(path: Path | None = None) -> RobotModel:
+    urdf = Path(path) if path is not None else panda_urdf()
+    if not urdf.is_file():
+        raise FileNotFoundError(f"reason=urdf_missing path={urdf}")
+    return load_urdf(urdf)
 
 
 def package_path(filename: str, urdf_path: Path) -> Path:

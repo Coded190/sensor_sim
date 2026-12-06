@@ -1,5 +1,6 @@
 .venv/
 .vendor/
+.missing_external/
 outputs/
 __pycache__/
 *.py[cod]
@@ -9,3 +10,31 @@ tools/
 dataset/
 # Local visual-review handoffs (zip and blend). Do not commit.
 local_review/
+
+# Generated experiment trees. Canonical scene/RQ slices stay tracked below.
+reports/**
+!reports/README.md
+!reports/rss_place_t/
+reports/rss_place_t/**
+!reports/rss_place_t/README.md
+!reports/rss_place_t/placement.json
+!reports/rss_place_t/setup/
+!reports/rss_place_t/setup/**
+# Local Blender scenes/backups; keep _mesh exports only in git.
+reports/rss_place_t/setup/*.blend
+reports/rss_place_t/setup/*.blend1
+*.blend
+*.blend1
+!reports/rss_place_t/bundles/
+!reports/rss_place_t/bundles/**
+!reports/rss_place_t/closed_loop/
+reports/rss_place_t/closed_loop/**
+!reports/rss_place_t/closed_loop/arm_fit/
+!reports/rss_place_t/closed_loop/arm_fit/**
+!reports/rss_place_t/closed_loop/rq/
+!reports/rss_place_t/closed_loop/rq/**
+!reports/rss_place_t/closed_loop/superseded.json
+!reports/rss_place_t/deliverables/
+reports/rss_place_t/deliverables/**
+!reports/rss_place_t/deliverables/rq_figures/
+!reports/rss_place_t/deliverables/rq_figures/**

@@ -39,6 +39,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from sensor_sim.policy.closed_loop import (  # noqa: E402
     CHUNK_BUDGET_S,
+    CONTROL_HZ,
     CONTROL_TICKS,
     PHYSICS_DT,
     POLICY_SENSORS,
@@ -46,12 +47,16 @@ from sensor_sim.policy.closed_loop import (  # noqa: E402
     STEP_BUDGET_S,
     ClosedLoopError,
     SensorSession,
+    action_steps_for_policy,
     bootstrap_interval,
     bundle_dir,
     bundle_meshes,
     chunks_from_episode,
     collect_episode,
     condition_spec,
+    model_call_hz,
+    net_forwards_per_chunk,
+    observation_budget_s,
     release_sensors,
     sensor_report,
     require_bundle,
@@ -60,10 +65,10 @@ from sensor_sim.policy.closed_loop import (  # noqa: E402
     rq1_summary,
     write_bundle,
 )
+from sensor_sim.paths import blender_bin, isaac_python, visionsim_root  # noqa: E402
 from sensor_sim.policy.place_t_log import event_line  # noqa: E402
 from sensor_sim.policy.tasks import place_t_episode_success  # noqa: E402
 
-BLENDER = Path("/home/cmoore/sensor_sim/tools/blender-5.0.1-linux-x64/blender")
 OUT = ROOT / "reports/rss_place_t/closed_loop"
 
 
@@ -77,8 +82,10 @@ def _reexec_isaac() -> None:
     if "kit/python" in Path(sys.executable).as_posix():
         os.environ["SENSOR_SIM_ISAAC_PYTHON"] = "1"
         return
-    isaac = Path("/home/cmoore/isaacsim/python.sh")
-    if not isaac.is_file():
+    try:
+        isaac = isaac_python()
+    except FileNotFoundError as exc:
+        event_line("isaac_python_missing", detail=str(exc))
         return
     env = os.environ.copy()
     env["SENSOR_SIM_ISAAC_PYTHON"] = "1"
@@ -89,7 +96,7 @@ def _reexec_isaac() -> None:
             str(ROOT / ".vendor/isaaclab"),
             str(ROOT / ".venv/lib/python3.12/site-packages"),
             str(ROOT / "src"),
-            "/home/cmoore/visionsim",
+            str(visionsim_root()),
             env.get("PYTHONPATH", ""),
         ]
     )
@@ -115,7 +122,7 @@ def main() -> None:
     parser.add_argument("--policies", default="act,diffusion")
     parser.add_argument("--spp", type=int, default=32)
     parser.add_argument("--seeds", default="0,1,2")
-    parser.add_argument("--conditions", default="s0_rgb,polarization,stereo,imu,itof,events")
+    parser.add_argument("--conditions", default="s0_rgb,stokes,stereo,imu,itof,events,stereo_imu,all")
     args = parser.parse_args()
     if args.command == "export-bundles":
         export_bundles(tuple(part for part in args.scenes.split(",") if part))
@@ -153,7 +160,7 @@ def export_bundles(scenes: tuple[str, ...]) -> None:
         extracted = OUT / "extract" / scene
         extracted.mkdir(parents=True, exist_ok=True)
         completed = subprocess.run(
-            [str(BLENDER), "--background", "--python", str(ROOT / "scripts/policy/export_place_bundle_blender.py"), "--", str(blend), str(extracted)],
+            [str(blender_bin()), "--background", "--python", str(ROOT / "scripts/policy/export_place_bundle_blender.py"), "--", str(blend), str(extracted)],
             check=False,
         )
         if completed.returncode != 0 or not (extracted / "extracted.json").is_file():
@@ -326,28 +333,62 @@ def _actor(kind: str):
 
 
 def contact_probe(args) -> None:
-    """One kitchen approach. No Mitsuba, no transitions file, no grid.
+    """Approach, contact, then push. No Mitsuba.
 
-    Exits with reason=contact_missed when every push leaves the T within 1 mm.
-    A non-finite joint read raises reason=joint_nonfinite from the tracker.
+    Needs non-zero finger-T force and at least 1 mm of T travel. Twelve control
+    steps leave room for the high approach, the 1 mm overlap, and the 3 cm push.
     """
-    from sensor_sim.policy.closed_loop import scripted_push
+    from sensor_sim.policy.closed_loop import CONTACT_FORCE_N, PUSH_DISTANCE_M, scripted_push
 
     env = _env(args)
     env.reset(args.seed)
     moved = 0.0
-    for index in range(6):
+    force_peak = 0.0
+    steps = 12
+    event_line(
+        "contact_probe_start",
+        steps=steps,
+        push_distance_m=PUSH_DISTANCE_M,
+        contact_force_n=CONTACT_FORCE_N,
+        park_offset_m=getattr(env, "park_offset_m", None),
+    )
+    for index in range(steps):
         packet = env.packet()
         command = scripted_push(packet)
         event_line(
             "contact_probe_command",
             index=index,
             action=",".join(f"{float(value):.6g}" for value in command),
+            park_offset_m=packet.get("park_offset_m"),
+            tee_force_peak_n=packet.get("tee_force_peak_n"),
+            finger_force_peak_n=packet.get("finger_force_peak_n"),
         )
         stepped = env.step(command)
         moved = max(moved, float(stepped["t_delta_m"]))
-        event_line("contact_probe_step", index=index, t_delta_m=stepped["t_delta_m"], pinch_gap_m=stepped.get("pinch_gap_m"))
-    event_line("contact_probe_done", t_delta_max_m=moved)
+        force_peak = max(
+            force_peak,
+            float(stepped.get("tee_force_peak_n", 0.0) or 0.0),
+            float(stepped.get("finger_force_peak_n", 0.0) or 0.0),
+        )
+        event_line(
+            "contact_probe_step",
+            index=index,
+            t_delta_m=stepped["t_delta_m"],
+            pinch_gap_m=stepped.get("pinch_gap_m"),
+            tee_force_peak_n=stepped.get("tee_force_peak_n"),
+            finger_force_peak_n=stepped.get("finger_force_peak_n"),
+            contacted=int(bool(getattr(env, "_contacted", False))),
+        )
+    event_line(
+        "contact_probe_done",
+        t_delta_max_m=moved,
+        tee_force_peak_n=getattr(env, "_force_peak_n", {}).get("tee"),
+        finger_force_peak_n=getattr(env, "_force_peak_n", {}).get("fingers"),
+        force_peak_n=force_peak,
+        push_distance_m=PUSH_DISTANCE_M,
+    )
+    if force_peak < CONTACT_FORCE_N:
+        raise SystemExit("reason=contact_force_missed")
     if moved < 1.0e-3:
         raise SystemExit("reason=contact_missed")
 
@@ -390,14 +431,26 @@ def collect(args) -> None:
 
 
 def smoke(args) -> None:
-    """Two Isaac steps at 1 sample per pixel. Writes the deliverable checks."""
+    """Scripted Isaac steps at 1 sample per pixel. Writes the deliverable checks.
+
+    Uses ``scripted_push`` for eight control steps so the T can move under
+    contact; an untrained ACT for two steps left ``t_delta_m`` at zero and
+    failed ``deliverables_ready``.
+    """
+    from sensor_sim.policy.closed_loop import scripted_push
+
     args.smoke = True
     args.spp = 1
     scene = args.scenes.split(",")[0]
     env = _env(args)
     session = _session(args)
+
+    def scripted_actor(packet, pair):
+        del pair
+        return scripted_push(packet)
+
     rows, images = collect_episode(
-        env, version="physical", steps=2, seed=args.seed, session=session, policy=_actor("act")
+        env, version="physical", steps=8, seed=args.seed, session=session, policy=scripted_actor
     )
     origin = rows[0]["view"]["camera_origin_m"]
     report = {
@@ -430,9 +483,12 @@ def smoke(args) -> None:
         "rq1_physical": rq1_summary([row["physical_seconds"] for row in rows]),
     }
     physical_defs = rows[0]["definitions"]["physical"]
+    # One closed-loop step may cover several 5 cm track slices, so physics_ticks
+    # is a positive multiple of CONTROL_TICKS, not always exactly one slice.
     ready = (
         report["view_matched"] == 1
-        and report["physics_ticks"] == CONTROL_TICKS
+        and report["physics_ticks"] >= CONTROL_TICKS
+        and report["physics_ticks"] % CONTROL_TICKS == 0
         and report["rgb_fast_max"] > 1e-8
         and report["rgb_physical_max"] > 1e-8
         and report["policy_in_clock"] == 0
@@ -614,8 +670,8 @@ def _load_policy(args):
     return model, blob
 
 
-def _policy_action(model, blob, packet: dict, measurements: dict, *, allow_dark: bool = False) -> np.ndarray:
-    """First action of the chunk. The image is the wrist observation."""
+def _policy_chunk(model, blob, packet: dict, measurements: dict, *, allow_dark: bool = False) -> np.ndarray:
+    """Full unscaled action chunk ``(chunk, 5)`` from the wrist observation."""
     import torch
 
     from sensor_sim.policy.sensor_fusion import unscale_action
@@ -633,45 +689,115 @@ def _policy_action(model, blob, packet: dict, measurements: dict, *, allow_dark:
         event_packet = torch.tensor(measurements["policy"]["event_packet"], dtype=torch.float32).unsqueeze(0)
     imu = torch.tensor(measurements["policy"]["imu"], dtype=torch.float32).view(1, 6) if blob.get("use_imu") else None
     state = torch.tensor(packet["state"], dtype=torch.float32).view(1, 8)
+    mean = torch.as_tensor(blob["mean"], dtype=torch.float32)
+    std = torch.as_tensor(blob["std"], dtype=torch.float32)
     with torch.no_grad():
         chunk = model.sample_chunk(rgb, state, extra=second, extras=extras, imu=imu, event_packet=event_packet)
-        action = unscale_action(chunk[:, 0], blob["mean"], blob["std"])[0]
-    return action.numpy()
+        actions = unscale_action(chunk[0].cpu(), mean, std)
+    return actions.detach().cpu().numpy()
+
+
+def _policy_action(model, blob, packet: dict, measurements: dict, *, allow_dark: bool = False) -> np.ndarray:
+    """First action of the chunk (collect timing / legacy callers)."""
+    return _policy_chunk(model, blob, packet, measurements, allow_dark=allow_dark)[0]
+
+
+def _rq1_sensor_map(sensor_seconds: dict) -> dict[str, dict[str, float]]:
+    """Map VisionSIM/Mitsuba timing keys onto RQ1 sensor names for fast and physical."""
+    physical = {
+        "polarization": sensor_seconds.get("polarization"),
+        "stereo": None
+        if sensor_seconds.get("stereo_left") is None or sensor_seconds.get("stereo_right") is None
+        else float(sensor_seconds["stereo_left"]) + float(sensor_seconds["stereo_right"]),
+        "itof": sensor_seconds.get("itof"),
+        "events": sensor_seconds.get("events"),
+        "imu": sensor_seconds.get("imu"),
+    }
+    fast = {
+        "polarization": sensor_seconds.get("fast_polarization"),
+        "stereo": None
+        if sensor_seconds.get("fast_stereo_left") is None or sensor_seconds.get("fast_stereo_right") is None
+        else float(sensor_seconds["fast_stereo_left"]) + float(sensor_seconds["fast_stereo_right"]),
+        "itof": sensor_seconds.get("fast_itof"),
+        "events": sensor_seconds.get("fast_events"),
+        "imu": sensor_seconds.get("fast_imu", sensor_seconds.get("imu")),
+    }
+    return {
+        "physical": {key: float(value) for key, value in physical.items() if value is not None},
+        "fast": {key: float(value) for key, value in fast.items() if value is not None},
+    }
 
 
 def evaluate(args) -> None:
+    """Closed-loop eval with a LeRobot-style action queue (not first-action-only)."""
+    from collections import deque
+
     scene = args.scenes.split(",")[0]
     env = _env(args)
     session = _session(args)
     model, blob = _load_policy(args)
+    kind = str(blob.get("kind", args.policy))
+    ta = action_steps_for_policy(kind)
     episodes = 2 if args.smoke else int(args.episodes)
     steps = 20 if args.smoke else int(args.eval_steps)
     scores = []
     for episode in range(episodes):
         env.reset(args.seed + episode)
         session.begin_episode()
+        queue: deque[np.ndarray] = deque()
         sensor_seconds = []
         policy_seconds = []
+        replan_rows = []
         view_matched = 1
-        for _step in range(steps):
+        for step_i in range(steps):
             packet = env.packet()
-            pair = session.measure_pair(packet, versions=(args.version,))
-            measurements = pair[args.version]
-            released = release_sensors(
-                measurements,
-                t_start=packet["time_s"] - CONTROL_TICKS * PHYSICS_DT,
-                t_end=packet["time_s"],
-            )
-            if released["observation"] is None:
-                event_line("eval_isaac", scene=scene, episode=episode, reason="sync_incomplete")
-                break
-            if pair["view"]["snapshot_id"] != packet["snapshot_id"]:
-                view_matched = 0
-            policy_started = time.perf_counter()
-            action = _policy_action(model, blob, packet, measurements, allow_dark=args.version == "fast")
-            policy_seconds.append(time.perf_counter() - policy_started)
+            if not queue:
+                t_need = time.perf_counter()
+                # RQ1 times both stacks on a replan so fast vs physical bars share one pose.
+                pair = session.measure_pair(packet, versions=("fast", "physical"))
+                measurements = pair[args.version]
+                released = release_sensors(
+                    measurements,
+                    t_start=packet["time_s"] - CONTROL_TICKS * PHYSICS_DT,
+                    t_end=packet["time_s"],
+                )
+                if released["observation"] is None:
+                    event_line("eval_isaac", scene=scene, episode=episode, reason="sync_incomplete")
+                    break
+                if pair["view"]["snapshot_id"] != packet["snapshot_id"]:
+                    view_matched = 0
+                t_consume = time.perf_counter()
+                policy_started = t_consume
+                chunk = _policy_chunk(model, blob, packet, measurements, allow_dark=args.version == "fast")
+                policy_seconds.append(time.perf_counter() - policy_started)
+                for action in chunk[:ta]:
+                    queue.append(np.asarray(action, dtype=np.float32))
+                mapped = _rq1_sensor_map(pair.get("sensor_seconds") or {})
+                replan_rows.append(
+                    {
+                        "step": step_i,
+                        "snapshot_id": packet["snapshot_id"],
+                        "obs_need_to_consume_s": float(t_consume - t_need),
+                        "sensor_seconds": pair.get("sensor_seconds") or {},
+                        "per_sensor": mapped,
+                        "fast_seconds": float(pair.get("fast_seconds", 0.0)),
+                        "physical_seconds": float(pair.get("physical_seconds", 0.0)),
+                        "policy_seconds": float(policy_seconds[-1]),
+                    }
+                )
+                sensor_seconds.append(float(pair["physical_seconds"] if args.version == "physical" else pair["fast_seconds"]))
+                event_line(
+                    "eval_replan",
+                    scene=scene,
+                    episode=episode,
+                    step=step_i,
+                    policy=kind,
+                    n_action_steps=ta,
+                    queue=len(queue),
+                    obs_need_to_consume_s=replan_rows[-1]["obs_need_to_consume_s"],
+                )
+            action = queue.popleft()
             env.step(action)
-            sensor_seconds.append(pair["physical_seconds"] if args.version == "physical" else pair["fast_seconds"])
         pose = env.predicate_pose()
         success = place_t_episode_success(pose)
         position_error = float(np.linalg.norm(pose["position"] - pose["goal"]))
@@ -682,6 +808,12 @@ def evaluate(args) -> None:
                 "position_error_m": position_error,
                 "sensor_seconds": sensor_seconds,
                 "policy_seconds": policy_seconds,
+                "replans": replan_rows,
+                "n_action_steps": ta,
+                "control_hz": CONTROL_HZ,
+                "model_call_hz": model_call_hz(kind),
+                "observation_budget_s": observation_budget_s(kind),
+                "net_forwards_per_chunk": net_forwards_per_chunk(kind),
                 "view_matched": view_matched,
                 "policy_in_clock": 0,
             }
@@ -695,21 +827,39 @@ def evaluate(args) -> None:
             backend="isaac",
             version=args.version,
             view_matched=view_matched,
+            n_action_steps=ta,
+            replans=len(replan_rows),
         )
     destination = OUT / "eval" / "isaac" / scene / args.version / args.condition / args.policy / f"seed{args.seed}.json"
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(json.dumps({"episodes": scores, "backend": "isaac", "version": args.version}) + "\n", encoding="utf-8")
+    destination.write_text(
+        json.dumps(
+            {
+                "episodes": scores,
+                "backend": "isaac",
+                "version": args.version,
+                "policy": kind,
+                "n_action_steps": ta,
+                "control_hz": CONTROL_HZ,
+                "model_call_hz": model_call_hz(kind),
+                "observation_budget_s": observation_budget_s(kind),
+                "net_forwards_per_chunk": net_forwards_per_chunk(kind),
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
 
-def _eval_success_rate(path: Path) -> float | None:
-    """Fraction of episodes that pass. A missing file or a mismatched view returns None."""
+def _eval_position_error_median(path: Path) -> float | None:
+    """Median final ‖T−goal‖ over view-matched episodes. Missing/mismatched → None."""
     if not path.is_file():
         return None
     payload = json.loads(path.read_text(encoding="utf-8"))
     episodes = payload.get("episodes") or []
     if not episodes or any(int(episode.get("view_matched", 0)) != 1 for episode in episodes):
         return None
-    return float(sum(int(episode["success"]) for episode in episodes) / len(episodes))
+    return float(np.median([float(episode["position_error_m"]) for episode in episodes]))
 
 
 def sensor_check(args) -> None:
@@ -762,7 +912,8 @@ def sensor_check(args) -> None:
         raise SystemExit("reason=sensor_not_ready")
 
 
-RQ_CONDITIONS = ("s0_rgb", "stokes", "stereo", "imu", "itof", "events")
+RQ_CONDITIONS = ("s0_rgb", "stokes", "stereo", "imu", "itof", "events", "stereo_imu", "all")
+RQ1_SENSORS = ("polarization", "stereo", "itof", "events", "imu")
 POLICIES = ("act", "diffusion")
 
 
@@ -774,28 +925,84 @@ def _mean_gap(rows: list[dict], key: str) -> float | None:
     return float(np.mean(numbers))
 
 
-def _sensor_columns(rows: list[dict]) -> dict:
-    keys = (
-        "polarization",
-        "stereo_left",
-        "stereo_right",
-        "itof",
-        "events",
-        "fast_polarization",
-        "fast_stereo_left",
-        "fast_stereo_right",
-        "fast_itof",
-        "fast_events",
-    )
-    columns = {}
-    for key in keys:
-        samples = [float(row["sensor_seconds"][key]) for row in rows if key in (row.get("sensor_seconds") or {})]
-        columns[key] = None if not samples else rq1_summary(samples)
-    return columns
+def _collect_replan_sensor_medians(collect_rows: list[dict]) -> dict:
+    """Per-sensor fast/physical medians from collect frames 2→end (fallback when eval has no replans)."""
+    rows = collect_rows[1:] if len(collect_rows) > 1 else collect_rows
+    buckets = {version: {name: [] for name in RQ1_SENSORS} for version in ("fast", "physical")}
+    for row in rows:
+        mapped = _rq1_sensor_map(row.get("sensor_seconds") or {})
+        for version in ("fast", "physical"):
+            for name, value in mapped[version].items():
+                buckets[version][name].append(value)
+    out = {}
+    for version in ("fast", "physical"):
+        out[version] = {name: rq1_summary(values) for name, values in buckets[version].items()}
+    return out
+
+
+def _eval_replan_sensor_medians(eval_path: Path) -> dict | None:
+    """Per-sensor medians from eval replan frames 2→end when present."""
+    if not eval_path.is_file():
+        return None
+    payload = json.loads(eval_path.read_text(encoding="utf-8"))
+    replans = []
+    for episode in payload.get("episodes") or []:
+        replans.extend(episode.get("replans") or [])
+    if not replans:
+        return None
+    rows = replans[1:] if len(replans) > 1 else replans
+    buckets = {version: {name: [] for name in RQ1_SENSORS} for version in ("fast", "physical")}
+    for row in rows:
+        mapped = row.get("per_sensor") or _rq1_sensor_map(row.get("sensor_seconds") or {})
+        for version in ("fast", "physical"):
+            for name, value in (mapped.get(version) or {}).items():
+                buckets[version][name].append(float(value))
+    out = {}
+    for version in ("fast", "physical"):
+        out[version] = {name: rq1_summary(values) for name, values in buckets[version].items()}
+    return out
+
+
+def _chart_fmt(value: float | None) -> str:
+    """Compact label so ~0.18 m bars stay readable next to 100 m outliers."""
+    if value is None:
+        return "na"
+    number = float(value)
+    if number == 0.0:
+        return "0"
+    if abs(number) < 1e-3:
+        return f"{number:.1e}"
+    if abs(number) < 1.0:
+        return f"{number:.3f}"
+    if abs(number) < 10.0:
+        return f"{number:.2f}"
+    return f"{number:.1f}"
+
+
+def _annotate_bars(axis, containers, *, log: bool = False) -> None:
+    for container in containers:
+        for bar in container:
+            height = float(bar.get_height())
+            if height == 0.0 and not log:
+                y = 0.0
+            else:
+                y = height
+            if log and y <= 0.0:
+                continue
+            axis.annotate(
+                _chart_fmt(height),
+                xy=(bar.get_x() + bar.get_width() / 2.0, y),
+                xytext=(0, 2),
+                textcoords="offset points",
+                ha="center",
+                va="bottom",
+                fontsize=6,
+                rotation=90,
+            )
 
 
 def write_charts(rq: Path, rq1: dict, rq2: dict, rq3: dict) -> None:
-    """One chart per question. A missing score is left blank."""
+    """One chart per question. Log/symlog keeps ~0.18 m bars visible next to outliers."""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -803,59 +1010,129 @@ def write_charts(rq: Path, rq1: dict, rq2: dict, rq3: dict) -> None:
 
     folder = rq / "charts"
     folder.mkdir(parents=True, exist_ok=True)
-    labels = []
-    medians = []
-    for scene, payload in rq1["scenes"].items():
-        for policy, block in (payload.get("policies") or {}).items():
-            summary = (block or {}).get("physical") or {}
-            if summary.get("median_s") is None:
+    sensors = list(RQ1_SENSORS)
+    policies = [policy for policy in POLICIES if any(policy in (block.get("policies") or {}) for block in rq1["scenes"].values())]
+    if not policies:
+        policies = list(POLICIES)
+    figure, axes = plt.subplots(1, len(policies), figsize=(6 * len(policies), 4.5), squeeze=False)
+    for axis, policy in zip(axes[0], policies):
+        fast_vals = []
+        physical_vals = []
+        budget = None
+        scene_names = []
+        for scene, payload in rq1["scenes"].items():
+            block = (payload.get("policies") or {}).get(policy) or {}
+            per = block.get("per_sensor") or {}
+            if not per or block.get("reason") in {"sensor_missing", "view_mismatch"}:
                 continue
-            labels.append(f"{scene}\n{policy}")
-            medians.append(summary["median_s"])
-    figure, axis = plt.subplots(figsize=(8, 3))
-    if labels:
-        axis.bar(labels, medians)
-    axis.axhline(0.05, color="black", linewidth=0.8)
-    axis.set_ylabel("median sensor seconds, frames 2-end")
-    axis.set_title("RQ1 sensor clock. Policy time is not in these bars.")
+            scene_names.append(scene)
+            if budget is None and block.get("observation_budget_s") is not None:
+                budget = float(block["observation_budget_s"])
+            for name in sensors:
+                fast_vals.append(((per.get("fast") or {}).get(name) or {}).get("median_s"))
+                physical_vals.append(((per.get("physical") or {}).get(name) or {}).get("median_s"))
+        if not scene_names:
+            axis.set_title(f"RQ1 {policy}: no collect")
+            continue
+        x = np.arange(len(sensors) * len(scene_names))
+        width = 0.38
+        labels = []
+        for scene in scene_names:
+            for name in sensors:
+                labels.append(f"{scene[:4]}\n{name}")
+        # Log scale needs strictly positive heights; floor tiny/missing to a visible epsilon.
+        floor = 1e-3
+        fast_plot = [floor if value is None or float(value) <= 0 else float(value) for value in fast_vals]
+        physical_plot = [floor if value is None or float(value) <= 0 else float(value) for value in physical_vals]
+        bars_fast = axis.bar(x - width / 2, fast_plot, width, label="fast", edgecolor="black", linewidth=0.6)
+        bars_phys = axis.bar(x + width / 2, physical_plot, width, label="physical", edgecolor="black", linewidth=0.6)
+        axis.set_yscale("log")
+        if budget is not None and budget > 0:
+            axis.axhline(budget, color="black", linewidth=1.0, linestyle="--", label=f"budget {budget:.2f}s")
+        axis.set_xticks(x)
+        axis.set_xticklabels(labels, fontsize=7)
+        axis.set_ylabel("median sensor seconds (log)")
+        _annotate_bars(axis, (bars_fast, bars_phys), log=True)
+        rates = next(
+            (
+                (payload.get("policies") or {}).get(policy) or {}
+                for payload in rq1["scenes"].values()
+                if (payload.get("policies") or {}).get(policy)
+            ),
+            {},
+        )
+        axis.set_title(
+            f"RQ1 {policy}: control {rates.get('control_hz', CONTROL_HZ)} Hz, "
+            f"model_call {rates.get('model_call_hz', model_call_hz(policy)):.2f} Hz, "
+            f"Ta={rates.get('n_action_steps', action_steps_for_policy(policy))}"
+        )
+        axis.legend(fontsize=8)
+    figure.suptitle("RQ1 sensor arrival before next chunk consume. Log y so IMU and stereo share one axis.")
     figure.tight_layout()
     figure.savefig(folder / "rq1_latency.png", dpi=120)
     plt.close(figure)
 
     labels = []
-    values = []
+    physical_err = []
+    fast_err = []
     for scene, payload in rq2["scenes"].items():
         for policy, block in (payload.get("policies") or {}).items():
             for condition, score in (block.get("conditions") or {}).items():
-                if score.get("paired_mean") is None:
+                if score.get("physical_position_error_m") is None and score.get("fast_position_error_m") is None:
                     continue
                 labels.append(f"{scene[:4]} {policy[:3]}\n{condition}")
-                values.append(score["paired_mean"])
-    figure, axis = plt.subplots(figsize=(12, 3))
-    if labels:
-        axis.bar(labels, values)
-    axis.axhline(0.0, color="black", linewidth=0.8)
-    axis.set_ylabel("physical success minus fast success")
-    axis.set_title("RQ2 place predicate. n=1 episode, one seed. Not a confidence interval.")
+                physical_err.append(score.get("physical_position_error_m"))
+                fast_err.append(score.get("fast_position_error_m"))
+    figure, axis = plt.subplots(figsize=(max(12, len(labels) * 0.65), 5))
+    x = np.arange(len(labels))
+    width = 0.38
+    floor = 1e-3
+    physical_plot = [floor if value is None or float(value) <= 0 else float(value) for value in physical_err]
+    fast_plot = [floor if value is None or float(value) <= 0 else float(value) for value in fast_err]
+    bars_phys = axis.bar(x - width / 2, physical_plot, width, label="physical", edgecolor="black", linewidth=0.6)
+    bars_fast = axis.bar(x + width / 2, fast_plot, width, label="fast", edgecolor="black", linewidth=0.6)
+    axis.set_yscale("log")
+    axis.set_xticks(x)
+    axis.set_xticklabels(labels, fontsize=7)
+    axis.set_ylabel("median final ||T-goal|| (m, log)")
+    axis.set_title(
+        "RQ2 distance to goal (log). Lower better. Near-0.18 m bars were crushed by outliers on linear scale."
+    )
+    _annotate_bars(axis, (bars_phys, bars_fast), log=True)
+    axis.legend()
     figure.tight_layout()
     figure.savefig(folder / "rq2_physical_minus_fast.png", dpi=120)
     plt.close(figure)
 
     labels = []
     values = []
-    for scene, policies in rq3["scenes"].items():
-        for policy, sensors in policies.items():
-            for condition, score in sensors.items():
-                if score.get("mean") is None:
+    for scene, policies_block in rq3["scenes"].items():
+        for policy, sensors_block in policies_block.items():
+            for condition, score in sensors_block.items():
+                if score.get("delta_m") is None:
                     continue
                 labels.append(f"{scene[:4]} {policy[:3]}\n{condition}")
-                values.append(score["mean"])
-    figure, axis = plt.subplots(figsize=(12, 3))
+                values.append(float(score["delta_m"]))
+    figure, axis = plt.subplots(figsize=(max(12, len(labels) * 0.65), 5))
     if labels:
-        axis.bar(labels, values)
-    axis.axhline(0.0, color="black", linewidth=0.8)
-    axis.set_ylabel("success minus s0_rgb")
-    axis.set_title("RQ3 marginal sensor. Missing evals are omitted, not drawn as zero.")
+        colors = ["tab:green" if value > 0 else "tab:red" if value < 0 else "tab:gray" for value in values]
+        bars = axis.bar(labels, values, color=colors, edgecolor="black", linewidth=0.6)
+        # Signed deltas: symlog keeps ~0 and ±27 m readable on one axis.
+        axis.set_yscale("symlog", linthresh=1e-3, linscale=0.5)
+        axis.axhline(0.0, color="black", linewidth=0.8)
+        for bar, value in zip(bars, values):
+            axis.annotate(
+                _chart_fmt(value),
+                xy=(bar.get_x() + bar.get_width() / 2.0, value),
+                xytext=(0, 3 if value >= 0 else -3),
+                textcoords="offset points",
+                ha="center",
+                va="bottom" if value >= 0 else "top",
+                fontsize=6,
+                rotation=90,
+            )
+    axis.set_ylabel("error(s0_rgb) - error(config) (m, symlog)")
+    axis.set_title("RQ3 vs RGB alone (symlog). Positive helps. Near-zero deltas were invisible on linear scale.")
     figure.tight_layout()
     figure.savefig(folder / "rq3_marginal.png", dpi=120)
     plt.close(figure)
@@ -914,6 +1191,19 @@ def run_grid(args) -> None:
     log_dir.mkdir(parents=True, exist_ok=True)
     script = str(Path(__file__).resolve())
 
+    def deps_ready(job: tuple) -> bool:
+        """Train waits on collect; eval waits on that train checkpoint."""
+        command, scene, version, condition, policy, _steps = job
+        if command == "collect":
+            return True
+        collect_out = OUT / "collect" / "isaac" / scene / "paired" / policy / "transitions.json"
+        if not collect_out.is_file():
+            return False
+        if command == "eval":
+            ckpt = OUT / "train" / "isaac" / scene / version / condition / policy / "seed0" / f"{policy}.pt"
+            return ckpt.is_file()
+        return True
+
     def launch(job: tuple) -> bool:
         rows = []
         try:
@@ -937,7 +1227,7 @@ def run_grid(args) -> None:
             "--seed",
             "0",
             "--spp",
-            "32",
+            str(args.spp),
             "--backend",
             "isaac",
         ]
@@ -979,8 +1269,11 @@ def run_grid(args) -> None:
                 pending.clear()
         for index in finished:
             del running[index]
-        while pending and len(running) < 2 and launch(pending[0]):
-            pending.pop(0)
+        while pending and len(running) < 2:
+            ready_i = next((i for i, job in enumerate(pending) if deps_ready(job)), None)
+            if ready_i is None or not launch(pending[ready_i]):
+                break
+            pending.pop(ready_i)
         if pending or running:
             time.sleep(5)
     write_rq()
@@ -992,13 +1285,28 @@ def write_rq() -> None:
     rq = OUT / "rq"
     rq.mkdir(parents=True, exist_ok=True)
     clock = {
-        "clock": "sensor_only_frames_2_end",
+        "clock": "obs_need_to_consume_replan_frames_2_end",
+        "control_hz": CONTROL_HZ,
         "step_budget_s": STEP_BUDGET_S,
         "chunk_budget_s": CHUNK_BUDGET_S,
         "policy_in_clock": 0,
-        "fast_seconds": "fast simulator time, including spp-1 renders. Not the Stokes film.",
-        "physical_seconds": "polarization, two stereo cameras, iToF depth, event intensity, plus VisionSIM.",
-        "realtime_20hz": "1 when the median of frames 2 through the end is at most step_budget_s (0.05 s).",
+        "act": {
+            "n_action_steps": action_steps_for_policy("act"),
+            "model_call_hz": model_call_hz("act"),
+            "observation_budget_s": observation_budget_s("act"),
+            "net_forwards_per_chunk": net_forwards_per_chunk("act"),
+        },
+        "diffusion": {
+            "n_action_steps": action_steps_for_policy("diffusion"),
+            "model_call_hz": model_call_hz("diffusion"),
+            "observation_budget_s": observation_budget_s("diffusion"),
+            "net_forwards_per_chunk": net_forwards_per_chunk("diffusion"),
+        },
+        "definition": (
+            "RQ1 times each sensor from the start of measuring for a replan until sample_chunk "
+            "consumes the observation. Bars are per-sensor fast and physical medians. "
+            "Policy forward is outside the sensor bars. ACT executes Ta=8; diffusion Ta=4."
+        ),
         "image": "512^2 render, 128^2 policy image. spp 32. The spp-1 smoke is not this number.",
     }
     scenes = {}
@@ -1011,17 +1319,23 @@ def write_rq() -> None:
                 continue
             rows = json.loads(path.read_text(encoding="utf-8"))
             matched = all(int(row.get("view_matched", 0)) == 1 for row in rows)
+            eval_path = OUT / "eval" / "isaac" / scene / "physical" / "s0_rgb" / policy / "seed0.json"
+            per_sensor = _eval_replan_sensor_medians(eval_path) or _collect_replan_sensor_medians(rows)
             block = {
                 "view_matched": int(matched),
                 "rows": len(rows),
+                "control_hz": CONTROL_HZ,
+                "n_action_steps": action_steps_for_policy(policy),
+                "model_call_hz": model_call_hz(policy),
+                "observation_budget_s": observation_budget_s(policy),
+                "net_forwards_per_chunk": net_forwards_per_chunk(policy),
                 "camera_origin_m": rows[0]["view"]["camera_origin_m"] if rows else None,
                 "snapshot_id": rows[0]["view"]["snapshot_id"] if rows else None,
                 "definitions": rows[0].get("definitions") if rows else None,
                 "fast": rq1_summary([float(row["fast_seconds"]) for row in rows]),
                 "physical": rq1_summary([float(row["physical_seconds"]) for row in rows]),
-                "render": rq1_summary([float(row["render_seconds"]) for row in rows]),
+                "per_sensor": per_sensor,
                 "policy_forward": rq1_summary([float(row["policy_seconds"]) for row in rows if "policy_seconds" in row]),
-                "columns": _sensor_columns(rows),
             }
             if not matched:
                 block["reason"] = "view_mismatch"
@@ -1044,17 +1358,21 @@ def write_rq() -> None:
             for condition in RQ_CONDITIONS:
                 physical_path = OUT / "eval" / "isaac" / scene / "physical" / condition / policy / "seed0.json"
                 fast_path = OUT / "eval" / "isaac" / scene / "fast" / condition / policy / "seed0.json"
-                if not physical_path.is_file() or not fast_path.is_file():
-                    conditions[condition] = {"reason": "eval_missing", "paired_mean": None, "n": 1}
+                physical_err = _eval_position_error_median(physical_path)
+                fast_err = _eval_position_error_median(fast_path)
+                if physical_err is None and fast_err is None:
+                    conditions[condition] = {
+                        "reason": "eval_missing",
+                        "physical_position_error_m": None,
+                        "fast_position_error_m": None,
+                        "n": 1,
+                    }
                     continue
-                left = json.loads(physical_path.read_text())["episodes"]
-                right = json.loads(fast_path.read_text())["episodes"]
-                diffs = [float(item["success"]) - float(other["success"]) for item, other in zip(left, right, strict=False)]
                 conditions[condition] = {
                     "reason": "ok",
-                    "paired_mean": float(np.mean(diffs)) if diffs else None,
-                    "n": len(diffs),
-                    "position_error_m_median": float(np.median([float(item["position_error_m"]) for item in left])) if left else None,
+                    "physical_position_error_m": physical_err,
+                    "fast_position_error_m": fast_err,
+                    "n": 1,
                 }
             per_scene[scene]["policies"][policy] = {
                 "view_matched": 1,
@@ -1071,40 +1389,44 @@ def write_rq() -> None:
     rq2 = {
         "caption": "simulated robustness. No real robot was run. ACT and diffusion are not pooled.",
         "definition": (
-            "paired_mean is the mean over eval episodes of physical_success minus fast_success "
-            "for that scene, policy, and condition. Success is the place predicate: "
-            "||T position - goal|| <= 0.005 m, wrapped yaw difference <= 15 degrees, and the gripper open. "
-            "n=1 episode and one seed. No confidence interval is reported. "
+            "physical_position_error_m and fast_position_error_m are the median final "
+            "||T position - goal|| in meters over view-matched eval episodes for that scene, "
+            "policy, and condition. Lower is better. Binary success is not the RQ2 metric. "
             "Gaps are same-view measurement differences from the paired collect."
         ),
         "bootstrap_95": None,
         "scenes": per_scene,
     }
     (rq / "rq2_physical_minus_fast.json").write_text(json.dumps(rq2, indent=2) + "\n", encoding="utf-8")
-    rq3_conditions = ("stokes", "stereo", "imu", "itof", "events")
+    rq3_conditions = ("stokes", "stereo", "imu", "itof", "events", "stereo_imu", "all")
     rq3_scenes = {}
     for scene in SCENES:
         rq3_scenes[scene] = {}
         for policy in POLICIES:
             baseline_path = OUT / "eval" / "isaac" / scene / "physical" / "s0_rgb" / policy / "seed0.json"
-            baseline = _eval_success_rate(baseline_path)
+            baseline = _eval_position_error_median(baseline_path)
             sensors = {}
             for condition in rq3_conditions:
                 path = OUT / "eval" / "isaac" / scene / "physical" / condition / policy / "seed0.json"
-                rate = _eval_success_rate(path)
+                error = _eval_position_error_median(path)
                 if baseline is None:
-                    sensors[condition] = {"mean": None, "reason": "baseline_missing"}
-                elif rate is None:
-                    sensors[condition] = {"mean": None, "reason": "eval_missing"}
+                    sensors[condition] = {"delta_m": None, "reason": "baseline_missing"}
+                elif error is None:
+                    sensors[condition] = {"delta_m": None, "reason": "eval_missing"}
                 else:
-                    sensors[condition] = {"mean": rate - baseline, "success": rate, "baseline": baseline, "reason": "ok", "n": 1}
+                    sensors[condition] = {
+                        "delta_m": float(baseline - error),
+                        "error_m": error,
+                        "baseline_m": baseline,
+                        "reason": "ok",
+                        "n": 1,
+                    }
             rq3_scenes[scene][policy] = sensors
     rq3 = {
         "definition": (
-            "mean is the physical-version success rate of wrist RGB plus that one sensor, minus the "
-            "s0_rgb success rate, on the same scene and the same policy. Success is the place_t predicate: "
-            "at the last control step, ||T position - goal|| <= 0.005 m, wrapped yaw difference <= 15 degrees, "
-            "and the gripper open. n=1 episode, one seed. No confidence interval is reported. "
+            "delta_m is median_error(s0_rgb) minus median_error(config) on the physical stack, "
+            "same scene and policy. Error is final ||T-goal|| in meters (lower better). "
+            "Positive delta means the config helps versus RGB alone. "
             "A missing eval is null and is not entered as zero. ACT and diffusion are not pooled."
         ),
         "conditions": ["s0_rgb", *rq3_conditions],

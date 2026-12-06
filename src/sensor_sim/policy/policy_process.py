@@ -27,8 +27,18 @@ def _read_json(process: subprocess.Popen) -> dict:
             return json.loads(text)
 
 
-WORKER = Path("/home/cmoore/sensor_sim/scripts/policy/smolvla_worker.py")
-PYTHON = Path("/home/cmoore/moore/lerobot/.venv/bin/python")
+from sensor_sim.paths import repo_path
+
+WORKER = repo_path("scripts/policy/smolvla_worker.py")
+
+
+def _lerobot_python() -> Path:
+    override = os.environ.get("SENSOR_SIM_LEROBOT_PYTHON", "").strip()
+    if not override:
+        raise FileNotFoundError(
+            "SENSOR_SIM_LEROBOT_PYTHON is unset; set it to the lerobot venv python"
+        )
+    return Path(override).expanduser().resolve()
 
 
 class PolicyProcessError(RuntimeError):
@@ -38,10 +48,10 @@ class PolicyProcessError(RuntimeError):
 class PolicyProcess:
     """One long-lived CUDA policy process."""
 
-    def __init__(self, work_dir: Path, python: Path = PYTHON) -> None:
+    def __init__(self, work_dir: Path, python: Path | None = None) -> None:
         self.work_dir = Path(work_dir)
         self.work_dir.mkdir(parents=True, exist_ok=True)
-        self.python = Path(python)
+        self.python = Path(python) if python is not None else _lerobot_python()
         self._process: subprocess.Popen | None = None
         self._seq = 0
 

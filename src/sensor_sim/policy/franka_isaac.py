@@ -17,14 +17,16 @@ from pathlib import Path
 import numpy as np
 
 from sensor_sim.policy.closed_loop import (
-    ARRIVE_M,
+    APPROACH_CLEARANCE_M,
+    CONTACT_FORCE_N,
     CONTROL_TICKS,
     HAND_TRACK_M,
     PANDA_STATE_NAMES,
+    PARK_CLEARANCE_M,
     PHYSICS_DT,
     ClosedLoopError,
-    beside_point,
     event_line,
+    park_offset_m,
     pinch_world,
     require_panda_state,
 )
@@ -36,9 +38,10 @@ from sensor_sim.policy.franka_control import (
     mitsuba_snapshot,
     panda_model,
 )
+from sensor_sim.paths import rss_root
 from sensor_sim.policy.franka_placement import PANDA_JOINTS, PANDA_URDF
 
-FRANKA_USD = Path("/home/cmoore/sensor_sim/reports/rss_place_t/closed_loop/franka_usd")
+FRANKA_USD = rss_root() / "closed_loop" / "franka_usd"
 T_PRIM = "/World/PolicyT"
 SUPPORT_PRIM = "/World/TeeSupport"
 SUPPORT_MARGIN_M = 0.03
@@ -47,7 +50,11 @@ SUPPORT_MARGIN_M = 0.03
 PUSH_TRACK_M = 0.01
 DRIVE_ERR_RAD = 0.25
 SUPPORT_THICKNESS_M = 0.02
-BASE_CLEARANCE_M = 0.24
+BASE_CLEARANCE_M = 0.28
+# Keep the T just above the support at spawn so the first PhysX tick does not
+# depenetrate two overlapping colliders and throw the body.
+START_CONTACT_GAP_M = 0.001
+SETTLE_TICKS = 15
 
 
 class IsaacFrankaEnv:
@@ -76,10 +83,21 @@ class IsaacFrankaEnv:
         self.tee = tee
         self.t_position = np.asarray(tee["position"], dtype=np.float64).reshape(3).copy()
         self.t_yaw = float(tee["yaw"])
+        self.park_offset_m = float(
+            park_offset_m(
+                np.asarray(tee["vertices"], dtype=np.float64),
+                self.t_yaw,
+                self.t_position,
+                self.goal,
+                clearance_m=PARK_CLEARANCE_M,
+            )
+        )
         self.model = panda_model()
         self._sim = None
         self._robot = None
         self._tee = None
+        self._tee_contact = None
+        self._finger_contacts = []
         self._torch = None
         self.physics_step = 0
         self.joints = self._joints0.copy()
@@ -87,15 +105,22 @@ class IsaacFrankaEnv:
         # drive, and seeding the next piece from that sag walked the arm into
         # a PhysX non-finite pose on the way down to the T.
         self._commanded = self._joints0.copy()
-        # Latched once the pinch reaches the beside point. The push then stays
-        # on the position drive. Switching back to the state write carried the
-        # fingers through the T and left t_delta_m at 0.
-        self._drive = False
+        # Keep joint-state writes until finger-T force crosses CONTACT_FORCE_N.
+        # Releasing the write earlier let the arm sag before contact; holding it
+        # forever zeroed the impulse so the T never moved.
+        self._contacted = False
         self._gripper0 = float(np.clip(gripper, 0.0, 1.0))
         self.gripper = self._gripper0
         self.hand = hand_pose(self.model, self.joints, self.base)
         self.poses = [self.hand.copy()]
         self.pose_dt = PHYSICS_DT
+        self._force_peak_n = {"tee": 0.0, "fingers": 0.0}
+        event_line(
+            "isaac_park_offset",
+            park_offset_m=self.park_offset_m,
+            clearance_m=PARK_CLEARANCE_M,
+            contact_force_n=CONTACT_FORCE_N,
+        )
 
     def launch(self) -> None:
         """Start Kit, import the Panda, and spawn the bundle meshes."""
@@ -109,6 +134,7 @@ class IsaacFrankaEnv:
         import torch
         from isaaclab.actuators import ImplicitActuatorCfg
         from isaaclab.assets import Articulation, ArticulationCfg, RigidObject, RigidObjectCfg
+        from isaaclab.sensors import ContactSensor, ContactSensorCfg
         from isaaclab.sim.utils import enable_extension
         from pxr import Gf, PhysxSchema, UsdGeom, UsdPhysics, Vt
 
@@ -150,9 +176,16 @@ class IsaacFrankaEnv:
         event_line("isaac_robot", usd=str(usd_file))
         UsdGeom.Xform.Define(stage, "/World/Room")
         yaw = float(np.arctan2(self.base[1, 0], self.base[0, 0]))
-        robot_xform = UsdGeom.XformCommonAPI(stage.GetPrimAtPath("/World/Robot"))
-        robot_xform.SetTranslate(Gf.Vec3d(*self.base[:3, 3].tolist()))
-        robot_xform.SetRotate(Gf.Vec3f(0.0, 0.0, float(np.degrees(yaw))))
+        robot_prim = stage.GetPrimAtPath("/World/Robot")
+        xformable = UsdGeom.Xformable(robot_prim)
+        xformable.ClearXformOpOrder()
+        xformable.AddTranslateOp().Set(Gf.Vec3d(*self.base[:3, 3].tolist()))
+        xformable.AddRotateZOp().Set(float(np.degrees(yaw)))
+        event_line(
+            "isaac_robot_xform",
+            position_m=",".join(f"{value:.4f}" for value in self.base[:3, 3]),
+            yaw_rad=yaw,
+        )
         for item in self.meshes:
             # The visual mesh is the whole room. Collision drops faces inside the
             # base footprint, which is what threw the arm, and keeps the counter.
@@ -193,31 +226,8 @@ class IsaacFrankaEnv:
                     vt=Vt,
                 )
         vertices = np.asarray(self.tee["vertices"], dtype=np.float64)
-        _spawn_mesh(
-            stage,
-            T_PRIM,
-            vertices,
-            self.tee["faces"],
-            dynamic=True,
-            collide=True,
-            gf=Gf,
-            usd_geom=UsdGeom,
-            usd_physics=UsdPhysics,
-            physx=PhysxSchema,
-            vt=Vt,
-        )
-        tee_xform = UsdGeom.XformCommonAPI(stage.GetPrimAtPath(T_PRIM))
-        tee_xform.SetTranslate(Gf.Vec3d(*self.t_position.tolist()))
-        tee_xform.SetRotate(Gf.Vec3f(0.0, 0.0, float(np.degrees(self.t_yaw))))
-        event_line(
-            "isaac_t",
-            prim=T_PRIM,
-            vertices=int(self.tee["vertex_count"]),
-            faces=int(self.tee["face_count"]),
-            centroid_m=",".join(f"{value:.4f}" for value in self.t_position),
-            yaw_rad=self.t_yaw,
-            source=str(self.tee["path"]),
-        )
+        # Support uses the authored tee height. The body itself is raised by
+        # START_CONTACT_GAP_M so the colliders do not start inside each other.
         box = support_under_tee(vertices, self.t_position, self.t_yaw)
         base_xy = self.base[:2, 3]
         if not support_clears_base(box, base_xy):
@@ -246,14 +256,81 @@ class IsaacFrankaEnv:
             top_z=box["top_z"],
             margin_m=SUPPORT_MARGIN_M,
         )
+        spawn_t = self.t_position.copy()
+        spawn_t[2] = float(box["top_z"] - float(vertices[:, 2].min()) + START_CONTACT_GAP_M)
+        self.t_position = spawn_t.copy()
+        _spawn_mesh(
+            stage,
+            T_PRIM,
+            vertices,
+            self.tee["faces"],
+            dynamic=True,
+            collide=True,
+            gf=Gf,
+            usd_geom=UsdGeom,
+            usd_physics=UsdPhysics,
+            physx=PhysxSchema,
+            vt=Vt,
+        )
+        tee_xform = UsdGeom.XformCommonAPI(stage.GetPrimAtPath(T_PRIM))
+        tee_xform.SetTranslate(Gf.Vec3d(*spawn_t.tolist()))
+        tee_xform.SetRotate(Gf.Vec3f(0.0, 0.0, float(np.degrees(self.t_yaw))))
+        box_size = vertices.max(axis=0) - vertices.min(axis=0)
+        box_center = 0.5 * (vertices.max(axis=0) + vertices.min(axis=0))
+        _spawn_tee_box_collider(
+            stage,
+            f"{T_PRIM}/collider",
+            box_size,
+            gf=Gf,
+            usd_geom=UsdGeom,
+            usd_physics=UsdPhysics,
+            physx=PhysxSchema,
+            center=box_center,
+        )
+        event_line(
+            "isaac_t",
+            prim=T_PRIM,
+            vertices=int(self.tee["vertex_count"]),
+            faces=int(self.tee["face_count"]),
+            centroid_m=",".join(f"{value:.4f}" for value in spawn_t),
+            yaw_rad=self.t_yaw,
+            source=str(self.tee["path"]),
+            collider_size_m=",".join(f"{value:.4f}" for value in box_size),
+            start_gap_m=START_CONTACT_GAP_M,
+        )
+        _uninstance_robot(stage)
         _tune_arm_contact(stage, physx=PhysxSchema, usd_physics=UsdPhysics)
-        _filter_arm_scene(stage, usd_physics=UsdPhysics)
+        _enable_world_collisions(stage, usd_physics=UsdPhysics, physx=PhysxSchema)
+        # Room furniture vs the arm detonates PhysX on approach. The contact
+        # surface under the T is TeeSupport; keep robot/T/support colliding.
+        _disable_room_colliders(stage, usd_physics=UsdPhysics)
+        finger_bodies = _robot_contact_bodies(stage)
+        physics = _read_body_physics(stage, T_PRIM, usd_physics=UsdPhysics, physx=PhysxSchema)
+        event_line(
+            "isaac_t_physics",
+            prim=T_PRIM,
+            mass_kg=physics["mass_kg"],
+            disable_gravity=physics["disable_gravity"],
+            kinematic=physics["kinematic"],
+            collision=physics["collision"],
+            approximation=physics["approximation"],
+        )
+        if physics["mass_kg"] is None or float(physics["mass_kg"]) <= 0.0:
+            raise ClosedLoopError(f"reason=t_mass_invalid mass={physics['mass_kg']}")
+        if physics["disable_gravity"] not in (False, 0, None):
+            raise ClosedLoopError(f"reason=t_gravity_off disable_gravity={physics['disable_gravity']}")
         joint_pos = {name: float(value) for name, value in zip(PANDA_JOINTS, self._joints0)}
+        base_yaw = float(np.arctan2(self.base[1, 0], self.base[0, 0]))
+        half_base = 0.5 * base_yaw
         self._robot = Articulation(
             ArticulationCfg(
                 prim_path="/World/Robot",
                 spawn=None,
-                init_state=ArticulationCfg.InitialStateCfg(joint_pos=joint_pos),
+                init_state=ArticulationCfg.InitialStateCfg(
+                    pos=tuple(float(value) for value in self.base[:3, 3]),
+                    rot=(0.0, 0.0, float(np.sin(half_base)), float(np.cos(half_base))),
+                    joint_pos=joint_pos,
+                ),
                 actuators={
                     # Isaac Lab's position-control Franka. The 1e5 / 1e6 drive
                     # made a contact produce non-finite broadphase bounds.
@@ -284,24 +361,85 @@ class IsaacFrankaEnv:
                 prim_path=T_PRIM,
                 spawn=None,
                 init_state=RigidObjectCfg.InitialStateCfg(
-                    pos=tuple(float(value) for value in self.t_position),
+                    pos=tuple(float(value) for value in spawn_t),
                     rot=(0.0, 0.0, float(np.sin(half_yaw)), float(np.cos(half_yaw))),
                 ),
             )
+        )
+        self._tee_contact, self._finger_contacts = _attach_contact_sensors(
+            stage,
+            finger_bodies=finger_bodies,
+            physx=PhysxSchema,
+            ContactSensor=ContactSensor,
+            ContactSensorCfg=ContactSensorCfg,
         )
         self._sim.reset()
         names = tuple(self._robot.data.joint_names)
         if names[:7] != PANDA_JOINTS:
             raise ClosedLoopError(f"reason=panda_state names={','.join(names)}")
+        self._seat_robot_base()
         self._write_joints(self._joints0, self._gripper0)
+        self._settle_spawn()
+        root = self._robot.data.root_pos_w[0].detach().cpu().numpy().reshape(3)
+        hand_fk = hand_pose(self.model, self.joints, self.base)[:3, 3]
         event_line(
             "isaac_franka_open",
             urdf=str(PANDA_URDF),
             usd=str(usd_file),
             gravity_z=-9.81,
+            tee_mass_kg=physics["mass_kg"],
+            tee_gravity_off=int(bool(physics["disable_gravity"])),
             dt=PHYSICS_DT,
             meshes=len(self.meshes),
             joints=",".join(names),
+            collisions="all",
+            robot_root_m=",".join(f"{value:.4f}" for value in root),
+            base_m=",".join(f"{value:.4f}" for value in self.base[:3, 3]),
+            hand_fk_m=",".join(f"{value:.4f}" for value in hand_fk),
+            tee_m=",".join(f"{value:.4f}" for value in self.t_position),
+        )
+        if float(np.linalg.norm(root[:2] - self.base[:2, 3])) > 0.05:
+            raise ClosedLoopError(
+                f"reason=robot_base_mismatch root={root.tolist()} base={self.base[:3, 3].tolist()}"
+            )
+
+    def _seat_robot_base(self) -> None:
+        """Write the kitchen base pose into PhysX.
+
+        ``ArticulationCfg.InitialStateCfg.pos`` alone left the root at the
+        origin after ``sim.reset``, so FK (which uses ``self.base``) reported a
+        pinch on the T while the cooked fingers were still at the world origin.
+        """
+        yaw = float(np.arctan2(self.base[1, 0], self.base[0, 0]))
+        half = 0.5 * yaw
+        pose = self._torch.tensor(
+            [
+                float(self.base[0, 3]),
+                float(self.base[1, 3]),
+                float(self.base[2, 3]),
+                0.0,
+                0.0,
+                float(np.sin(half)),
+                float(np.cos(half)),
+            ],
+            dtype=self._torch.float32,
+        ).view(1, 7)
+        zeros = self._torch.zeros((1, 6), dtype=self._torch.float32)
+        self._robot.write_root_pose_to_sim(pose)
+        if hasattr(self._robot, "write_root_velocity_to_sim"):
+            self._robot.write_root_velocity_to_sim(zeros)
+        self._robot.write_data_to_sim()
+        # Fixed-base articulations can ignore a single write; push again after a step.
+        self._sim.step(render=False)
+        self._robot.write_root_pose_to_sim(pose)
+        self._robot.write_data_to_sim()
+        self._robot.update(PHYSICS_DT)
+        root = self._robot.data.root_pos_w[0].detach().cpu().numpy().reshape(3)
+        event_line(
+            "isaac_robot_base",
+            position_m=",".join(f"{value:.4f}" for value in self.base[:3, 3]),
+            yaw_rad=yaw,
+            root_m=",".join(f"{value:.4f}" for value in root),
         )
 
     def _hold_target(self, tensor, *, place: bool) -> None:
@@ -317,6 +455,26 @@ class IsaacFrankaEnv:
             self._robot.write_joint_state_to_sim(tensor, zeros)
         self._robot.set_joint_position_target(tensor, joint_ids=joint_ids)
         self._robot.write_data_to_sim()
+
+    def _settle_spawn(self) -> None:
+        """Hold the start pose while the T rests on the support."""
+        fingers = finger_targets(self._gripper0)
+        values = np.concatenate([self._joints0, fingers])
+        tensor = self._torch.tensor(values, dtype=self._torch.float32).view(1, -1)
+        for tick in range(SETTLE_TICKS):
+            self._hold_target(tensor, place=True)
+            self._sim.step(render=tick == SETTLE_TICKS - 1)
+            self._robot.update(PHYSICS_DT)
+            self._tee.update(PHYSICS_DT)
+            self._update_contact_forces()
+        self._read_t()
+        event_line(
+            "isaac_settle",
+            ticks=SETTLE_TICKS,
+            t_position_m=",".join(f"{value:.6f}" for value in self.t_position),
+            tee_force_peak_n=self._force_peak_n["tee"],
+            finger_force_peak_n=self._force_peak_n["fingers"],
+        )
 
     def _write_joints(self, joints: np.ndarray, gripper: float) -> None:
         fingers = finger_targets(gripper)
@@ -351,6 +509,9 @@ class IsaacFrankaEnv:
             "urdf": str(PANDA_URDF),
             "mitsuba_snapshot": snapshot,
             "pose_dt": float(self.pose_dt),
+            "park_offset_m": float(self.park_offset_m),
+            "tee_force_peak_n": float(self._force_peak_n["tee"]),
+            "finger_force_peak_n": float(self._force_peak_n["fingers"]),
         }
 
     def reset(self, seed: int) -> dict:
@@ -358,9 +519,12 @@ class IsaacFrankaEnv:
         if self._sim is None:
             raise ClosedLoopError("reason=isaac_unavailable")
         self.physics_step = 0
+        self._force_peak_n = {"tee": 0.0, "fingers": 0.0}
         self._sim.reset()
-        self._drive = False
+        self._contacted = False
+        self._seat_robot_base()
         self._write_joints(self._joints0, self._gripper0)
+        self._settle_spawn()
         self.hand = hand_pose(self.model, self.joints, self.base)
         self.poses = [self.hand.copy()]
         self._read_t()
@@ -408,6 +572,7 @@ class IsaacFrankaEnv:
                 self._hold_target(tensor, place=True)
             self._robot.update(PHYSICS_DT)
             self._tee.update(PHYSICS_DT)
+            forces = self._update_contact_forces()
             self.physics_step += 1
             measured = self._robot.data.joint_pos[0].detach().cpu().numpy()
             self.joints = np.asarray(measured[:7], dtype=np.float64)
@@ -420,6 +585,27 @@ class IsaacFrankaEnv:
                 )
                 raise ClosedLoopError(f"reason=joint_nonfinite physics_step={self.physics_step}")
             self.poses.append(hand_pose(self.model, self.joints, self.base))
+            if forces["tee_n"] >= CONTACT_FORCE_N or forces["fingers_n"] >= CONTACT_FORCE_N:
+                if not self._contacted:
+                    self._contacted = True
+                    event_line(
+                        "contact_gate",
+                        physics_step=self.physics_step,
+                        tee_finger_force_n=forces["tee_n"],
+                        finger_force_n=forces["fingers_n"],
+                        threshold_n=CONTACT_FORCE_N,
+                    )
+            if forces["tee_n"] > 1.0e-4 or forces["fingers_n"] > 1.0e-4:
+                event_line(
+                    "contact_force",
+                    physics_step=self.physics_step,
+                    place=int(place),
+                    tee_finger_force_n=forces["tee_n"],
+                    tee_net_force_n=forces["tee_net_n"],
+                    finger_force_n=forces["fingers_n"],
+                    tee_peak_n=self._force_peak_n["tee"],
+                    finger_peak_n=self._force_peak_n["fingers"],
+                )
         self._commanded = np.asarray(target, dtype=np.float64).copy()
         self._last_measured = np.asarray(measured, dtype=np.float64)
         event_line(
@@ -427,11 +613,44 @@ class IsaacFrankaEnv:
             physics_step=self.physics_step,
             hand_z=float(self.poses[-1][:3, 3][2]),
             place=int(place),
+            contacted=int(self._contacted),
             joint_err_max=float(np.max(np.abs(self.joints - target))),
             joint_commanded=",".join(f"{value:.4f}" for value in target),
             joint_measured=",".join(f"{value:.4f}" for value in self.joints),
+            tee_finger_force_n=forces["tee_n"],
+            tee_net_force_n=forces["tee_net_n"],
+            finger_force_n=forces["fingers_n"],
+            finger_net_n=forces.get("finger_net_n", 0.0),
+            tee_peak_n=self._force_peak_n["tee"],
+            finger_peak_n=self._force_peak_n["fingers"],
         )
         return target
+
+    def _update_contact_forces(self) -> dict:
+        """Finger-T contact force and the T's total contact force, in newtons.
+
+        ``force_matrix_w`` is the filtered finger pair. ``net_forces_w`` on the
+        T also includes the support normal, which is about mass * g (0.49 N).
+        """
+        tee_pair_n = 0.0
+        tee_net_n = 0.0
+        finger_n = 0.0
+        finger_net_n = 0.0
+        if self._tee_contact is not None:
+            self._tee_contact.update(PHYSICS_DT)
+            tee_pair_n = _force_norm(self._tee_contact.data.force_matrix_w)
+            tee_net_n = _force_norm(self._tee_contact.data.net_forces_w)
+        for sensor in self._finger_contacts:
+            sensor.update(PHYSICS_DT)
+            finger_n = max(finger_n, _force_norm(sensor.data.force_matrix_w))
+            finger_net_n = max(finger_net_n, _force_norm(sensor.data.net_forces_w))
+        # Filtered pair force is preferred. Fall back to finger net force so a
+        # filter-path mismatch cannot hide a real collision.
+        if finger_n < finger_net_n:
+            finger_n = finger_net_n
+        self._force_peak_n["tee"] = max(self._force_peak_n["tee"], tee_pair_n)
+        self._force_peak_n["fingers"] = max(self._force_peak_n["fingers"], finger_n)
+        return {"tee_n": tee_pair_n, "tee_net_n": tee_net_n, "fingers_n": finger_n, "finger_net_n": finger_net_n}
 
     def step(self, action: np.ndarray) -> dict:
         """Track the full 5-vector in 5 cm pieces, then read the T."""
@@ -455,10 +674,12 @@ class IsaacFrankaEnv:
                 break
             piece = command.copy()
             piece[:3] = remaining
-            contact = beside_point(self.t_position, self.goal)
-            if float(np.linalg.norm(current - contact)) <= ARRIVE_M:
-                self._drive = True
-            place = not self._drive
+            # Far approach: write joint state so the arm does not sag into the
+            # island. Inside the approach cone, drive only so finger-T contact
+            # impulses are not zeroed by a joint-state write.
+            pinch_gap = float(np.linalg.norm(current - self.t_position))
+            near_tee = pinch_gap <= float(self.park_offset_m) + APPROACH_CLEARANCE_M + 0.05
+            place = (not near_tee) and (not self._contacted)
             limit = HAND_TRACK_M if place else PUSH_TRACK_M
             if distance > limit:
                 piece[:3] *= limit / distance
@@ -466,11 +687,26 @@ class IsaacFrankaEnv:
                 piece[3] = 0.0
             target = self._track_piece(piece, render_last=True, place=place)
             slices += 1
-            if not place and float(np.max(np.abs(self.joints - target))) > DRIVE_ERR_RAD:
+            joint_err = float(np.max(np.abs(self.joints - target)))
+            if (near_tee or self._contacted) and joint_err > DRIVE_ERR_RAD:
+                # Re-seat the articulation on the commanded pose so a single
+                # collider punch does not leave NaN joints for the next step.
+                self._write_joints(self._commanded, float(command[4]))
+                for _ in range(5):
+                    values = np.concatenate([self._commanded, finger_targets(float(command[4]))])
+                    tensor = self._torch.tensor(values, dtype=self._torch.float32).view(1, -1)
+                    self._hold_target(tensor, place=True)
+                    self._sim.step(render=False)
+                    self._robot.update(PHYSICS_DT)
+                    self._tee.update(PHYSICS_DT)
+                self.joints = self._commanded.copy()
                 event_line(
                     "drive_hold",
                     physics_step=self.physics_step,
-                    joint_err_max=float(np.max(np.abs(self.joints - target))),
+                    joint_err_max=joint_err,
+                    near_tee=int(near_tee),
+                    contacted=int(self._contacted),
+                    reseated=1,
                 )
                 break
         measured = self._last_measured
@@ -492,6 +728,8 @@ class IsaacFrankaEnv:
         packet["t_delta_m"] = float(np.linalg.norm(self.t_position - before))
         packet["hand_delta_m"] = float(np.linalg.norm(self.hand[:3, 3] - before_hand))
         packet["pinch_gap_m"] = measured_gap
+        packet["tee_force_peak_n"] = float(self._force_peak_n["tee"])
+        packet["finger_force_peak_n"] = float(self._force_peak_n["fingers"])
         event_line(
             "closed_loop_step",
             physics_step=packet["physics_step"],
@@ -501,6 +739,8 @@ class IsaacFrankaEnv:
             hand_delta_m=packet["hand_delta_m"],
             joint_err_max=joint_err,
             pinch_gap_m=measured_gap,
+            tee_force_peak_n=packet["tee_force_peak_n"],
+            finger_force_peak_n=packet["finger_force_peak_n"],
             joint_target=",".join(f"{value:.4f}" for value in target),
             joint_measured=",".join(f"{value:.4f}" for value in measured[:7]),
             backend="isaac",
@@ -535,28 +775,31 @@ def _spawn_mesh(stage, path: str, vertices, faces, *, dynamic: bool, collide: bo
     mesh.CreatePointsAttr(points)
     mesh.CreateFaceVertexCountsAttr(vt.IntArray(counts))
     mesh.CreateFaceVertexIndicesAttr(vt.IntArray(indices))
+    if dynamic:
+        body = usd_physics.RigidBodyAPI.Apply(mesh.GetPrim())
+        body.CreateRigidBodyEnabledAttr(True)
+        body.CreateKinematicEnabledAttr(False)
+        mass = usd_physics.MassAPI.Apply(mesh.GetPrim())
+        mass.CreateMassAttr(0.05)
+        rigid = physx.PhysxRigidBodyAPI.Apply(mesh.GetPrim())
+        rigid.CreateSleepThresholdAttr(0.0)
+        rigid.CreateDisableGravityAttr(False)
+        rigid.CreateSolverPositionIterationCountAttr(16)
+        rigid.CreateSolverVelocityIterationCountAttr(1)
+        rigid.CreateMaxDepenetrationVelocityAttr(5.0)
     if collide:
         usd_physics.CollisionAPI.Apply(mesh.GetPrim())
         mesh_collision = usd_physics.MeshCollisionAPI.Apply(mesh.GetPrim())
         # A dynamic triangle mesh is rejected. The T uses a convex hull. Room meshes stay triangle meshes.
         mesh_collision.CreateApproximationAttr("convexHull" if dynamic else "none")
-        body = usd_physics.RigidBodyAPI.Apply(mesh.GetPrim())
-        body.CreateRigidBodyEnabledAttr(True)
-        if dynamic:
-            body.CreateKinematicEnabledAttr(False)
-            mass = usd_physics.MassAPI.Apply(mesh.GetPrim())
-            mass.CreateMassAttr(0.05)
-        else:
+        if not dynamic:
+            body = usd_physics.RigidBodyAPI.Apply(mesh.GetPrim())
+            body.CreateRigidBodyEnabledAttr(True)
             body.CreateKinematicEnabledAttr(True)
-        rigid = physx.PhysxRigidBodyAPI.Apply(mesh.GetPrim())
-        if dynamic:
-            rigid.CreateSleepThresholdAttr(0.0)
-            rigid.CreateDisableGravityAttr(False)
-            # A deep correction from the default depenetration speed is what
-            # turned the arm-T overlap into non-finite broadphase bounds.
-            rigid.CreateSolverPositionIterationCountAttr(16)
-            rigid.CreateSolverVelocityIterationCountAttr(1)
-            rigid.CreateMaxDepenetrationVelocityAttr(5.0)
+            physx.PhysxRigidBodyAPI.Apply(mesh.GetPrim())
+        collision = physx.PhysxCollisionAPI.Apply(mesh.GetPrim())
+        collision.CreateContactOffsetAttr(0.005)
+        collision.CreateRestOffsetAttr(0.0)
     event_line(
         "isaac_mesh",
         prim=path,
@@ -565,7 +808,69 @@ def _spawn_mesh(stage, path: str, vertices, faces, *, dynamic: bool, collide: bo
         dynamic=int(dynamic),
         kinematic=int(not dynamic),
         collide=int(collide),
+        mass_kg=0.05 if dynamic else 0.0,
+        gravity_off=0 if dynamic else 1,
     )
+
+
+def _spawn_tee_box_collider(stage, path: str, size, *, gf, usd_geom, usd_physics, physx, center=None) -> None:
+    """Axis-aligned box collider in the tee's local frame."""
+    cube = usd_geom.Cube.Define(stage, path)
+    cube.CreateSizeAttr(1.0)
+    xform = usd_geom.Xformable(cube.GetPrim())
+    xform.ClearXformOpOrder()
+    if center is not None:
+        translate = xform.AddTranslateOp()
+        translate.Set(gf.Vec3d(float(center[0]), float(center[1]), float(center[2])))
+    scale = xform.AddScaleOp()
+    scale.Set(gf.Vec3f(float(size[0]), float(size[1]), float(size[2])))
+    usd_physics.CollisionAPI.Apply(cube.GetPrim())
+    collision = physx.PhysxCollisionAPI.Apply(cube.GetPrim())
+    collision.CreateContactOffsetAttr(0.005)
+    collision.CreateRestOffsetAttr(0.0)
+    event_line(
+        "isaac_tee_box_collider",
+        prim=path,
+        size_m=",".join(f"{float(value):.4f}" for value in size),
+        center_m=",".join(f"{float(value):.4f}" for value in (center if center is not None else (0.0, 0.0, 0.0))),
+    )
+
+
+def _uninstance_robot(stage) -> int:
+    """Flatten instanceable collision meshes so PhysX and HasAPI both see them.
+
+    The URDF importer nests ``PhysicsCollisionAPI`` under ``instanceable``
+    holders. Stage traverse skips those children, and the cooked collider
+    count reads as zero until the holders are flattened.
+    """
+    root = stage.GetPrimAtPath("/World/Robot")
+    count = 0
+
+    def walk(prim) -> None:
+        nonlocal count
+        if not prim or not prim.IsValid() or prim.IsInstanceProxy():
+            return
+        if prim.IsInstanceable():
+            prim.SetInstanceable(False)
+            count += 1
+        for child in prim.GetChildren():
+            walk(child)
+
+    walk(root)
+    event_line("isaac_uninstance_robot", count=count)
+    return count
+
+
+def _set_collision_enabled(prim, *, usd_physics, physx, contact_offset: float = 0.005) -> None:
+    api = usd_physics.CollisionAPI.Apply(prim)
+    attr = api.GetCollisionEnabledAttr()
+    if attr:
+        attr.Set(True)
+    else:
+        api.CreateCollisionEnabledAttr(True)
+    collision = physx.PhysxCollisionAPI.Apply(prim)
+    collision.CreateContactOffsetAttr(contact_offset)
+    collision.CreateRestOffsetAttr(0.0)
 
 
 def _tune_arm_contact(stage, *, physx, usd_physics) -> None:
@@ -573,10 +878,12 @@ def _tune_arm_contact(stage, *, physx, usd_physics) -> None:
 
     Gravity off matches the Isaac Lab high-PD Franka: stiffness 400 cannot
     hold the arm up, and the sag drives the links into the counter. Self
-    collision off is the stock Franka asset. The cap is 5 m/s.
+    collision stays off (stock Franka). Arm, T, room, and support all collide
+    with each other; only link-vs-link inside the robot is suppressed.
     """
     bodies = 0
     roots = 0
+    colliders = 0
     for prim in stage.Traverse():
         path = str(prim.GetPath())
         if not path.startswith("/World/Robot"):
@@ -586,11 +893,14 @@ def _tune_arm_contact(stage, *, physx, usd_physics) -> None:
             body.CreateDisableGravityAttr(True)
             body.CreateMaxDepenetrationVelocityAttr(5.0)
             bodies += 1
+        if prim.HasAPI(usd_physics.CollisionAPI):
+            _set_collision_enabled(prim, usd_physics=usd_physics, physx=physx)
+            colliders += 1
         if prim.HasAPI(usd_physics.ArticulationRootAPI):
             root = physx.PhysxArticulationAPI.Apply(prim)
             root.CreateEnabledSelfCollisionsAttr(False)
             root.CreateSolverPositionIterationCountAttr(16)
-            root.CreateSolverVelocityIterationCountAttr(1)
+            root.CreateSolverVelocityIterationCountAttr(4)
             roots += 1
             event_line(
                 "isaac_articulation",
@@ -598,64 +908,162 @@ def _tune_arm_contact(stage, *, physx, usd_physics) -> None:
                 solver_position_iterations=16,
                 self_collisions=0,
             )
-    event_line("isaac_arm_drive", bodies=bodies, roots=roots, gravity=0, max_depenetration_m_s=5.0, stiffness=400)
+    event_line(
+        "isaac_arm_drive",
+        bodies=bodies,
+        roots=roots,
+        colliders=colliders,
+        gravity=0,
+        max_depenetration_m_s=5.0,
+        stiffness=400,
+    )
     if bodies == 0 or roots == 0:
         raise ClosedLoopError(f"reason=isaac_unavailable detail=arm_contact_untuned bodies={bodies} roots={roots}")
+    if colliders == 0:
+        raise ClosedLoopError("reason=isaac_unavailable detail=arm_colliders_missing")
 
 
-def _filter_arm_scene(stage, *, usd_physics) -> None:
-    """Fingers collide with the T. The arm does not collide with the room.
+def _enable_world_collisions(stage, *, usd_physics, physx) -> None:
+    """No collision groups. Enable every authored CollisionAPI under /World."""
+    enabled = 0
+    for prim in stage.Traverse():
+        path = str(prim.GetPath())
+        if not path.startswith("/World/"):
+            continue
+        if not prim.HasAPI(usd_physics.CollisionAPI):
+            continue
+        _set_collision_enabled(prim, usd_physics=usd_physics, physx=physx)
+        enabled += 1
+    # Drop any leftover filter groups from a prior stage edit.
+    for path in (
+        "/World/Collision/arm",
+        "/World/Collision/fingers",
+        "/World/Collision/scene",
+        "/World/Collision/tee",
+        "/World/Collision",
+    ):
+        prim = stage.GetPrimAtPath(path)
+        if prim.IsValid():
+            stage.RemovePrim(path)
+    event_line("isaac_collision_filter", enabled=0, colliders=enabled, mode="all_collide")
+    if enabled < 4:
+        raise ClosedLoopError(f"reason=isaac_unavailable detail=world_colliders_missing count={enabled}")
 
-    The descent leaves the wrist in the island. That overlap is what launched
-    the hand from z=0.12 m to z=0.40 m on the first drive tick. The T stays on
-    the support, and the finger colliders are the only ones that can push it.
+
+def _disable_room_colliders(stage, *, usd_physics) -> None:
+    """Turn off /World/Room mesh colliders.
+
+    The arm, T, and TeeSupport still collide. Dense kitchen triangle meshes
+    against proximal links throw non-finite broadphase bounds on approach.
     """
-    arm = usd_physics.CollisionGroup.Define(stage, "/World/Collision/arm")
-    fingers = usd_physics.CollisionGroup.Define(stage, "/World/Collision/fingers")
-    scene = usd_physics.CollisionGroup.Define(stage, "/World/Collision/scene")
-    tee = usd_physics.CollisionGroup.Define(stage, "/World/Collision/tee")
-    for group in (arm, fingers, scene, tee):
-        # The collision API sits on the child inside each ``*_1`` instance.
-        # Expanding a link rigid body also expands into the fingers.
-        group.GetCollidersCollectionAPI().CreateExpansionRuleAttr("expandPrims")
-    arm.GetFilteredGroupsRel().AddTarget(scene.GetPath())
-    arm.GetFilteredGroupsRel().AddTarget(tee.GetPath())
-    fingers.GetFilteredGroupsRel().AddTarget(scene.GetPath())
-    scene.GetFilteredGroupsRel().AddTarget(arm.GetPath())
-    scene.GetFilteredGroupsRel().AddTarget(fingers.GetPath())
-    tee.GetFilteredGroupsRel().AddTarget(arm.GetPath())
-    link_names = {f"link{index}_1" for index in range(8)}
-    arm_paths = []
-    finger_paths = []
+    disabled = 0
+    for prim in stage.Traverse():
+        path = str(prim.GetPath())
+        if not path.startswith("/World/Room"):
+            continue
+        if not prim.HasAPI(usd_physics.CollisionAPI):
+            continue
+        api = usd_physics.CollisionAPI(prim)
+        attr = api.GetCollisionEnabledAttr()
+        if attr:
+            attr.Set(False)
+        else:
+            api.CreateCollisionEnabledAttr(False)
+        disabled += 1
+    event_line("isaac_room_colliders", enabled=0, disabled=disabled)
+
+
+def _robot_contact_bodies(stage) -> list[str]:
+    """Finger and hand rigid bodies for contact sensors."""
+    bodies = []
     for prim in stage.Traverse():
         path = str(prim.GetPath())
         if not path.startswith("/World/Robot"):
             continue
-        name = prim.GetName()
-        if name == "finger_1":
-            finger_paths.append(path)
-        elif name == "hand_1" or name in link_names:
-            arm_paths.append(path)
-    for path in arm_paths:
-        arm.GetCollidersCollectionAPI().GetIncludesRel().AddTarget(path)
-    for path in finger_paths:
-        fingers.GetCollidersCollectionAPI().GetIncludesRel().AddTarget(path)
-    scene.GetCollidersCollectionAPI().GetIncludesRel().AddTarget("/World/Room")
-    scene.GetCollidersCollectionAPI().GetIncludesRel().AddTarget(SUPPORT_PRIM)
-    tee.GetCollidersCollectionAPI().GetIncludesRel().AddTarget(T_PRIM)
-    event_line(
-        "isaac_collision_filter",
-        arm=len(arm_paths),
-        fingers=len(finger_paths),
-        scene=2,
-        tee=1,
-        finger0=finger_paths[0] if finger_paths else "",
-    )
-    if len(finger_paths) == 0 or len(arm_paths) == 0:
-        raise ClosedLoopError(
-            "reason=isaac_unavailable detail=collision_filter"
-            f" fingers={len(finger_paths)} arm={len(arm_paths)}"
+        if prim.GetName() in {"panda_leftfinger", "panda_rightfinger", "panda_hand"}:
+            bodies.append(path)
+    if len(bodies) < 2:
+        raise ClosedLoopError(f"reason=isaac_unavailable detail=finger_bodies count={len(bodies)}")
+    event_line("isaac_contact_bodies", count=len(bodies), body0=bodies[0])
+    return bodies
+
+
+def _read_body_physics(stage, path: str, *, usd_physics, physx) -> dict:
+    """Mass, gravity, and collision flags as authored on one rigid body."""
+    prim = stage.GetPrimAtPath(path)
+    mass_kg = None
+    disable_gravity = None
+    kinematic = None
+    collision = bool(prim.HasAPI(usd_physics.CollisionAPI))
+    approximation = None
+    if prim.HasAPI(usd_physics.MassAPI):
+        mass_kg = prim.GetAttribute("physics:mass").Get()
+    if prim.HasAPI(usd_physics.RigidBodyAPI):
+        kinematic = prim.GetAttribute("physics:kinematicEnabled").Get()
+    if prim.HasAPI(physx.PhysxRigidBodyAPI):
+        disable_gravity = prim.GetAttribute("physxRigidBody:disableGravity").Get()
+    if prim.HasAPI(usd_physics.MeshCollisionAPI):
+        approximation = prim.GetAttribute("physics:approximation").Get()
+    return {
+        "mass_kg": None if mass_kg is None else float(mass_kg),
+        "disable_gravity": disable_gravity,
+        "kinematic": kinematic,
+        "collision": collision,
+        "approximation": approximation,
+    }
+
+
+def _force_norm(tensor) -> float:
+    if tensor is None:
+        return 0.0
+    values = np.asarray(tensor.detach().cpu().numpy(), dtype=np.float64)
+    if values.size == 0:
+        return 0.0
+    vectors = values.reshape(-1, 3)
+    return float(np.linalg.norm(vectors, axis=1).max())
+
+
+def _attach_contact_sensors(stage, *, finger_bodies: list[str], physx, ContactSensor, ContactSensorCfg):
+    """Contact reports on the T and each finger rigid body, filtered to the other."""
+    report = physx.PhysxContactReportAPI.Apply(stage.GetPrimAtPath(T_PRIM))
+    report.CreateThresholdAttr(0.0)
+    for path in finger_bodies:
+        finger_report = physx.PhysxContactReportAPI.Apply(stage.GetPrimAtPath(path))
+        finger_report.CreateThresholdAttr(0.0)
+    tee_sensor = ContactSensor(
+        ContactSensorCfg(
+            prim_path=T_PRIM,
+            update_period=0.0,
+            history_length=1,
+            track_contact_points=True,
+            force_threshold=1.0e-4,
+            max_contact_data_count_per_prim=64,
+            filter_prim_paths_expr=list(finger_bodies),
         )
+    )
+    # Fingers filter to the T and the support so net/pair forces cover both
+    # contacts the gripper should feel in the place_t scene.
+    finger_sensors = [
+        ContactSensor(
+            ContactSensorCfg(
+                prim_path=path,
+                update_period=0.0,
+                history_length=1,
+                track_contact_points=True,
+                force_threshold=1.0e-4,
+                max_contact_data_count_per_prim=64,
+                filter_prim_paths_expr=[T_PRIM, SUPPORT_PRIM],
+            )
+        )
+        for path in finger_bodies
+    ]
+    event_line(
+        "isaac_contact_sensors",
+        tee=T_PRIM,
+        fingers=len(finger_sensors),
+        finger0=finger_bodies[0] if finger_bodies else "",
+    )
+    return tee_sensor, finger_sensors
 
 
 def load_obj(path: Path) -> tuple[np.ndarray, list[list[int]]]:

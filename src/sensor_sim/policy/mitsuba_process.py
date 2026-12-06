@@ -25,8 +25,10 @@ def _read_json(process: subprocess.Popen, reason: str) -> dict:
             return json.loads(text)
 
 
-WORKER = Path("/home/cmoore/sensor_sim/scripts/policy/mitsuba_worker.py")
-PYTHON = Path("/home/cmoore/sensor_sim/.venv/bin/python")
+from sensor_sim.paths import mitsuba_source_root, repo_path
+
+WORKER = repo_path("scripts/policy/mitsuba_worker.py")
+PYTHON = repo_path(".venv/bin/python")
 
 
 class MitsubaProcessError(RuntimeError):
@@ -43,7 +45,8 @@ class MitsubaProcess:
 
     def start(self) -> dict:
         env = os.environ.copy()
-        env["PYTHONPATH"] = "/home/cmoore/src/mitsuba3/build/python:/home/cmoore/sensor_sim/src"
+        build_python = mitsuba_source_root() / "build" / "python"
+        env["PYTHONPATH"] = f"{build_python}:{repo_path('src')}"
         env["PATH"] = "/usr/local/cuda/bin:" + env.get("PATH", "")
         self._process = subprocess.Popen(
             [str(self.python), str(WORKER), "--dir", str(self.work_dir)],
@@ -56,7 +59,8 @@ class MitsubaProcess:
         ready = _read_json(self._process, "mitsuba_load_failed")
         if ready.get("status") != "ready":
             raise MitsubaProcessError(f"reason=mitsuba_load_failed detail={ready}")
-        if "src/mitsuba3" not in str(ready.get("module", "")):
+        module = str(ready.get("module", ""))
+        if "mitsuba3" not in module and "site-packages/mitsuba" not in module:
             raise MitsubaProcessError(f"reason=mitsuba_load_failed detail=module {ready.get('module')}")
         print(f"event=mitsuba_ready module={ready.get('module')} variant={ready.get('variant')}", flush=True)
         return ready

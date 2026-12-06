@@ -164,11 +164,12 @@ def test_chart_stars_cpu_methods_and_draws_pending_vertically():
 
 def test_kitchen1_rgb_smoke_reaches_the_observation_on_optix(tmp_path: Path):
     """One frame, one sample. Checks the device and the packet, not the 8-frame median."""
-    root = Path("/home/cmoore/sensor_sim")
+    from sensor_sim.paths import repo_path
+    root = repo_path()
     completed = subprocess.run(
         [
             str(root / ".venv/bin/python"),
-            str(root / "scripts/qualification/time_policy_arrival.py"),
+            str(root / "scripts/archive/qualification/time_policy_arrival.py"),
             "--scene",
             "kitchen1",
             "--method",

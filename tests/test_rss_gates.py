@@ -196,7 +196,7 @@ def test_missing_blends_are_scene_missing():
 def test_kitchen1_wrist_still_uses_the_waiter():
     import importlib.util
 
-    script = ROOT / "scripts/policy/measure_place_t.py"
+    script = ROOT / "scripts/archive/policy_helpers/measure_place_t.py"
     spec = importlib.util.spec_from_file_location("measure_place_t", script)
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None

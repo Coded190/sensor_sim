@@ -111,3 +111,9 @@ The kitchen1 runtime table was measured on the machine the card called 16 GB. Th
 What remains is two short replay timings, one quality pair, one interactive episode, the 1.95 h dataset, the 3.90 h ACT eval, and 18 ACT trains whose wall clock is logged and not yet known.
 
 Goal poses for the three rooms, and the Franka wrist-camera offset, are `unset` in the experiment card. Policy eval does not start until those rows are filled.
+
+## Known Isaac issue: Franka root at world origin
+
+After `sim.reset()`, PhysX reported the Franka articulation root at the world origin even though the kitchen `place_t_base` pose was written on the USD prim and used by IK/FK. The pinch looked on the T in forward kinematics while the cooked finger colliders stayed at the origin, so finger–T contact force stayed zero.
+
+Cause: URDF import uses `fix_base=True`. Seating the base only in USD / `ArticulationCfg.InitialStateCfg.pos` was not enough; PhysX kept the fixed-base root at the origin until the pose was written into the sim with `write_root_pose_to_sim` after every reset (`_seat_robot_base` in `franka_isaac.py`), with a `robot_base_mismatch` gate when root and base disagree.

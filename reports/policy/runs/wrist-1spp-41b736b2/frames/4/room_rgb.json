@@ -1,1 +1,0 @@
-{"shape": [64, 64, 3], "dtype": "uint8", "mean_rgb": [0.0, 44.0, 0.0], "mean_rgb_definition": "arithmetic mean of each channel over every pixel"}

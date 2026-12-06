@@ -18,9 +18,12 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
+import os
+
 DELIVERABLES = ROOT / "reports/rss_place_t/deliverables"
 TRAINS = ROOT / "reports/rss_place_t/trains"
-CANVAS = Path("/home/cmoore/.cursor/projects/home-cmoore-sensor-sim/canvases/rss-place-t-report.canvas.tsx")
+_CANVAS_ENV = os.environ.get("SENSOR_SIM_REPORT_CANVAS", "").strip()
+CANVAS = Path(_CANVAS_ENV).expanduser() if _CANVAS_ENV else ROOT / "reports/rss_place_t/deliverables/rss-place-t-report.canvas.tsx"
 SCENES = ("kitchen1", "diningroom", "ultramodern")
 REALTIME_S = 0.05
 
@@ -35,7 +38,7 @@ def main() -> None:
     args = parser.parse_args()
     trains = Path(args.trains)
     subprocess.run(
-        [sys.executable, str(ROOT / "scripts/policy/chart_place_t.py"), "--results", str(trains / "results.json"), "--out", str(trains / "charts")],
+        [sys.executable, str(ROOT / "scripts/archive/policy_helpers/chart_place_t.py"), "--results", str(trains / "results.json"), "--out", str(trains / "charts")],
         check=True,
         cwd=ROOT,
     )

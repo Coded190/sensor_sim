@@ -1,6 +1,6 @@
 """CUDA SmolVLA process. Run with the lerobot environment, not sensor_sim/.venv.
 
-    /home/cmoore/moore/lerobot/.venv/bin/python scripts/policy/smolvla_worker.py --dir RUN
+    $SENSOR_SIM_LEROBOT_PYTHON scripts/policy/smolvla_worker.py --dir RUN
 
 The parent writes one ``.npz`` per request. This process loads
 ``lerobot/smolvla_base`` once, runs ``predict_action_chunk`` (not

@@ -10,7 +10,7 @@ from PIL import Image
 
 
 def _module():
-    path = Path(__file__).resolve().parents[1] / "scripts/qualification/compare_four_frames.py"
+    path = Path(__file__).resolve().parents[1] / "scripts/archive/qualification/compare_four_frames.py"
     spec = importlib.util.spec_from_file_location("compare_four_frames", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

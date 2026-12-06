@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-INDOORS = Path("/home/cmoore/infinigen_envs/indoors/bin/python")
+import os
+INDOORS = Path(os.environ.get("INFINIGEN_INDOORS_PYTHON", "python"))
 SCRIPT = Path(__file__).with_name("infinigen_patch_checks.py")
 PATCH = Path("dataset/qualification/asset_realism/reports/indoors_local.patch")
 

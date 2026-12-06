@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
 from scipy.spatial import ConvexHull
 
+from sensor_sim.paths import repo_path
 from sensor_sim.scene_gen.mesh_io import read_obj, write_obj
 from sensor_sim.scene_gen.pad_surface import load_stl
 from sensor_sim.scene_gen.robot_kinematics import (
@@ -63,10 +65,20 @@ READY_ARM_SEEDS = (
 ROLL_FRACTIONS = (0.2, 0.35, 0.5, 0.65, 0.8)
 PEDESTAL_MARGIN_M = 0.020
 PEDESTAL_RING_M = 0.30
-URDF_PATH = Path("/home/cmoore/moore/isaac_so_arm101/src/isaac_so_arm101/robots/trs_so101/urdf/so_arm101.urdf")
-ROBOT_CONFIG_PATH = Path("/home/cmoore/moore/isaac_so_arm101/src/isaac_so_arm101/robots/trs_so101/so_arm101.py")
-GRIPPER_EVIDENCE = Path("/home/cmoore/sensor_sim/dataset/task_scene/reports/so_arm101_gripper_feasibility.json")
-TASK_ROOT = Path("/home/cmoore/sensor_sim/dataset/task_scene")
+URDF_PATH = Path(
+    os.environ.get(
+        "SENSOR_SIM_SO101_URDF",
+        "so_arm101.urdf",
+    )
+).expanduser()
+ROBOT_CONFIG_PATH = Path(
+    os.environ.get(
+        "SENSOR_SIM_SO101_CONFIG",
+        "so_arm101.py",
+    )
+).expanduser()
+TASK_ROOT = Path(os.environ.get("SENSOR_SIM_TASK_ROOT", str(repo_path("dataset/task_scene")))).expanduser()
+GRIPPER_EVIDENCE = TASK_ROOT / "reports" / "so_arm101_gripper_feasibility.json"
 MANIFEST_PATH = TASK_ROOT / "scenes" / "pick_can" / "scene_manifest.json"
 CATALOG_PATH = TASK_ROOT / "library" / "catalog.json"
 BASE_MESH_NAMES = (

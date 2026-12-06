@@ -120,9 +120,12 @@ def test_centering_shift_opens_the_near_pad_and_closes_the_far_pad():
 
 
 def test_lift_scene_spawns_the_table():
+    from sensor_sim.paths import repo_path
+
+    diagnose = repo_path("scripts/archive/isaac/diagnose_so_arm101_pad_runtime_contact.py")
     spec = importlib.util.spec_from_file_location(
         "diagnose_so_arm101_pad_runtime_contact",
-        Path("/home/cmoore/sensor_sim/scripts/isaac/diagnose_so_arm101_pad_runtime_contact.py"),
+        diagnose,
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

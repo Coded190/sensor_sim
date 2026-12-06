@@ -7,8 +7,8 @@ import os
 import subprocess
 from pathlib import Path
 
-INDOORS_ROOT = Path(os.environ.get("INFINIGEN_INDOORS_ROOT", "/home/cmoore/infinigen_src/indoors-stable"))
-INDOORS_PYTHON = Path(os.environ.get("INFINIGEN_INDOORS_PYTHON", "/home/cmoore/infinigen_envs/indoors/bin/python"))
+INDOORS_ROOT = Path(os.environ.get("INFINIGEN_INDOORS_ROOT", "infinigen_indoors"))
+INDOORS_PYTHON = Path(os.environ.get("INFINIGEN_INDOORS_PYTHON", "python"))
 SUPPORTED_ROOMS = ("LivingRoom", "Kitchen", "Bedroom", "DiningRoom", "Bathroom", "Office")
 HISTORICAL_STABLE = "b11700ebac77695d8f53538705cfdc0cd890c54d"
 

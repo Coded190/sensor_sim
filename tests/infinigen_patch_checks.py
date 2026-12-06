@@ -1,6 +1,6 @@
 """Run the Indoors checkout patch checks with that environment's Python.
 
-This file is executed by ``/home/cmoore/infinigen_envs/indoors/bin/python``.
+This file is executed by ``$INFINIGEN_INDOORS_PYTHON``.
 It does not import ``sensor_sim``.
 """
 
@@ -14,7 +14,8 @@ from pathlib import Path
 import numpy as np
 import trimesh
 
-ROOT = Path("/home/cmoore/infinigen_src/indoors-stable")
+import os
+ROOT = Path(os.environ.get("INFINIGEN_INDOORS_ROOT", "infinigen_indoors"))
 
 
 def _load(path: Path, name: str):

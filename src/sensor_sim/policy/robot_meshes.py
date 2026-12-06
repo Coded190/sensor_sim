@@ -15,10 +15,11 @@ import numpy as np
 from sensor_sim.scene_gen.mesh_io import write_obj
 from sensor_sim.scene_gen.pad_surface import load_stl
 from sensor_sim.scene_gen.robot_kinematics import MeshElement, RobotModel, visual_world
+from sensor_sim.paths import repo_path
 from sensor_sim.scene_gen.start_state import URDF_PATH
 from sensor_sim.scene_gen.usd_to_mitsuba import _sanitize
 
-MESH_DIR = Path("/home/cmoore/sensor_sim/reports/policy/robot_meshes")
+MESH_DIR = repo_path("reports/policy/robot_meshes")
 MATERIAL_RGB = {
     "3d_printed": (1.0, 0.82, 0.12),
     "sts3215": (0.1, 0.1, 0.1),

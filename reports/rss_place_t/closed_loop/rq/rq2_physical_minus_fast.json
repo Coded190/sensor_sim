@@ -1,0 +1,157 @@
+{
+  "caption": "simulated robustness. No real robot was run. ACT and diffusion are not pooled.",
+  "definition": "physical_position_error_m and fast_position_error_m are the median final ||T position - goal|| in meters over view-matched eval episodes for that scene, policy, and condition. Lower is better. Binary success is not the RQ2 metric. Gaps are same-view measurement differences from the paired collect.",
+  "bootstrap_95": null,
+  "scenes": {
+    "kitchen1": {
+      "policies": {
+        "act": {
+          "view_matched": 1,
+          "gaps": {
+            "stokes_mae": 0.029537534740141504,
+            "disparity_mae": 0.0,
+            "phase_mae": 0.09540854326186751,
+            "event_count_l1": 361341.25,
+            "event_packet_l1": 378369.125,
+            "imu_l2": 8.83762191149937
+          },
+          "conditions": {
+            "s0_rgb": {
+              "reason": "ok",
+              "physical_position_error_m": 0.1764893153397976,
+              "fast_position_error_m": 0.1764893151375919,
+              "n": 1
+            },
+            "stokes": {
+              "reason": "ok",
+              "physical_position_error_m": 0.17582774452115832,
+              "fast_position_error_m": 0.17648932266223058,
+              "n": 1
+            },
+            "stereo": {
+              "reason": "ok",
+              "physical_position_error_m": 0.1764893151375919,
+              "fast_position_error_m": 0.17546311537679626,
+              "n": 1
+            },
+            "imu": {
+              "reason": "ok",
+              "physical_position_error_m": 0.1764893151375919,
+              "fast_position_error_m": 0.1764893151375919,
+              "n": 1
+            },
+            "itof": {
+              "reason": "ok",
+              "physical_position_error_m": 0.1764893151375919,
+              "fast_position_error_m": 0.1764893153397976,
+              "n": 1
+            },
+            "events": {
+              "reason": "ok",
+              "physical_position_error_m": 0.1764893151375919,
+              "fast_position_error_m": 0.1764893153397976,
+              "n": 1
+            },
+            "stereo_imu": {
+              "reason": "ok",
+              "physical_position_error_m": 0.1764893151375919,
+              "fast_position_error_m": 0.1753296920275941,
+              "n": 1
+            },
+            "all": {
+              "reason": "ok",
+              "physical_position_error_m": 0.17660709901622118,
+              "fast_position_error_m": 0.16973973284593138,
+              "n": 1
+            }
+          }
+        },
+        "diffusion": {
+          "view_matched": 1,
+          "gaps": {
+            "stokes_mae": 0.029537534739735194,
+            "disparity_mae": 0.0,
+            "phase_mae": 0.09540854326186751,
+            "event_count_l1": 361427.5,
+            "event_packet_l1": 378520.875,
+            "imu_l2": 8.944388828737665
+          },
+          "conditions": {
+            "s0_rgb": {
+              "reason": "ok",
+              "physical_position_error_m": 0.1764893151375919,
+              "fast_position_error_m": 0.1764893151375919,
+              "n": 1
+            },
+            "stokes": {
+              "reason": "ok",
+              "physical_position_error_m": 0.19491184234398418,
+              "fast_position_error_m": 0.17648931493538622,
+              "n": 1
+            },
+            "stereo": {
+              "reason": "ok",
+              "physical_position_error_m": 27.716069264135793,
+              "fast_position_error_m": 0.1755148654382965,
+              "n": 1
+            },
+            "imu": {
+              "reason": "ok",
+              "physical_position_error_m": 0.1764893151375919,
+              "fast_position_error_m": 0.1764893153397976,
+              "n": 1
+            },
+            "itof": {
+              "reason": "ok",
+              "physical_position_error_m": 11.571166705068482,
+              "fast_position_error_m": 0.1764893151375919,
+              "n": 1
+            },
+            "events": {
+              "reason": "ok",
+              "physical_position_error_m": 0.1764893151375919,
+              "fast_position_error_m": 118.317731736048,
+              "n": 1
+            },
+            "stereo_imu": {
+              "reason": "ok",
+              "physical_position_error_m": 0.1764893153397976,
+              "fast_position_error_m": 0.1764893151375919,
+              "n": 1
+            },
+            "all": {
+              "reason": "ok",
+              "physical_position_error_m": 0.1764893151375919,
+              "fast_position_error_m": 0.2618236615897034,
+              "n": 1
+            }
+          }
+        }
+      }
+    },
+    "diningroom": {
+      "policies": {
+        "act": {
+          "reason": "sensor_missing",
+          "conditions": {}
+        },
+        "diffusion": {
+          "reason": "sensor_missing",
+          "conditions": {}
+        }
+      }
+    },
+    "ultramodern": {
+      "policies": {
+        "act": {
+          "reason": "sensor_missing",
+          "conditions": {}
+        },
+        "diffusion": {
+          "reason": "sensor_missing",
+          "conditions": {}
+        }
+      }
+    }
+  }
+}

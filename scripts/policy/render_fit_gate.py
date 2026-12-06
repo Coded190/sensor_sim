@@ -24,7 +24,8 @@ from sensor_sim.policy.franka_control import panda_model
 from sensor_sim.policy.franka_placement import base_matrix
 from sensor_sim.policy.rollout_scene import arm_triangles
 
-BLENDER = ROOT / "tools/blender-5.0.1-linux-x64/blender"
+from sensor_sim.paths import blender_bin  # noqa: E402
+BLENDER = blender_bin()
 OUT = ROOT / "reports/rss_place_t/closed_loop/debug_view/setup_kitchen1"
 OBJ = OUT / "fitted_arm.obj"
 

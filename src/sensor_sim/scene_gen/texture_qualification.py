@@ -33,7 +33,9 @@ ROOT = Path("dataset/qualification/material_wrap_review/textured")
 RESOLUTION = (192, 144)
 SPP = 16
 SEED = 17531
-BLENDER = Path("tools/blender-4.5.9-linux-x64/blender")
+from sensor_sim.paths import blender_bin
+
+BLENDER = blender_bin()
 APPLE_OBJ = Path("assets/candidates/prop_apple/1.0.0/geometry/render.obj")
 CAN_OBJ = Path("assets/candidates/prop_can/1.0.0/geometry/render.obj")
 CAN_ASSET = Path("assets/candidates/prop_can/1.0.0/asset.json")

@@ -3,8 +3,8 @@
 Isaac's interpreter is 3.11, so this process owns the kitchen scene and the
 recorded graph. The parent sends one snapshot JSON per frame.
 
-    PYTHONPATH=/home/cmoore/src/mitsuba3/build/python:/home/cmoore/sensor_sim/src \
-        /home/cmoore/sensor_sim/.venv/bin/python scripts/policy/mitsuba_worker.py --dir RUN
+    PYTHONPATH=third_party/mitsuba3/build/python:src \
+        .venv/bin/python scripts/policy/mitsuba_worker.py --dir RUN
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ def _load(log_path: Path) -> dict:
     log_path.write_text("", encoding="utf-8")
     mi.set_log_level(mi.LogLevel.Info)
     mi.logger().add_appender(mi.StreamAppender(str(log_path)))
-    root = Path("/home/cmoore/sensor_sim")
+    root = Path(__file__).resolve().parents[2]
     model = load_urdf(URDF_PATH)
     scene = load_kitchen_scene(
         root / "reports/scene_interop_audit/work/Kitchen_full_33/roundtrip/mitsuba/bundle",

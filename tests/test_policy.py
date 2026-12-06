@@ -20,13 +20,17 @@ from sensor_sim.policy.train import assert_second_image_is_connected
 
 
 def test_reuse_graph_is_only_set_for_the_source_build():
+    from sensor_sim.paths import mitsuba_source_root, repo_path
+
     scene = {"integrator": {"type": "stokes", "integrator": {"type": "path"}}}
-    assert source_mitsuba_build("/home/cmoore/src/mitsuba3/build/python/mitsuba/mitsuba_alias.so")
-    assert enable_reuse_graph(scene, "/home/cmoore/src/mitsuba3/build/python/mitsuba/mitsuba_alias.so")
+    source = str(mitsuba_source_root() / "build/python/mitsuba/mitsuba_alias.so")
+    assert source_mitsuba_build(source)
+    assert enable_reuse_graph(scene, source)
     assert scene["integrator"]["reuse_graph"] is True
 
+    # Pure wheel path with no editable direct_url.json beside it.
     wheel = {"integrator": {"type": "stokes"}}
-    wheel_file = "/home/cmoore/sensor_sim/.venv/lib/python3.12/site-packages/mitsuba/mitsuba_alias.so"
+    wheel_file = str(repo_path("outputs/.fake_wheel/mitsuba/mitsuba_alias.so"))
     assert not source_mitsuba_build(wheel_file)
     assert enable_reuse_graph(wheel, wheel_file) is False
     assert "reuse_graph" not in wheel["integrator"]

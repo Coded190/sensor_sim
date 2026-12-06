@@ -245,16 +245,17 @@ def test_proprioception_is_the_panda_and_rejects_so101():
         require_panda_state(("shoulder_pan", "gripper_link"))
 
 
-def test_scripted_push_puts_the_t_on_the_goal():
-    from sensor_sim.policy.closed_loop import scripted_push
+def test_scripted_push_contacts_and_moves_the_t_toward_the_goal():
+    from sensor_sim.policy.closed_loop import CONTACT_FORCE_N, PUSH_DISTANCE_M, scripted_push
 
     env = FakeFrankaEnv()
-    env.goal = env.t_position + np.array([0.03, 0.0, 0.0])
-    for _ in range(10):
+    start = env.t_position.copy()
+    env.goal = start + np.array([0.10, 0.0, 0.0])
+    for _ in range(15):
         env.step(scripted_push(env.packet()), log=False)
-    pose = env.predicate_pose()
-    assert place_t_episode_success(pose)
-    assert np.linalg.norm(pose["position"] - pose["goal"]) <= 0.005
+    delta = env.t_position - start
+    assert float(delta[0]) >= 0.5 * PUSH_DISTANCE_M
+    assert max(env._force_peak_n["tee"], env._force_peak_n["fingers"]) >= CONTACT_FORCE_N
 
 
 def test_place_t_success_reads_the_env_pose_not_the_expert_chunk():
@@ -431,17 +432,24 @@ def test_imu_uses_the_control_interval():
 
 def test_scripted_push_approaches_a_distant_t():
     """The far move stays at the current height. The descent starts over the T."""
-    from sensor_sim.policy.closed_loop import APPROACH_CLEARANCE_M, beside_point, pinch_world, scripted_push
+    from sensor_sim.policy.closed_loop import (
+        APPROACH_CLEARANCE_M,
+        DEFAULT_PARK_OFFSET_M,
+        beside_point,
+        pinch_world,
+        scripted_push,
+    )
 
     packet = FakeFrankaEnv().packet()
     pinch = pinch_world(packet["hand_pose"])
     packet["t_position"] = pinch + np.array([0.30, 0.0, -0.40])
     packet["goal"] = packet["t_position"] + np.array([0.10, 0.0, 0.0])
+    packet["park_offset_m"] = DEFAULT_PARK_OFFSET_M
     command = scripted_push(packet)
     assert abs(float(command[2])) < 1e-6
     assert float(command[0]) > 0.2
     assert float(command[4]) == 0.0
-    beside = beside_point(packet["t_position"], packet["goal"])
+    beside = beside_point(packet["t_position"], packet["goal"], DEFAULT_PARK_OFFSET_M)
     packet["hand_pose"] = packet["hand_pose"].copy()
     lift = beside - pinch
     lift[2] += APPROACH_CLEARANCE_M + 0.10
@@ -465,6 +473,44 @@ def test_setup_tee_has_more_than_three_vertices_and_the_support_clears_the_base(
     base = np.array([-2.299027919769287, -0.41848403215408325])
     assert support_clears_base(box, base)
     assert box["top_z"] == pytest.approx(float(tee["vertices"][:, 2].min() + tee["position"][2]))
+
+
+def test_park_offset_is_one_mm_outside_kitchen1_hull():
+    """Park uses the convex-hull support radius plus 1 mm, not a fixed 4 cm."""
+    from pathlib import Path
+
+    from sensor_sim.policy.closed_loop import PARK_CLEARANCE_M, beside_point, park_offset_m
+    from sensor_sim.policy.franka_isaac import load_setup_tee
+
+    tee = load_setup_tee(Path(__file__).resolve().parents[1], "kitchen1")
+    goal = np.asarray(tee["position"], dtype=np.float64) + np.array([0.0, 0.2, 0.0])
+    offset = park_offset_m(tee["vertices"], tee["yaw"], tee["position"], goal)
+    park = beside_point(tee["position"], goal, offset)
+    gap = float(np.linalg.norm(park[:2] - np.asarray(tee["position"])[:2]))
+    assert offset == pytest.approx(gap)
+    assert PARK_CLEARANCE_M == pytest.approx(0.001)
+    assert 0.0 < offset - PARK_CLEARANCE_M < 0.04
+    assert offset < 0.04
+
+
+def test_scripted_push_commands_through_centroid_after_contact_force():
+    from sensor_sim.policy.closed_loop import CONTACT_FORCE_N, PUSH_DISTANCE_M, pinch_world, scripted_push
+
+    packet = FakeFrankaEnv().packet()
+    pinch = pinch_world(packet["hand_pose"])
+    packet["t_position"] = pinch + np.array([0.026, 0.0, 0.0])
+    packet["goal"] = packet["t_position"] + np.array([0.10, 0.0, 0.0])
+    packet["park_offset_m"] = 0.026
+    packet["hand_pose"] = packet["hand_pose"].copy()
+    packet["hand_pose"][:3, 3] = packet["t_position"] - np.array([0.026, 0.0, 0.0]) - packet["hand_pose"][:3, 2] * 0.1123
+    # Without force, stay in the overlap phase (command toward the face).
+    cold = scripted_push(packet)
+    assert float(cold[0]) > 0.0
+    assert float(cold[0]) < PUSH_DISTANCE_M
+    packet["tee_force_peak_n"] = CONTACT_FORCE_N
+    packet["finger_force_peak_n"] = CONTACT_FORCE_N
+    command = scripted_push(packet)
+    assert float(command[0]) == pytest.approx(PUSH_DISTANCE_M + 0.026, abs=1e-3)
 
 
 def test_rgb_film_keeps_depth_and_albedo_when_alpha_is_omitted():
@@ -518,3 +564,103 @@ def test_collect_refuses_a_scripted_command():
 
     with pytest.raises(ClosedLoopError, match="scripted_rejected"):
         collect_episode(FakeFrankaEnv(), version="physical", steps=1, seed=0, session=object())
+
+
+def test_action_queue_horizons_differ_for_act_and_diffusion():
+    from collections import deque
+
+    from sensor_sim.policy.closed_loop import (
+        action_steps_for_policy,
+        condition_spec,
+        model_call_hz,
+        net_forwards_per_chunk,
+        observation_budget_s,
+    )
+
+    assert action_steps_for_policy("act") == 8
+    assert action_steps_for_policy("diffusion") == 4
+    assert model_call_hz("act") == 2.5
+    assert model_call_hz("diffusion") == 5.0
+    assert observation_budget_s("act") == 0.4
+    assert observation_budget_s("diffusion") == 0.2
+    assert net_forwards_per_chunk("act") == 1
+    assert net_forwards_per_chunk("diffusion") == 8
+    sensors, use_imu = condition_spec("stereo_imu")
+    assert sensors == ("stereo",) and use_imu is True
+    all_sensors, all_imu = condition_spec("all")
+    assert "polarization" in all_sensors and all_imu is True
+
+    chunk = np.arange(40, dtype=np.float32).reshape(8, 5)
+    for kind, expected in (("act", 8), ("diffusion", 4)):
+        queue = deque()
+        for action in chunk[: action_steps_for_policy(kind)]:
+            queue.append(action)
+        assert len(queue) == expected
+
+
+def test_rq2_rq3_use_distance_not_binary_success(tmp_path, monkeypatch):
+    """write_rq metrics are median ||T-goal|| and RGB-baseline deltas."""
+    import json
+    from pathlib import Path
+
+    import scripts.policy.run_closed_loop as runner
+
+    root = tmp_path / "closed_loop"
+    monkeypatch.setattr(runner, "OUT", root)
+    monkeypatch.setattr(runner, "SCENES", ("kitchen1",))
+    for policy in ("act", "diffusion"):
+        collect = root / "collect" / "isaac" / "kitchen1" / "paired" / policy
+        collect.mkdir(parents=True)
+        collect.joinpath("transitions.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "view_matched": 1,
+                        "view": {"camera_origin_m": [0, 0, 0], "snapshot_id": "isaac-0"},
+                        "fast_seconds": 1.0,
+                        "physical_seconds": 2.0,
+                        "render_seconds": 1.5,
+                        "policy_seconds": 0.01,
+                        "sensor_seconds": {
+                            "polarization": 0.5,
+                            "stereo_left": 0.2,
+                            "stereo_right": 0.2,
+                            "itof": 0.3,
+                            "events": 0.1,
+                            "imu": 0.05,
+                            "fast_polarization": 0.1,
+                            "fast_stereo_left": 0.05,
+                            "fast_stereo_right": 0.05,
+                            "fast_itof": 0.08,
+                            "fast_events": 0.04,
+                            "fast_imu": 0.02,
+                        },
+                        "gaps": {},
+                        "definitions": {"fast": {}, "physical": {}},
+                    }
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    for version in ("physical", "fast"):
+        for condition, err in (("s0_rgb", 0.20), ("stokes", 0.10), ("stereo_imu", 0.15), ("all", 0.05)):
+            for policy in ("act", "diffusion"):
+                folder = root / "eval" / "isaac" / "kitchen1" / version / condition / policy
+                folder.mkdir(parents=True)
+                folder.joinpath("seed0.json").write_text(
+                    json.dumps({"episodes": [{"success": 0, "position_error_m": err, "view_matched": 1}]}) + "\n",
+                    encoding="utf-8",
+                )
+    runner.write_rq()
+    rq2 = json.loads((root / "rq" / "rq2_physical_minus_fast.json").read_text(encoding="utf-8"))
+    stokes = rq2["scenes"]["kitchen1"]["policies"]["act"]["conditions"]["stokes"]
+    assert stokes["physical_position_error_m"] == 0.10
+    assert stokes["fast_position_error_m"] == 0.10
+    assert "paired_mean" not in stokes
+    rq3 = json.loads((root / "rq" / "rq3_marginal.json").read_text(encoding="utf-8"))
+    assert rq3["scenes"]["kitchen1"]["act"]["stokes"]["delta_m"] == pytest.approx(0.10)
+    assert rq3["scenes"]["kitchen1"]["act"]["all"]["delta_m"] == pytest.approx(0.15)
+    assert (root / "rq" / "charts" / "rq1_latency.png").is_file()
+    assert (root / "rq" / "charts" / "rq2_physical_minus_fast.png").is_file()
+    assert (root / "rq" / "charts" / "rq3_marginal.png").is_file()

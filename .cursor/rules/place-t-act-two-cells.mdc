@@ -1,6 +1,6 @@
 ---
 description: Train place_t ACT and diffusion together on GPU 0, with separate losses and the card step count
-globs: scripts/policy/train_place_t.py,src/sensor_sim/policy/sensor_fusion.py,src/sensor_sim/policy/rss_train.py,src/sensor_sim/policy/train.py,src/sensor_sim/policy/nets.py
+globs: scripts/policy/run_closed_loop.py,src/sensor_sim/policy/closed_loop.py,src/sensor_sim/policy/sensor_fusion.py,src/sensor_sim/policy/rss_train.py,src/sensor_sim/policy/train.py,src/sensor_sim/policy/nets.py
 alwaysApply: false
 ---
 
@@ -18,7 +18,7 @@ Do not kill a train that is already stepping. This pairing is the next launch.
 
 ## What has to change before a diffusion cell can step
 
-`train_fused` and `make_model` hardcode `PolicyNet("act")`. `evaluate_chunk` calls `model(...)`, and diffusion `forward` raises without `noisy` and `time`. `PolicyNet.act` returns only the first action of the chunk, so the 8-step position sum would be wrong. Add a sampler that returns the full `(B, 8, 5)` chunk from `denoise_epsilon`, then score that chunk.
+`run_closed_loop.py train` → `train_fused` and `make_model` hardcode `PolicyNet("act")`. `evaluate_chunk` calls `model(...)`, and diffusion `forward` raises without `noisy` and `time`. `PolicyNet.act` returns only the first action of the chunk, so the 8-step position sum would be wrong. Add a sampler that returns the full `(B, 8, 5)` chunk from `denoise_epsilon`, then score that chunk.
 
 Train diffusion with the epsilon MSE already in `train.py` `_loss`: `noisy = action + (k/8) * epsilon`, target `epsilon`, `k` uniform in 1..8. Train ACT with chunk L1. Log `loss_kind=l1` or `loss_kind=epsilon_mse`. Every 100 steps also log the decoded chunk L1 and `position_error_m` after unscaling, for both policies. Those two numbers are the comparison. An epsilon MSE of 0.3 is not "worse" than an L1 of 0.003.
 

@@ -1,5 +1,0 @@
-{"variant": "cuda_ad_mono", "name": "depth5_full", "phase": "warmup", "max_depth": 5, "lights": "full", "spp": 1, "emitter_count": 3, "load_seconds": 0.326, "render_seconds": 25.3366, "channels": 1, "s1_absmax": null}
-{"variant": "cuda_ad_mono", "name": "depth5_full", "phase": "steady", "max_depth": 5, "lights": "full", "spp": 1, "emitter_count": 3, "load_seconds": 0.326, "render_seconds": 18.7226, "channels": 1, "s1_absmax": null}
-{"variant": "cuda_ad_mono", "name": "depth5_full", "phase": "steady", "max_depth": 5, "lights": "full", "spp": 8, "emitter_count": 3, "load_seconds": 0.326, "render_seconds": 18.6874, "channels": 1, "s1_absmax": null}
-{"variant": "cuda_ad_mono", "name": "depth1_full", "phase": "warmup", "max_depth": 1, "lights": "full", "spp": 1, "emitter_count": 3, "load_seconds": 0.1155, "render_seconds": 22.9704, "channels": 1, "s1_absmax": null}
-{"variant": "cuda_ad_mono", "name": "depth1_full", "phase": "steady", "max_depth": 1, "lights": "full", "spp": 1, "emitter_count": 3, "load_seconds": 0.1155, "render_seconds": 18.6964, "channels": 1, "s1_absmax": null}

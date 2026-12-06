@@ -8,11 +8,19 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-BLENDER = Path("/home/cmoore/sensor_sim/tools/blender-4.5.9-linux-x64/blender")
-SCRIPT = Path("/home/cmoore/sensor_sim/scripts/qualification/bake_noise_probe.py")
+import pytest
+
+from sensor_sim.paths import blender_bin, repo_path
+
+BLENDER = blender_bin()
+SCRIPT = repo_path("scripts/archive/qualification/bake_noise_probe.py")
 
 
 def test_noise_ramp_albedo_is_not_constant(tmp_path: Path):
+    if not BLENDER.is_file():
+        pytest.skip(f"blender missing path={BLENDER}")
+    if not SCRIPT.is_file():
+        pytest.skip(f"bake script missing path={SCRIPT}")
     destination = tmp_path / "albedo.png"
     completed = subprocess.run(
         [str(BLENDER), "-b", "--python", str(SCRIPT), "--", str(destination)],

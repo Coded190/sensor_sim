@@ -21,7 +21,8 @@ sys.path.insert(0, str(ROOT / "src"))
 from sensor_sim.policy.franka_placement import PANDA_URDF, REACH_M, ROOMS, base_matrix, fit_arm_to_cloud, load_panda  # noqa: E402
 from sensor_sim.policy.place_t_log import event_line  # noqa: E402
 
-BLENDER = ROOT / "tools/blender-5.0.1-linux-x64/blender"
+from sensor_sim.paths import blender_bin  # noqa: E402
+BLENDER = blender_bin()
 SETUP = ROOT / "reports/rss_place_t/setup"
 PLACEMENT = ROOT / "reports/rss_place_t/placement.json"
 READER = r"""

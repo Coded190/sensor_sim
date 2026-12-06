@@ -12,8 +12,8 @@ implementation; they keep ``device=cpu`` and a real bar.
 
 Entry points:
 
-- ``scripts/qualification/time_policy_arrival.py`` runs the methods.
-- ``scripts/qualification/plot_policy_arrival.py`` draws the two charts.
+- ``scripts/archive/qualification/time_policy_arrival.py`` runs the methods.
+- ``scripts/archive/qualification/plot_policy_arrival.py`` draws the two charts.
 """
 
 from __future__ import annotations
