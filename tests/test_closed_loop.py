@@ -570,11 +570,16 @@ def test_action_queue_horizons_differ_for_act_and_diffusion():
     from collections import deque
 
     from sensor_sim.policy.closed_loop import (
+        POLICY_BUDGET_S,
         action_steps_for_policy,
+        chunk_budget_s,
         condition_spec,
         model_call_hz,
         net_forwards_per_chunk,
         observation_budget_s,
+        policy_budget_s,
+        realtime_chunk_ok,
+        realtime_replan_ok,
     )
 
     assert action_steps_for_policy("act") == 8
@@ -583,6 +588,13 @@ def test_action_queue_horizons_differ_for_act_and_diffusion():
     assert model_call_hz("diffusion") == 5.0
     assert observation_budget_s("act") == 0.4
     assert observation_budget_s("diffusion") == 0.2
+    assert chunk_budget_s("act") == 0.4
+    assert chunk_budget_s("diffusion") == 0.2
+    assert policy_budget_s() == POLICY_BUDGET_S == 0.05
+    assert realtime_chunk_ok(0.39, "act") == 1
+    assert realtime_chunk_ok(0.41, "act") == 0
+    assert realtime_replan_ok(0.04) == 1
+    assert realtime_replan_ok(0.06) == 0
     assert net_forwards_per_chunk("act") == 1
     assert net_forwards_per_chunk("diffusion") == 8
     sensors, use_imu = condition_spec("stereo_imu")
@@ -596,6 +608,116 @@ def test_action_queue_horizons_differ_for_act_and_diffusion():
         for action in chunk[: action_steps_for_policy(kind)]:
             queue.append(action)
         assert len(queue) == expected
+
+
+def _stream_packet(snapshot_id: str, physics_step: int = 0) -> dict:
+    """Minimal frozen Isaac-like packet for SensorStream unit tests (no URDF)."""
+    hand = np.eye(4, dtype=np.float64)
+    hand[:3, 3] = [0.4, 0.0, 0.5]
+    return {
+        "snapshot_id": snapshot_id,
+        "physics_step": int(physics_step),
+        "time_s": float(physics_step) * 0.002,
+        "state": np.zeros(8, dtype=np.float32),
+        "hand_pose": hand,
+        "pose_history": np.stack([hand, hand, hand]),
+        "t_position": np.array([0.45, 0.0, 0.45], dtype=np.float64),
+        "t_yaw": 0.0,
+        "goal": np.array([0.5, 0.0, 0.45], dtype=np.float64),
+        "goal_yaw": 0.0,
+        "gripper_open": False,
+        "mitsuba_snapshot": {
+            "joints": {},
+            "t": {},
+            "wrist_camera": {
+                "origin_m": [0.4, 0.0, 0.55],
+                "target_m": [0.45, 0.0, 0.45],
+            },
+        },
+    }
+
+
+def _stream_session(film, distance):
+    from sensor_sim.policy.closed_loop import SensorSession
+
+    itof, events, imu = _calls()
+
+    def render(packet, camera="polarization", spp=1, offset=None):
+        del spp
+        # Tag films with snapshot_id so a cross-snapshot fuse would be detectable.
+        rgb = film[:, :, :3].copy()
+        rgb[0, 0, 0] = float(abs(hash(packet["snapshot_id"])) % 1000) / 1000.0
+        if offset is not None:
+            rgb = np.roll(rgb, 1, axis=1)
+        if camera == "polarization":
+            stokes = film.copy()
+            stokes[0, 0, 0] = rgb[0, 0, 0]
+            return {"stokes": stokes, "distance_m": distance.copy()}
+        return {
+            "rgb": rgb,
+            "distance_m": distance.copy(),
+            "albedo": np.full(distance.shape, 0.5),
+            "intensity": rgb.mean(axis=-1),
+        }
+
+    return SensorSession(render, itof=itof, events=events, imu=imu, spp=1)
+
+
+def test_sensor_stream_same_snapshot_and_newest_preferred():
+    """Fast S1 films must not fuse with slow S0; pending keeps only the newest id."""
+    from sensor_sim.policy.closed_loop import SensorStream
+
+    film, distance = _gradient_film()
+    session = _stream_session(film, distance)
+    stream = SensorStream(session, versions=("fast", "physical"))
+    s0 = _stream_packet("S0", 0)
+    stream.submit(s0)
+    assert stream.in_flight_snapshot_id() == "S0"
+    stream.pump(max_grabs=1)
+    stream.submit(_stream_packet("S1", 25))
+    stream.submit(_stream_packet("S2", 50))
+    assert stream.pending_snapshot_id() == "S2"
+    assert stream.dropped_pending == 1
+    assert stream.in_flight_snapshot_id() == "S0"
+    first = stream.finish_until_complete()
+    assert first.snapshot_id == "S0"
+    assert first.pair["view"]["snapshot_id"] == "S0"
+    for version in ("fast", "physical"):
+        for name in ("polarization", "stereo", "itof", "events", "imu"):
+            assert first.pair[version][name]["snapshot_id"] == "S0"
+    assert stream.in_flight_snapshot_id() == "S2"
+    assert stream.pending_snapshot_id() is None
+    second = stream.finish_until_complete()
+    assert second.snapshot_id == "S2"
+    assert second.pair["view"]["snapshot_id"] == "S2"
+    for version in ("fast", "physical"):
+        for name in ("polarization", "stereo", "itof", "events", "imu"):
+            assert second.pair[version][name]["snapshot_id"] == "S2"
+    assert stream.latest_complete().snapshot_id == "S2"
+
+
+def test_sensor_stream_no_cross_snapshot_fuse_on_partial_pumps():
+    """Pumping across submits never publishes a mixed-snapshot ObsPacket."""
+    from sensor_sim.policy.closed_loop import SensorStream
+
+    film, distance = _gradient_film()
+    session = _stream_session(film, distance)
+    stream = SensorStream(session, versions=("fast", "physical"))
+    stream.submit(_stream_packet("S0", 0))
+    published_ids = []
+    for step in range(3):
+        got = stream.pump(max_grabs=2)
+        if got is not None:
+            published_ids.append(got.snapshot_id)
+        stream.submit(_stream_packet(f"S{step + 1}", 25 * (step + 1)))
+    final = stream.finish_until_complete()
+    published_ids.append(final.snapshot_id)
+    for snapshot_id in published_ids:
+        assert isinstance(snapshot_id, str) and snapshot_id
+    latest = stream.latest_complete()
+    assert latest is not None
+    assert latest.pair["fast"]["imu"]["snapshot_id"] == latest.snapshot_id
+    assert latest.pair["physical"]["imu"]["snapshot_id"] == latest.snapshot_id
 
 
 def test_rq2_rq3_use_distance_not_binary_success(tmp_path, monkeypatch):
@@ -652,7 +774,56 @@ def test_rq2_rq3_use_distance_not_binary_success(tmp_path, monkeypatch):
                     json.dumps({"episodes": [{"success": 0, "position_error_m": err, "view_matched": 1}]}) + "\n",
                     encoding="utf-8",
                 )
+    # Eval replan rows with dual gates so RQ1 charts can annotate stall/age.
+    for policy in ("act", "diffusion"):
+        folder = root / "eval" / "isaac" / "kitchen1" / "physical" / "s0_rgb" / policy
+        folder.mkdir(parents=True, exist_ok=True)
+        folder.joinpath("seed0.json").write_text(
+            json.dumps(
+                {
+                    "policy": policy,
+                    "chunk_budget_s": 0.4 if policy == "act" else 0.2,
+                    "policy_budget_s": 0.05,
+                    "episodes": [
+                        {
+                            "success": 0,
+                            "position_error_m": 0.20,
+                            "view_matched": 1,
+                            "replans": [
+                                {
+                                    "age_s": 0.3,
+                                    "produce_s": 0.2,
+                                    "replan_stall_s": 0.04,
+                                    "sensor_seconds": {
+                                        "polarization": 0.5,
+                                        "stereo_left": 0.2,
+                                        "stereo_right": 0.2,
+                                        "itof": 0.3,
+                                        "events": 0.1,
+                                        "imu": 0.05,
+                                        "fast_polarization": 0.1,
+                                        "fast_stereo_left": 0.05,
+                                        "fast_stereo_right": 0.05,
+                                        "fast_itof": 0.08,
+                                        "fast_events": 0.04,
+                                        "fast_imu": 0.02,
+                                    },
+                                }
+                            ],
+                        }
+                    ],
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
     runner.write_rq()
+    rq1 = json.loads((root / "rq" / "rq1_latency.json").read_text(encoding="utf-8"))
+    assert rq1["policy_budget_s"] == 0.05
+    gates = rq1["scenes"]["kitchen1"]["policies"]["act"]["dual_gates"]
+    assert gates["realtime_chunk"] == 1
+    assert gates["realtime_replan"] == 1
+    assert gates["age_s"]["median_s"] == pytest.approx(0.3)
     rq2 = json.loads((root / "rq" / "rq2_physical_minus_fast.json").read_text(encoding="utf-8"))
     stokes = rq2["scenes"]["kitchen1"]["policies"]["act"]["conditions"]["stokes"]
     assert stokes["physical_position_error_m"] == 0.10

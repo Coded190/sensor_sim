@@ -42,21 +42,27 @@ from sensor_sim.policy.closed_loop import (  # noqa: E402
     CONTROL_HZ,
     CONTROL_TICKS,
     PHYSICS_DT,
+    POLICY_BUDGET_S,
     POLICY_SENSORS,
     SCENES,
     STEP_BUDGET_S,
     ClosedLoopError,
     SensorSession,
+    SensorStream,
     action_steps_for_policy,
     bootstrap_interval,
     bundle_dir,
     bundle_meshes,
+    chunk_budget_s,
     chunks_from_episode,
     collect_episode,
     condition_spec,
     model_call_hz,
     net_forwards_per_chunk,
     observation_budget_s,
+    policy_budget_s,
+    realtime_chunk_ok,
+    realtime_replan_ok,
     release_sensors,
     sensor_report,
     require_bundle,
@@ -483,6 +489,36 @@ def smoke(args) -> None:
         "rq1_physical": rq1_summary([row["physical_seconds"] for row in rows]),
     }
     physical_defs = rows[0]["definitions"]["physical"]
+    # Continuous same-snapshot stream: finish one packet and log dual RQ1 gates.
+    stream = SensorStream(session, versions=("fast", "physical"))
+    stream.submit(env.packet())
+    t_need = time.perf_counter()
+    obs = stream.finish_until_complete()
+    age_s = float(time.perf_counter() - obs.kick_wall_s)
+    replan_stall_s = float(time.perf_counter() - t_need)
+    stream_report = {
+        "snapshot_id": obs.snapshot_id,
+        "produce_s": float(obs.produce_s),
+        "age_s": age_s,
+        "replan_stall_s": replan_stall_s,
+        "chunk_budget_s": chunk_budget_s("act"),
+        "policy_budget_s": policy_budget_s(),
+        "realtime_chunk": realtime_chunk_ok(age_s, "act"),
+        "realtime_replan": realtime_replan_ok(replan_stall_s),
+        "same_snapshot": int(obs.pair["view"]["snapshot_id"] == obs.snapshot_id),
+        "stream": "continuous_same_snapshot",
+    }
+    report["stream"] = stream_report
+    event_line(
+        "smoke_stream",
+        scene=scene,
+        snapshot_id=obs.snapshot_id,
+        produce_s=obs.produce_s,
+        age_s=age_s,
+        replan_stall_s=replan_stall_s,
+        realtime_chunk=stream_report["realtime_chunk"],
+        realtime_replan=stream_report["realtime_replan"],
+    )
     # One closed-loop step may cover several 5 cm track slices, so physics_ticks
     # is a positive multiple of CONTROL_TICKS, not always exactly one slice.
     ready = (
@@ -503,6 +539,7 @@ def smoke(args) -> None:
         and int(images["physical_events_packet"].shape[-1]) == 4
         and abs(float(report["stereo_baseline_m"]) - 0.065) < 1e-6
         and report["imu_max_abs"] > 0.0
+        and stream_report["same_snapshot"] == 1
     )
     report["deliverables_ready"] = int(ready)
     destination = OUT / "smoke" / scene / "deliverables.json"
@@ -729,7 +766,7 @@ def _rq1_sensor_map(sensor_seconds: dict) -> dict[str, dict[str, float]]:
 
 
 def evaluate(args) -> None:
-    """Closed-loop eval with a LeRobot-style action queue (not first-action-only)."""
+    """Continuous sensor stream + empty-queue replan on latest same-snapshot ObsPacket."""
     from collections import deque
 
     scene = args.scenes.split(",")[0]
@@ -738,54 +775,87 @@ def evaluate(args) -> None:
     model, blob = _load_policy(args)
     kind = str(blob.get("kind", args.policy))
     ta = action_steps_for_policy(kind)
+    budget_chunk = chunk_budget_s(kind)
+    budget_policy = policy_budget_s()
     episodes = 2 if args.smoke else int(args.episodes)
     steps = 20 if args.smoke else int(args.eval_steps)
     scores = []
     for episode in range(episodes):
         env.reset(args.seed + episode)
         session.begin_episode()
+        stream = SensorStream(session, versions=("fast", "physical"))
         queue: deque[np.ndarray] = deque()
         sensor_seconds = []
         policy_seconds = []
         replan_rows = []
         view_matched = 1
         for step_i in range(steps):
-            packet = env.packet()
+            live = env.packet()
+            stream.submit(live)
+            stream.pump(max_grabs=1)
             if not queue:
                 t_need = time.perf_counter()
-                # RQ1 times both stacks on a replan so fast vs physical bars share one pose.
-                pair = session.measure_pair(packet, versions=("fast", "physical"))
+                obs = stream.latest_complete()
+                used_finish = 0
+                if obs is None:
+                    obs = stream.finish_until_complete()
+                    used_finish = 1
+                pair = obs.pair
                 measurements = pair[args.version]
                 released = release_sensors(
                     measurements,
-                    t_start=packet["time_s"] - CONTROL_TICKS * PHYSICS_DT,
-                    t_end=packet["time_s"],
+                    t_start=obs.time_s - CONTROL_TICKS * PHYSICS_DT,
+                    t_end=obs.time_s,
                 )
                 if released["observation"] is None:
-                    event_line("eval_isaac", scene=scene, episode=episode, reason="sync_incomplete")
+                    event_line(
+                        "eval_isaac",
+                        scene=scene,
+                        episode=episode,
+                        reason="sync_incomplete",
+                        snapshot_id=obs.snapshot_id,
+                    )
                     break
-                if pair["view"]["snapshot_id"] != packet["snapshot_id"]:
+                if pair["view"]["snapshot_id"] != obs.snapshot_id:
                     view_matched = 0
-                t_consume = time.perf_counter()
-                policy_started = t_consume
-                chunk = _policy_chunk(model, blob, packet, measurements, allow_dark=args.version == "fast")
-                policy_seconds.append(time.perf_counter() - policy_started)
+                # age_s: wall age of the frozen snapshot at consume time.
+                age_s = float(time.perf_counter() - obs.kick_wall_s)
+                produce_s = float(obs.produce_s)
+                policy_started = time.perf_counter()
+                chunk = _policy_chunk(
+                    model, blob, obs.packet, measurements, allow_dark=args.version == "fast"
+                )
+                policy_s = float(time.perf_counter() - policy_started)
+                policy_seconds.append(policy_s)
                 for action in chunk[:ta]:
                     queue.append(np.asarray(action, dtype=np.float32))
+                replan_stall_s = float(time.perf_counter() - t_need)
                 mapped = _rq1_sensor_map(pair.get("sensor_seconds") or {})
+                rt_chunk = realtime_chunk_ok(age_s, kind)
+                rt_replan = realtime_replan_ok(replan_stall_s)
                 replan_rows.append(
                     {
                         "step": step_i,
-                        "snapshot_id": packet["snapshot_id"],
-                        "obs_need_to_consume_s": float(t_consume - t_need),
+                        "snapshot_id": obs.snapshot_id,
+                        "obs_need_to_consume_s": replan_stall_s,
+                        "replan_stall_s": replan_stall_s,
+                        "age_s": age_s,
+                        "produce_s": produce_s,
+                        "used_finish_until_complete": used_finish,
+                        "realtime_chunk": rt_chunk,
+                        "realtime_replan": rt_replan,
+                        "chunk_budget_s": budget_chunk,
+                        "policy_budget_s": budget_policy,
                         "sensor_seconds": pair.get("sensor_seconds") or {},
                         "per_sensor": mapped,
                         "fast_seconds": float(pair.get("fast_seconds", 0.0)),
                         "physical_seconds": float(pair.get("physical_seconds", 0.0)),
-                        "policy_seconds": float(policy_seconds[-1]),
+                        "policy_seconds": policy_s,
                     }
                 )
-                sensor_seconds.append(float(pair["physical_seconds"] if args.version == "physical" else pair["fast_seconds"]))
+                sensor_seconds.append(
+                    float(pair["physical_seconds"] if args.version == "physical" else pair["fast_seconds"])
+                )
                 event_line(
                     "eval_replan",
                     scene=scene,
@@ -794,10 +864,17 @@ def evaluate(args) -> None:
                     policy=kind,
                     n_action_steps=ta,
                     queue=len(queue),
-                    obs_need_to_consume_s=replan_rows[-1]["obs_need_to_consume_s"],
+                    snapshot_id=obs.snapshot_id,
+                    age_s=age_s,
+                    produce_s=produce_s,
+                    replan_stall_s=replan_stall_s,
+                    realtime_chunk=rt_chunk,
+                    realtime_replan=rt_replan,
+                    used_finish=used_finish,
                 )
             action = queue.popleft()
             env.step(action)
+            stream.pump(max_grabs=1)
         pose = env.predicate_pose()
         success = place_t_episode_success(pose)
         position_error = float(np.linalg.norm(pose["position"] - pose["goal"]))
@@ -812,10 +889,14 @@ def evaluate(args) -> None:
                 "n_action_steps": ta,
                 "control_hz": CONTROL_HZ,
                 "model_call_hz": model_call_hz(kind),
-                "observation_budget_s": observation_budget_s(kind),
+                "observation_budget_s": budget_chunk,
+                "chunk_budget_s": budget_chunk,
+                "policy_budget_s": budget_policy,
                 "net_forwards_per_chunk": net_forwards_per_chunk(kind),
                 "view_matched": view_matched,
                 "policy_in_clock": 0,
+                "stream_completed": stream.completed,
+                "stream_dropped_pending": stream.dropped_pending,
             }
         )
         event_line(
@@ -829,6 +910,8 @@ def evaluate(args) -> None:
             view_matched=view_matched,
             n_action_steps=ta,
             replans=len(replan_rows),
+            stream_completed=stream.completed,
+            stream_dropped_pending=stream.dropped_pending,
         )
     destination = OUT / "eval" / "isaac" / scene / args.version / args.condition / args.policy / f"seed{args.seed}.json"
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -842,8 +925,11 @@ def evaluate(args) -> None:
                 "n_action_steps": ta,
                 "control_hz": CONTROL_HZ,
                 "model_call_hz": model_call_hz(kind),
-                "observation_budget_s": observation_budget_s(kind),
+                "observation_budget_s": budget_chunk,
+                "chunk_budget_s": budget_chunk,
+                "policy_budget_s": budget_policy,
                 "net_forwards_per_chunk": net_forwards_per_chunk(kind),
+                "stream": "continuous_same_snapshot",
             }
         )
         + "\n",
@@ -963,6 +1049,40 @@ def _eval_replan_sensor_medians(eval_path: Path) -> dict | None:
     return out
 
 
+def _eval_replan_dual_gates(eval_path: Path) -> dict | None:
+    """Medians for age_s / produce_s / replan_stall_s and dual realtime gates from eval replans."""
+    if not eval_path.is_file():
+        return None
+    payload = json.loads(eval_path.read_text(encoding="utf-8"))
+    replans = []
+    for episode in payload.get("episodes") or []:
+        replans.extend(episode.get("replans") or [])
+    if not replans:
+        return None
+    rows = replans[1:] if len(replans) > 1 else replans
+    ages = [float(row["age_s"]) for row in rows if row.get("age_s") is not None]
+    stalls = [float(row.get("replan_stall_s", row.get("obs_need_to_consume_s"))) for row in rows if row.get("replan_stall_s", row.get("obs_need_to_consume_s")) is not None]
+    produces = [float(row["produce_s"]) for row in rows if row.get("produce_s") is not None]
+    if not ages and not stalls:
+        return None
+    policy = str(payload.get("policy") or "act")
+    chunk_b = float(payload.get("chunk_budget_s", observation_budget_s(policy)))
+    policy_b = float(payload.get("policy_budget_s", POLICY_BUDGET_S))
+    age_med = float(np.median(ages)) if ages else None
+    stall_med = float(np.median(stalls)) if stalls else None
+    produce_med = float(np.median(produces)) if produces else None
+    return {
+        "age_s": rq1_summary(ages) if ages else None,
+        "replan_stall_s": rq1_summary(stalls) if stalls else None,
+        "produce_s": rq1_summary(produces) if produces else None,
+        "chunk_budget_s": chunk_b,
+        "policy_budget_s": policy_b,
+        "realtime_chunk": int(age_med is not None and age_med <= chunk_b),
+        "realtime_replan": int(stall_med is not None and stall_med <= policy_b),
+        "n_replans": len(rows),
+    }
+
+
 def _chart_fmt(value: float | None) -> str:
     """Compact label so ~0.18 m bars stay readable next to 100 m outliers."""
     if value is None:
@@ -1019,6 +1139,8 @@ def write_charts(rq: Path, rq1: dict, rq2: dict, rq3: dict) -> None:
         fast_vals = []
         physical_vals = []
         budget = None
+        stall_med = None
+        age_med = None
         scene_names = []
         for scene, payload in rq1["scenes"].items():
             block = (payload.get("policies") or {}).get(policy) or {}
@@ -1026,8 +1148,13 @@ def write_charts(rq: Path, rq1: dict, rq2: dict, rq3: dict) -> None:
             if not per or block.get("reason") in {"sensor_missing", "view_mismatch"}:
                 continue
             scene_names.append(scene)
-            if budget is None and block.get("observation_budget_s") is not None:
-                budget = float(block["observation_budget_s"])
+            if budget is None and block.get("chunk_budget_s", block.get("observation_budget_s")) is not None:
+                budget = float(block.get("chunk_budget_s", block.get("observation_budget_s")))
+            gates = block.get("dual_gates") or {}
+            if stall_med is None and (gates.get("replan_stall_s") or {}).get("median_s") is not None:
+                stall_med = float(gates["replan_stall_s"]["median_s"])
+            if age_med is None and (gates.get("age_s") or {}).get("median_s") is not None:
+                age_med = float(gates["age_s"]["median_s"])
             for name in sensors:
                 fast_vals.append(((per.get("fast") or {}).get(name) or {}).get("median_s"))
                 physical_vals.append(((per.get("physical") or {}).get(name) or {}).get("median_s"))
@@ -1048,7 +1175,8 @@ def write_charts(rq: Path, rq1: dict, rq2: dict, rq3: dict) -> None:
         bars_phys = axis.bar(x + width / 2, physical_plot, width, label="physical", edgecolor="black", linewidth=0.6)
         axis.set_yscale("log")
         if budget is not None and budget > 0:
-            axis.axhline(budget, color="black", linewidth=1.0, linestyle="--", label=f"budget {budget:.2f}s")
+            axis.axhline(budget, color="black", linewidth=1.0, linestyle="--", label=f"chunk_budget {budget:.2f}s")
+        axis.axhline(POLICY_BUDGET_S, color="tab:orange", linewidth=1.0, linestyle=":", label=f"policy_budget {POLICY_BUDGET_S:.2f}s")
         axis.set_xticks(x)
         axis.set_xticklabels(labels, fontsize=7)
         axis.set_ylabel("median sensor seconds (log)")
@@ -1061,13 +1189,15 @@ def write_charts(rq: Path, rq1: dict, rq2: dict, rq3: dict) -> None:
             ),
             {},
         )
+        stall_txt = "na" if stall_med is None else f"{stall_med:.3f}s"
+        age_txt = "na" if age_med is None else f"{age_med:.3f}s"
         axis.set_title(
-            f"RQ1 {policy}: control {rates.get('control_hz', CONTROL_HZ)} Hz, "
-            f"model_call {rates.get('model_call_hz', model_call_hz(policy)):.2f} Hz, "
-            f"Ta={rates.get('n_action_steps', action_steps_for_policy(policy))}"
+            f"RQ1 {policy}: Ta={rates.get('n_action_steps', action_steps_for_policy(policy))} "
+            f"model_call {rates.get('model_call_hz', model_call_hz(policy)):.2f} Hz\n"
+            f"median age={age_txt} stall={stall_txt}"
         )
-        axis.legend(fontsize=8)
-    figure.suptitle("RQ1 sensor arrival before next chunk consume. Log y so IMU and stereo share one axis.")
+        axis.legend(fontsize=7)
+    figure.suptitle("RQ1 sensors vs chunk_budget; stall annotated separately (policy_budget gate).")
     figure.tight_layout()
     figure.savefig(folder / "rq1_latency.png", dpi=120)
     plt.close(figure)
@@ -1285,27 +1415,34 @@ def write_rq() -> None:
     rq = OUT / "rq"
     rq.mkdir(parents=True, exist_ok=True)
     clock = {
-        "clock": "obs_need_to_consume_replan_frames_2_end",
+        "clock": "continuous_stream_same_snapshot_replan",
         "control_hz": CONTROL_HZ,
         "step_budget_s": STEP_BUDGET_S,
         "chunk_budget_s": CHUNK_BUDGET_S,
+        "policy_budget_s": POLICY_BUDGET_S,
         "policy_in_clock": 0,
         "act": {
             "n_action_steps": action_steps_for_policy("act"),
             "model_call_hz": model_call_hz("act"),
             "observation_budget_s": observation_budget_s("act"),
+            "chunk_budget_s": chunk_budget_s("act"),
+            "policy_budget_s": policy_budget_s(),
             "net_forwards_per_chunk": net_forwards_per_chunk("act"),
         },
         "diffusion": {
             "n_action_steps": action_steps_for_policy("diffusion"),
             "model_call_hz": model_call_hz("diffusion"),
             "observation_budget_s": observation_budget_s("diffusion"),
+            "chunk_budget_s": chunk_budget_s("diffusion"),
+            "policy_budget_s": policy_budget_s(),
             "net_forwards_per_chunk": net_forwards_per_chunk("diffusion"),
         },
         "definition": (
-            "RQ1 times each sensor from the start of measuring for a replan until sample_chunk "
-            "consumes the observation. Bars are per-sensor fast and physical medians. "
-            "Policy forward is outside the sensor bars. ACT executes Ta=8; diffusion Ta=4."
+            "RQ1: per-sensor medians from continuous same-snapshot stream. "
+            "realtime_chunk = age_s <= chunk_budget_s (Ta/CONTROL_HZ). "
+            "realtime_replan = replan_stall_s <= policy_budget_s (0.05 s). "
+            "Bars are sensor produce times; stall is annotated separately. "
+            "ACT Ta=8; diffusion Ta=4."
         ),
         "image": "512^2 render, 128^2 policy image. spp 32. The spp-1 smoke is not this number.",
     }
@@ -1321,6 +1458,7 @@ def write_rq() -> None:
             matched = all(int(row.get("view_matched", 0)) == 1 for row in rows)
             eval_path = OUT / "eval" / "isaac" / scene / "physical" / "s0_rgb" / policy / "seed0.json"
             per_sensor = _eval_replan_sensor_medians(eval_path) or _collect_replan_sensor_medians(rows)
+            dual_gates = _eval_replan_dual_gates(eval_path)
             block = {
                 "view_matched": int(matched),
                 "rows": len(rows),
@@ -1328,6 +1466,8 @@ def write_rq() -> None:
                 "n_action_steps": action_steps_for_policy(policy),
                 "model_call_hz": model_call_hz(policy),
                 "observation_budget_s": observation_budget_s(policy),
+                "chunk_budget_s": chunk_budget_s(policy),
+                "policy_budget_s": policy_budget_s(),
                 "net_forwards_per_chunk": net_forwards_per_chunk(policy),
                 "camera_origin_m": rows[0]["view"]["camera_origin_m"] if rows else None,
                 "snapshot_id": rows[0]["view"]["snapshot_id"] if rows else None,
@@ -1335,6 +1475,7 @@ def write_rq() -> None:
                 "fast": rq1_summary([float(row["fast_seconds"]) for row in rows]),
                 "physical": rq1_summary([float(row["physical_seconds"]) for row in rows]),
                 "per_sensor": per_sensor,
+                "dual_gates": dual_gates,
                 "policy_forward": rq1_summary([float(row["policy_seconds"]) for row in rows if "policy_seconds" in row]),
             }
             if not matched:

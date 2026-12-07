@@ -9,7 +9,10 @@ Entry point: ``scripts/policy/run_closed_loop.py``.
 
 from __future__ import annotations
 
+import copy
 import json
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -43,6 +46,8 @@ CHUNK_BUDGET_S = CHUNK / CONTROL_HZ
 # keeps T_a < T_p (paper receding horizon) so model_call_hz differs.
 ACT_ACTION_STEPS = 8
 DIFFUSION_ACTION_STEPS = 4
+# After a complete ObsPacket is in hand, sample_chunk must finish in one control step.
+POLICY_BUDGET_S = STEP_BUDGET_S
 STEREO_BASELINE_M = 0.065
 STEREO_FOCAL_PX = 512.0
 POLICY_IMAGE = 128
@@ -74,9 +79,19 @@ def model_call_hz(kind: str) -> float:
     return float(CONTROL_HZ) / float(action_steps_for_policy(kind))
 
 
-def observation_budget_s(kind: str) -> float:
-    """Wall time available to measure sensors while the action queue drains."""
+def chunk_budget_s(kind: str) -> float:
+    """Embodiment window: Ta control steps at CONTROL_HZ (sensors may finish while the chunk runs)."""
     return float(action_steps_for_policy(kind)) / float(CONTROL_HZ)
+
+
+def observation_budget_s(kind: str) -> float:
+    """Alias for chunk_budget_s (legacy name)."""
+    return chunk_budget_s(kind)
+
+
+def policy_budget_s() -> float:
+    """Max wall time for sample_chunk after a complete ObsPacket is ready."""
+    return float(POLICY_BUDGET_S)
 
 
 def net_forwards_per_chunk(kind: str) -> int:
@@ -86,6 +101,16 @@ def net_forwards_per_chunk(kind: str) -> int:
     if kind == "diffusion":
         return 8
     raise ClosedLoopError(f"reason=unknown_policy kind={kind}")
+
+
+def realtime_chunk_ok(age_s: float, kind: str) -> int:
+    """1 when observation age is within the chunk embodiment budget."""
+    return int(float(age_s) <= chunk_budget_s(kind))
+
+
+def realtime_replan_ok(replan_stall_s: float) -> int:
+    """1 when empty-queue stall is policy-forward scale (not a cold sensor start)."""
+    return int(float(replan_stall_s) <= policy_budget_s())
 
 
 PANDA_STATE_NAMES = (*PANDA_JOINTS, "panda_finger_joint1")
@@ -1106,6 +1131,316 @@ def rq1_summary(sensor_seconds: list[float]) -> dict:
     return summary
 
 
+def freeze_packet(packet: dict) -> dict:
+    """Deep-copy an Isaac/Fake packet so later env.step cannot mutate an in-flight snapshot."""
+    return copy.deepcopy(packet)
+
+
+def _stereo_offsets(packet: dict) -> tuple[np.ndarray, np.ndarray]:
+    axis = np.asarray(packet["hand_pose"][:3, 0], dtype=np.float64)
+    axis = axis / np.linalg.norm(axis)
+    left = -0.5 * STEREO_BASELINE_M * axis
+    right = 0.5 * STEREO_BASELINE_M * axis
+    return left, right
+
+
+def grab_jobs(packet: dict, *, spp: int, versions: tuple[str, ...]) -> list[tuple[str, str, int, np.ndarray | None]]:
+    """Ordered Mitsuba grabs for one frozen snapshot. Physical then fast."""
+    left, right = _stereo_offsets(packet)
+    jobs: list[tuple[str, str, int, np.ndarray | None]] = []
+    if "physical" in versions:
+        jobs.extend(
+            [
+                ("polarization", "polarization", int(spp), None),
+                ("stereo_left", "rgb", int(spp), left),
+                ("stereo_right", "rgb", int(spp), right),
+                ("itof", "depth", int(spp), None),
+                ("events", "intensity", int(spp), None),
+            ]
+        )
+    if "fast" in versions:
+        jobs.extend(
+            [
+                ("fast_polarization", "rgb", 1, None),
+                ("fast_stereo_left", "rgb", 1, left),
+                ("fast_stereo_right", "rgb", 1, right),
+                ("fast_itof", "depth", 1, None),
+                ("fast_events", "intensity", 1, None),
+            ]
+        )
+    return jobs
+
+
+def products_from_rendered(
+    rendered: dict,
+    *,
+    versions: tuple[str, ...],
+    event_prev: np.ndarray | None,
+) -> tuple[dict[str, np.ndarray], np.ndarray | None]:
+    """Map named Mitsuba films into the product dict ``paired_from_products`` expects."""
+    products: dict[str, np.ndarray] = {}
+    next_prev = event_prev
+    if "physical" in versions:
+        products["stokes"] = rendered["polarization"]["stokes"]
+        products["stereo_left"] = rendered["stereo_left"]["rgb"]
+        products["stereo_right"] = rendered["stereo_right"]["rgb"]
+        if rendered["itof"].get("distance_m") is None:
+            raise ClosedLoopError("reason=distance_missing")
+        products["itof_depth"] = rendered["itof"]["distance_m"]
+        products["itof_albedo"] = rendered["itof"]["albedo"]
+        products["event_frame"] = rendered["events"]["intensity"]
+    if "fast" in versions:
+        products["fast_beauty"] = rendered["fast_polarization"]["rgb"]
+        products["fast_stereo_left"] = rendered["fast_stereo_left"]["rgb"]
+        products["fast_stereo_right"] = rendered["fast_stereo_right"]["rgb"]
+        if rendered["fast_itof"].get("distance_m") is None:
+            raise ClosedLoopError("reason=distance_missing")
+        products["fast_depth"] = rendered["fast_itof"]["distance_m"]
+        products["fast_event_frame"] = rendered["fast_events"]["intensity"]
+        products["fast_event_prev"] = event_prev if event_prev is not None else products["fast_event_frame"]
+        next_prev = np.asarray(products["fast_event_frame"])
+    return products, next_prev
+
+
+def finalize_pair(
+    session: "SensorSession",
+    packet: dict,
+    rendered: dict,
+    seconds: dict[str, float],
+    *,
+    versions: tuple[str, ...],
+) -> dict:
+    """Encode VisionSIM products and attach per-sensor clocks for one snapshot."""
+    products, session._event_prev = products_from_rendered(
+        rendered, versions=versions, event_prev=session._event_prev
+    )
+    pair = paired_from_products(
+        packet,
+        products,
+        itof=session.itof,
+        events=session.events,
+        imu_emulate=session.imu,
+        luma_history=session.luma,
+        versions=versions,
+    )
+    # Film grabs only — encode (IMU/taps/events) is added after these sums.
+    render_s = sum(value for name, value in seconds.items() if not str(name).startswith("fast_"))
+    fast_render_s = sum(value for name, value in seconds.items() if str(name).startswith("fast_"))
+    if "physical" in versions:
+        seconds["imu"] = float(pair.get("physical_encode_s", 0.0))
+    if "fast" in versions:
+        seconds["fast_imu"] = float(pair.get("fast_encode_s", 0.0))
+    pair["sensor_seconds"] = seconds
+    pair["render_seconds"] = render_s
+    pair["fast_seconds"] = fast_render_s + pair.get("fast_encode_s", 0.0)
+    pair["physical_seconds"] = render_s + pair.get("physical_encode_s", 0.0)
+    pair["shares_render"] = 0
+    event_line(
+        "sensor_clock",
+        snapshot_id=packet["snapshot_id"],
+        render_s=render_s,
+        fast_s=pair["fast_seconds"],
+        physical_s=pair["physical_seconds"],
+        policy_in_clock=0,
+        shares_render=0,
+    )
+    return pair
+
+
+@dataclass
+class ObsPacket:
+    """One complete same-snapshot observation ready for the policy."""
+
+    packet: dict
+    pair: dict
+    snapshot_id: str
+    physics_step: int
+    time_s: float
+    kick_wall_s: float
+    ready_wall_s: float
+    produce_s: float
+    sensor_seconds: dict = field(default_factory=dict)
+
+
+@dataclass
+class _InFlightSnapshot:
+    packet: dict
+    versions: tuple[str, ...]
+    jobs: list[tuple[str, str, int, np.ndarray | None]]
+    rendered: dict = field(default_factory=dict)
+    seconds: dict = field(default_factory=dict)
+    kick_wall_s: float = 0.0
+
+
+class SensorStream:
+    """Continuous sensing with newest-preferred scheduling and same-snapshot release.
+
+    At most one in-flight snapshot (finish-to-end) and one pending slot (submit replaces).
+    Policy always consumes ``latest_complete`` only — never mixed snapshot_ids.
+    """
+
+    def __init__(self, session: "SensorSession", versions: tuple[str, ...] = ("fast", "physical")) -> None:
+        self.session = session
+        self.versions = tuple(versions)
+        self._in_flight: _InFlightSnapshot | None = None
+        self._pending: dict | None = None
+        self._latest: ObsPacket | None = None
+        self.dropped_pending = 0
+        self.completed = 0
+
+    def submit(self, packet: dict) -> None:
+        """Freeze ``packet`` and either start it or replace the pending newest slot."""
+        frozen = freeze_packet(packet)
+        if self._in_flight is None:
+            self._start(frozen)
+            return
+        if self._pending is not None:
+            self.dropped_pending += 1
+            event_line(
+                "stream_drop_pending",
+                dropped=self._pending.get("snapshot_id"),
+                keep=frozen.get("snapshot_id"),
+            )
+        self._pending = frozen
+        event_line(
+            "stream_submit_pending",
+            snapshot_id=frozen.get("snapshot_id"),
+            in_flight=self._in_flight.packet.get("snapshot_id"),
+        )
+
+    def pump(self, max_grabs: int = 1) -> ObsPacket | None:
+        """Progress the in-flight snapshot only. Returns a newly published packet if any."""
+        published: ObsPacket | None = None
+        grabs = 0
+        while self._in_flight is not None and grabs < int(max_grabs):
+            if self._in_flight.jobs:
+                self._grab_one()
+                grabs += 1
+            if self._in_flight.jobs:
+                break
+            published = self._publish()
+            self._promote_pending()
+        return published
+
+    def latest_complete(self) -> ObsPacket | None:
+        return self._latest
+
+    def finish_until_complete(self) -> ObsPacket:
+        """Warmup / empty-buffer replan: finish the current in-flight snapshot end-to-end."""
+        if self._in_flight is None and self._pending is not None:
+            pending = self._pending
+            self._pending = None
+            self._start(pending)
+        if self._in_flight is None:
+            if self._latest is not None:
+                return self._latest
+            raise ClosedLoopError("reason=stream_empty")
+        while self._in_flight is not None and self._in_flight.jobs:
+            self._grab_one()
+        published = self._publish()
+        self._promote_pending()
+        return published
+
+    def pending_snapshot_id(self) -> str | None:
+        if self._pending is None:
+            return None
+        return str(self._pending.get("snapshot_id"))
+
+    def in_flight_snapshot_id(self) -> str | None:
+        if self._in_flight is None:
+            return None
+        return str(self._in_flight.packet.get("snapshot_id"))
+
+    def _start(self, packet: dict) -> None:
+        jobs = grab_jobs(packet, spp=self.session.spp, versions=self.versions)
+        self._in_flight = _InFlightSnapshot(
+            packet=packet,
+            versions=self.versions,
+            jobs=list(jobs),
+            kick_wall_s=time.perf_counter(),
+        )
+        event_line(
+            "stream_start",
+            snapshot_id=packet.get("snapshot_id"),
+            jobs=len(jobs),
+            versions=",".join(self.versions),
+        )
+
+    def _grab_one(self) -> None:
+        assert self._in_flight is not None
+        name, camera, spp, offset = self._in_flight.jobs.pop(0)
+        started = time.perf_counter()
+        self._in_flight.rendered[name] = self.session.render(
+            self._in_flight.packet, camera=camera, spp=int(spp), offset=offset
+        )
+        self._in_flight.seconds[name] = time.perf_counter() - started
+        event_line(
+            "sensor_render",
+            camera=camera,
+            spp=int(spp),
+            seconds=self._in_flight.seconds[name],
+            name=name,
+            snapshot_id=self._in_flight.packet.get("snapshot_id"),
+        )
+
+    def _publish(self) -> ObsPacket:
+        assert self._in_flight is not None
+        flight = self._in_flight
+        pair = finalize_pair(
+            self.session,
+            flight.packet,
+            flight.rendered,
+            dict(flight.seconds),
+            versions=flight.versions,
+        )
+        ready = time.perf_counter()
+        sensor_seconds = dict(pair.get("sensor_seconds") or {})
+        produce_s = float(max(sensor_seconds.values())) if sensor_seconds else 0.0
+        # Same-snapshot sync gate: every modality must share this snapshot_id.
+        for version in flight.versions:
+            measurements = pair.get(version)
+            if measurements is None:
+                continue
+            released = release_sensors(
+                measurements,
+                t_start=float(flight.packet["time_s"]) - CONTROL_TICKS * PHYSICS_DT,
+                t_end=float(flight.packet["time_s"]),
+            )
+            if released["observation"] is None:
+                raise ClosedLoopError(
+                    f"reason=stream_sync_incomplete snapshot={flight.packet.get('snapshot_id')} missing={released.get('missing')}"
+                )
+        obs = ObsPacket(
+            packet=flight.packet,
+            pair=pair,
+            snapshot_id=str(flight.packet["snapshot_id"]),
+            physics_step=int(flight.packet["physics_step"]),
+            time_s=float(flight.packet["time_s"]),
+            kick_wall_s=float(flight.kick_wall_s),
+            ready_wall_s=float(ready),
+            produce_s=produce_s,
+            sensor_seconds=sensor_seconds,
+        )
+        self._latest = obs
+        self.completed += 1
+        event_line(
+            "stream_complete",
+            snapshot_id=obs.snapshot_id,
+            produce_s=obs.produce_s,
+            wall_s=obs.ready_wall_s - obs.kick_wall_s,
+            completed=self.completed,
+        )
+        return obs
+
+    def _promote_pending(self) -> None:
+        if self._pending is None:
+            self._in_flight = None
+            return
+        pending = self._pending
+        self._pending = None
+        self._start(pending)
+
+
 class SensorSession:
     """Independent sensor renders. ``render(packet, camera, spp, offset)`` is one simulator call."""
 
@@ -1168,84 +1503,14 @@ class SensorSession:
 
     def measure_pair(self, packet: dict, versions: tuple[str, ...] = ("fast", "physical")) -> dict:
         """Each camera and each VisionSIM call is its own timed step."""
-        import time
-
-        axis = np.asarray(packet["hand_pose"][:3, 0], dtype=np.float64)
-        axis = axis / np.linalg.norm(axis)
-        left = -0.5 * STEREO_BASELINE_M * axis
-        right = 0.5 * STEREO_BASELINE_M * axis
         seconds: dict[str, float] = {}
         rendered: dict[str, dict] = {}
-
-        def grab(name: str, camera: str, spp: int, offset: np.ndarray | None) -> None:
+        for name, camera, spp, offset in grab_jobs(packet, spp=self.spp, versions=versions):
             started = time.perf_counter()
             rendered[name] = self.render(packet, camera=camera, spp=int(spp), offset=offset)
             seconds[name] = time.perf_counter() - started
             event_line("sensor_render", camera=camera, spp=int(spp), seconds=seconds[name], name=name)
-
-        if "physical" in versions:
-            grab("polarization", "polarization", self.spp, None)
-            grab("stereo_left", "rgb", self.spp, left)
-            grab("stereo_right", "rgb", self.spp, right)
-            grab("itof", "depth", self.spp, None)
-            grab("events", "intensity", self.spp, None)
-        if "fast" in versions:
-            grab("fast_polarization", "rgb", 1, None)
-            grab("fast_stereo_left", "rgb", 1, left)
-            grab("fast_stereo_right", "rgb", 1, right)
-            grab("fast_itof", "depth", 1, None)
-            grab("fast_events", "intensity", 1, None)
-        products: dict[str, np.ndarray] = {}
-        if "physical" in versions:
-            products["stokes"] = rendered["polarization"]["stokes"]
-            products["stereo_left"] = rendered["stereo_left"]["rgb"]
-            products["stereo_right"] = rendered["stereo_right"]["rgb"]
-            if rendered["itof"].get("distance_m") is None:
-                raise ClosedLoopError("reason=distance_missing")
-            products["itof_depth"] = rendered["itof"]["distance_m"]
-            products["itof_albedo"] = rendered["itof"]["albedo"]
-            products["event_frame"] = rendered["events"]["intensity"]
-        if "fast" in versions:
-            products["fast_beauty"] = rendered["fast_polarization"]["rgb"]
-            products["fast_stereo_left"] = rendered["fast_stereo_left"]["rgb"]
-            products["fast_stereo_right"] = rendered["fast_stereo_right"]["rgb"]
-            if rendered["fast_itof"].get("distance_m") is None:
-                raise ClosedLoopError("reason=distance_missing")
-            products["fast_depth"] = rendered["fast_itof"]["distance_m"]
-            products["fast_event_frame"] = rendered["fast_events"]["intensity"]
-            products["fast_event_prev"] = self._event_prev if self._event_prev is not None else products["fast_event_frame"]
-            self._event_prev = np.asarray(products["fast_event_frame"])
-        pair = paired_from_products(
-            packet,
-            products,
-            itof=self.itof,
-            events=self.events,
-            imu_emulate=self.imu,
-            luma_history=self.luma,
-            versions=versions,
-        )
-        render_s = sum(seconds[name] for name in seconds if not name.startswith("fast_"))
-        fast_render_s = sum(seconds[name] for name in seconds if name.startswith("fast_"))
-        # Encode covers VisionSIM taps/events/IMU after the film grabs.
-        if "physical" in versions:
-            seconds["imu"] = float(pair.get("physical_encode_s", 0.0))
-        if "fast" in versions:
-            seconds["fast_imu"] = float(pair.get("fast_encode_s", 0.0))
-        pair["sensor_seconds"] = seconds
-        pair["render_seconds"] = render_s
-        pair["fast_seconds"] = fast_render_s + pair.get("fast_encode_s", 0.0)
-        pair["physical_seconds"] = render_s + pair.get("physical_encode_s", 0.0)
-        pair["shares_render"] = 0
-        event_line(
-            "sensor_clock",
-            snapshot_id=packet["snapshot_id"],
-            render_s=render_s,
-            fast_s=pair["fast_seconds"],
-            physical_s=pair["physical_seconds"],
-            policy_in_clock=0,
-            shares_render=0,
-        )
-        return pair
+        return finalize_pair(self, packet, rendered, seconds, versions=versions)
 
     def measure(self, packet: dict) -> dict:
         return self.measure_pair(packet)["physical"]
