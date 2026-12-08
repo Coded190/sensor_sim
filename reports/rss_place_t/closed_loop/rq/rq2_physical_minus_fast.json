@@ -18,50 +18,50 @@
           "conditions": {
             "s0_rgb": {
               "reason": "ok",
-              "physical_position_error_m": 0.1764893153397976,
-              "fast_position_error_m": 0.1764893151375919,
+              "physical_position_error_m": 0.1764893151375919,
+              "fast_position_error_m": 731.0066265978611,
               "n": 1
             },
             "stokes": {
               "reason": "ok",
-              "physical_position_error_m": 0.17582774452115832,
-              "fast_position_error_m": 0.17648932266223058,
+              "physical_position_error_m": 926.2818289782932,
+              "fast_position_error_m": 0.17492892300221352,
               "n": 1
             },
             "stereo": {
               "reason": "ok",
               "physical_position_error_m": 0.1764893151375919,
-              "fast_position_error_m": 0.17546311537679626,
+              "fast_position_error_m": 1191.65802509815,
               "n": 1
             },
             "imu": {
               "reason": "ok",
-              "physical_position_error_m": 0.1764893151375919,
-              "fast_position_error_m": 0.1764893151375919,
+              "physical_position_error_m": 19.28089754967534,
+              "fast_position_error_m": 597.9931044507885,
               "n": 1
             },
             "itof": {
               "reason": "ok",
-              "physical_position_error_m": 0.1764893151375919,
-              "fast_position_error_m": 0.1764893153397976,
+              "physical_position_error_m": 787.1740800933003,
+              "fast_position_error_m": 0.17307651964401638,
               "n": 1
             },
             "events": {
               "reason": "ok",
-              "physical_position_error_m": 0.1764893151375919,
-              "fast_position_error_m": 0.1764893153397976,
+              "physical_position_error_m": 513.7927639612141,
+              "fast_position_error_m": 512.8887721524645,
               "n": 1
             },
             "stereo_imu": {
               "reason": "ok",
               "physical_position_error_m": 0.1764893151375919,
-              "fast_position_error_m": 0.1753296920275941,
+              "fast_position_error_m": 0.17537453267743355,
               "n": 1
             },
             "all": {
               "reason": "ok",
-              "physical_position_error_m": 0.17660709901622118,
-              "fast_position_error_m": 0.16973973284593138,
+              "physical_position_error_m": 0.1761529367243835,
+              "fast_position_error_m": 292.2245667858146,
               "n": 1
             }
           }
@@ -79,50 +79,50 @@
           "conditions": {
             "s0_rgb": {
               "reason": "ok",
-              "physical_position_error_m": 0.1764893151375919,
-              "fast_position_error_m": 0.1764893151375919,
+              "physical_position_error_m": 474.8055693208062,
+              "fast_position_error_m": 0.17638355827848662,
               "n": 1
             },
             "stokes": {
               "reason": "ok",
-              "physical_position_error_m": 0.19491184234398418,
-              "fast_position_error_m": 0.17648931493538622,
+              "physical_position_error_m": 603.4626967058118,
+              "fast_position_error_m": 0.1764893151375919,
               "n": 1
             },
             "stereo": {
               "reason": "ok",
-              "physical_position_error_m": 27.716069264135793,
-              "fast_position_error_m": 0.1755148654382965,
+              "physical_position_error_m": 0.1764893153397976,
+              "fast_position_error_m": 0.1764893224600249,
               "n": 1
             },
             "imu": {
               "reason": "ok",
               "physical_position_error_m": 0.1764893151375919,
-              "fast_position_error_m": 0.1764893153397976,
+              "fast_position_error_m": 0.1764893151375919,
               "n": 1
             },
             "itof": {
               "reason": "ok",
-              "physical_position_error_m": 11.571166705068482,
+              "physical_position_error_m": 3971.4885281588727,
               "fast_position_error_m": 0.1764893151375919,
               "n": 1
             },
             "events": {
               "reason": "ok",
               "physical_position_error_m": 0.1764893151375919,
-              "fast_position_error_m": 118.317731736048,
+              "fast_position_error_m": 125.83967641759465,
               "n": 1
             },
             "stereo_imu": {
               "reason": "ok",
-              "physical_position_error_m": 0.1764893153397976,
-              "fast_position_error_m": 0.1764893151375919,
+              "physical_position_error_m": 31.811966216043988,
+              "fast_position_error_m": 3228.0179174480986,
               "n": 1
             },
             "all": {
               "reason": "ok",
-              "physical_position_error_m": 0.1764893151375919,
-              "fast_position_error_m": 0.2618236615897034,
+              "physical_position_error_m": 0.1764893224600249,
+              "fast_position_error_m": 820.2165903231412,
               "n": 1
             }
           }

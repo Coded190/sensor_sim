@@ -1,22 +1,27 @@
 {
-  "clock": "obs_need_to_consume_replan_frames_2_end",
+  "clock": "continuous_stream_same_snapshot_replan",
   "control_hz": 20,
   "step_budget_s": 0.05,
   "chunk_budget_s": 0.4,
+  "policy_budget_s": 0.05,
   "policy_in_clock": 0,
   "act": {
     "n_action_steps": 8,
     "model_call_hz": 2.5,
     "observation_budget_s": 0.4,
+    "chunk_budget_s": 0.4,
+    "policy_budget_s": 0.05,
     "net_forwards_per_chunk": 1
   },
   "diffusion": {
     "n_action_steps": 4,
     "model_call_hz": 5.0,
     "observation_budget_s": 0.2,
+    "chunk_budget_s": 0.2,
+    "policy_budget_s": 0.05,
     "net_forwards_per_chunk": 8
   },
-  "definition": "RQ1 times each sensor from the start of measuring for a replan until sample_chunk consumes the observation. Bars are per-sensor fast and physical medians. Policy forward is outside the sensor bars. ACT executes Ta=8; diffusion Ta=4.",
+  "definition": "RQ1: per-sensor medians from continuous same-snapshot stream. realtime_chunk = age_s <= chunk_budget_s (Ta/CONTROL_HZ). realtime_replan = replan_stall_s <= policy_budget_s (0.05 s). Bars are sensor produce times; stall is annotated separately. ACT Ta=8; diffusion Ta=4.",
   "image": "512^2 render, 128^2 policy image. spp 32. The spp-1 smoke is not this number.",
   "scenes": {
     "kitchen1": {
@@ -28,6 +33,8 @@
           "n_action_steps": 8,
           "model_call_hz": 2.5,
           "observation_budget_s": 0.4,
+          "chunk_budget_s": 0.4,
+          "policy_budget_s": 0.05,
           "net_forwards_per_chunk": 1,
           "camera_origin_m": [
             -2.2859862411739833,
@@ -78,11 +85,11 @@
           "per_sensor": {
             "fast": {
               "polarization": {
-                "median_s": 3.5206311880610883,
-                "p95_s": 3.5206311880610883,
-                "p99_s": 3.5206311880610883,
-                "fps": 0.28403997652214413,
-                "frames": "all",
+                "median_s": 9.569520681165159,
+                "p95_s": 9.569520681165159,
+                "p99_s": 9.569520681165159,
+                "fps": 0.1044984418047407,
+                "frames": "2-end",
                 "step_budget_s": 0.05,
                 "chunk_budget_s": 0.4,
                 "realtime_20hz": 0,
@@ -90,11 +97,11 @@
                 "clock": "sensor_only_frames_2_end"
               },
               "stereo": {
-                "median_s": 6.799948492553085,
-                "p95_s": 6.799948492553085,
-                "p99_s": 6.799948492553085,
-                "fps": 0.14705993745322377,
-                "frames": "all",
+                "median_s": 7.612561361398548,
+                "p95_s": 7.612561361398548,
+                "p99_s": 7.612561361398548,
+                "fps": 0.13136183112700509,
+                "frames": "2-end",
                 "step_budget_s": 0.05,
                 "chunk_budget_s": 0.4,
                 "realtime_20hz": 0,
@@ -102,11 +109,11 @@
                 "clock": "sensor_only_frames_2_end"
               },
               "itof": {
-                "median_s": 3.4853139552287757,
-                "p95_s": 3.4853139552287757,
-                "p99_s": 3.4853139552287757,
-                "fps": 0.28691819814389147,
-                "frames": "all",
+                "median_s": 3.763739907182753,
+                "p95_s": 3.763739907182753,
+                "p99_s": 3.763739907182753,
+                "fps": 0.2656931734553686,
+                "frames": "2-end",
                 "step_budget_s": 0.05,
                 "chunk_budget_s": 0.4,
                 "realtime_20hz": 0,
@@ -114,11 +121,11 @@
                 "clock": "sensor_only_frames_2_end"
               },
               "events": {
-                "median_s": 3.545777461025864,
-                "p95_s": 3.545777461025864,
-                "p99_s": 3.545777461025864,
-                "fps": 0.28202559551232526,
-                "frames": "all",
+                "median_s": 3.7129863556474447,
+                "p95_s": 3.7129863556474447,
+                "p99_s": 3.7129863556474447,
+                "fps": 0.26932498647052716,
+                "frames": "2-end",
                 "step_budget_s": 0.05,
                 "chunk_budget_s": 0.4,
                 "realtime_20hz": 0,
@@ -126,11 +133,11 @@
                 "clock": "sensor_only_frames_2_end"
               },
               "imu": {
-                "median_s": 0.019790323916822672,
-                "p95_s": 0.019790323916822672,
-                "p99_s": 0.019790323916822672,
-                "fps": 50.529743939661074,
-                "frames": "all",
+                "median_s": 0.01826433977112174,
+                "p95_s": 0.01826433977112174,
+                "p99_s": 0.01826433977112174,
+                "fps": 54.751500055924716,
+                "frames": "2-end",
                 "step_budget_s": 0.05,
                 "chunk_budget_s": 0.4,
                 "realtime_20hz": 1,
@@ -140,11 +147,11 @@
             },
             "physical": {
               "polarization": {
-                "median_s": 4.501094494946301,
-                "p95_s": 4.501094494946301,
-                "p99_s": 4.501094494946301,
-                "fps": 0.22216818623176454,
-                "frames": "all",
+                "median_s": 0.506655836943537,
+                "p95_s": 0.506655836943537,
+                "p99_s": 0.506655836943537,
+                "fps": 1.9737263978495179,
+                "frames": "2-end",
                 "step_budget_s": 0.05,
                 "chunk_budget_s": 0.4,
                 "realtime_20hz": 0,
@@ -152,11 +159,11 @@
                 "clock": "sensor_only_frames_2_end"
               },
               "stereo": {
-                "median_s": 21.127207754645497,
-                "p95_s": 21.127207754645497,
-                "p99_s": 21.127207754645497,
-                "fps": 0.047332331447354554,
-                "frames": "all",
+                "median_s": 14.116248131264001,
+                "p95_s": 14.116248131264001,
+                "p99_s": 14.116248131264001,
+                "fps": 0.07084035295364688,
+                "frames": "2-end",
                 "step_budget_s": 0.05,
                 "chunk_budget_s": 0.4,
                 "realtime_20hz": 0,
@@ -164,11 +171,11 @@
                 "clock": "sensor_only_frames_2_end"
               },
               "itof": {
-                "median_s": 3.5467812437564135,
-                "p95_s": 3.5467812437564135,
-                "p99_s": 3.5467812437564135,
-                "fps": 0.28194577879883426,
-                "frames": "all",
+                "median_s": 3.926053697243333,
+                "p95_s": 3.926053697243333,
+                "p99_s": 3.926053697243333,
+                "fps": 0.2547086915041807,
+                "frames": "2-end",
                 "step_budget_s": 0.05,
                 "chunk_budget_s": 0.4,
                 "realtime_20hz": 0,
@@ -176,11 +183,11 @@
                 "clock": "sensor_only_frames_2_end"
               },
               "events": {
-                "median_s": 3.454572955146432,
-                "p95_s": 3.454572955146432,
-                "p99_s": 3.454572955146432,
-                "fps": 0.2894713798156311,
-                "frames": "all",
+                "median_s": 4.071980470325798,
+                "p95_s": 4.071980470325798,
+                "p99_s": 4.071980470325798,
+                "fps": 0.24558074560706092,
+                "frames": "2-end",
                 "step_budget_s": 0.05,
                 "chunk_budget_s": 0.4,
                 "realtime_20hz": 0,
@@ -188,11 +195,11 @@
                 "clock": "sensor_only_frames_2_end"
               },
               "imu": {
-                "median_s": 0.2698435108177364,
-                "p95_s": 0.2698435108177364,
-                "p99_s": 0.2698435108177364,
-                "fps": 3.7058515766030107,
-                "frames": "all",
+                "median_s": 4.206298405304551,
+                "p95_s": 4.206298405304551,
+                "p99_s": 4.206298405304551,
+                "fps": 0.23773872028168586,
+                "frames": "2-end",
                 "step_budget_s": 0.05,
                 "chunk_budget_s": 0.4,
                 "realtime_20hz": 0,
@@ -200,6 +207,49 @@
                 "clock": "sensor_only_frames_2_end"
               }
             }
+          },
+          "dual_gates": {
+            "age_s": {
+              "median_s": 57.862405941821635,
+              "p95_s": 57.862405941821635,
+              "p99_s": 57.862405941821635,
+              "fps": 0.017282378492962436,
+              "frames": "2-end",
+              "step_budget_s": 0.05,
+              "chunk_budget_s": 0.4,
+              "realtime_20hz": 0,
+              "policy_in_clock": 0,
+              "clock": "sensor_only_frames_2_end"
+            },
+            "replan_stall_s": {
+              "median_s": 0.017389298882335424,
+              "p95_s": 0.017389298882335424,
+              "p99_s": 0.017389298882335424,
+              "fps": 57.50663133496602,
+              "frames": "2-end",
+              "step_budget_s": 0.05,
+              "chunk_budget_s": 0.4,
+              "realtime_20hz": 1,
+              "policy_in_clock": 0,
+              "clock": "sensor_only_frames_2_end"
+            },
+            "produce_s": {
+              "median_s": 10.229455512948334,
+              "p95_s": 10.229455512948334,
+              "p99_s": 10.229455512948334,
+              "fps": 0.09775691372177246,
+              "frames": "2-end",
+              "step_budget_s": 0.05,
+              "chunk_budget_s": 0.4,
+              "realtime_20hz": 0,
+              "policy_in_clock": 0,
+              "clock": "sensor_only_frames_2_end"
+            },
+            "chunk_budget_s": 0.4,
+            "policy_budget_s": 0.05,
+            "realtime_chunk": 0,
+            "realtime_replan": 1,
+            "n_replans": 2
           },
           "policy_forward": {
             "median_s": 0.0220946092158556,
@@ -221,6 +271,8 @@
           "n_action_steps": 4,
           "model_call_hz": 5.0,
           "observation_budget_s": 0.2,
+          "chunk_budget_s": 0.2,
+          "policy_budget_s": 0.05,
           "net_forwards_per_chunk": 8,
           "camera_origin_m": [
             -2.2859862411739833,
@@ -271,11 +323,11 @@
           "per_sensor": {
             "fast": {
               "polarization": {
-                "median_s": 3.4606397547759116,
-                "p95_s": 3.4606397547759116,
-                "p99_s": 3.4606397547759116,
-                "fps": 0.28896391154841644,
-                "frames": "all",
+                "median_s": 9.537013297900558,
+                "p95_s": 9.665474298549816,
+                "p99_s": 9.676893054163083,
+                "fps": 0.10485462993116894,
+                "frames": "2-end",
                 "step_budget_s": 0.05,
                 "chunk_budget_s": 0.4,
                 "realtime_20hz": 0,
@@ -283,11 +335,11 @@
                 "clock": "sensor_only_frames_2_end"
               },
               "stereo": {
-                "median_s": 6.790696010924876,
-                "p95_s": 6.790696010924876,
-                "p99_s": 6.790696010924876,
-                "fps": 0.1472603100464517,
-                "frames": "all",
+                "median_s": 7.580813638400286,
+                "p95_s": 7.707831315137446,
+                "p99_s": 7.71912177529186,
+                "fps": 0.1319119619211509,
+                "frames": "2-end",
                 "step_budget_s": 0.05,
                 "chunk_budget_s": 0.4,
                 "realtime_20hz": 0,
@@ -295,11 +347,11 @@
                 "clock": "sensor_only_frames_2_end"
               },
               "itof": {
-                "median_s": 3.460042658727616,
-                "p95_s": 3.460042658727616,
-                "p99_s": 3.460042658727616,
-                "fps": 0.28901377775721887,
-                "frames": "all",
+                "median_s": 3.6963488459587097,
+                "p95_s": 3.7825608955230563,
+                "p99_s": 3.790224188817665,
+                "fps": 0.27053723597904444,
+                "frames": "2-end",
                 "step_budget_s": 0.05,
                 "chunk_budget_s": 0.4,
                 "realtime_20hz": 0,
@@ -307,11 +359,11 @@
                 "clock": "sensor_only_frames_2_end"
               },
               "events": {
-                "median_s": 3.4558080709539354,
-                "p95_s": 3.4558080709539354,
-                "p99_s": 3.4558080709539354,
-                "fps": 0.28936792190660104,
-                "frames": "all",
+                "median_s": 3.7931716539897025,
+                "p95_s": 3.8486998945940285,
+                "p99_s": 3.853635738203302,
+                "fps": 0.26363162314265115,
+                "frames": "2-end",
                 "step_budget_s": 0.05,
                 "chunk_budget_s": 0.4,
                 "realtime_20hz": 0,
@@ -319,11 +371,11 @@
                 "clock": "sensor_only_frames_2_end"
               },
               "imu": {
-                "median_s": 0.016921133268624544,
-                "p95_s": 0.016921133268624544,
-                "p99_s": 0.016921133268624544,
-                "fps": 59.097696597793316,
-                "frames": "all",
+                "median_s": 0.019042583648115396,
+                "p95_s": 0.021160698542371393,
+                "p99_s": 0.021348975421860813,
+                "fps": 52.513882489835765,
+                "frames": "2-end",
                 "step_budget_s": 0.05,
                 "chunk_budget_s": 0.4,
                 "realtime_20hz": 1,
@@ -333,11 +385,11 @@
             },
             "physical": {
               "polarization": {
-                "median_s": 0.20819478202611208,
-                "p95_s": 0.20819478202611208,
-                "p99_s": 0.20819478202611208,
-                "fps": 4.803194346506622,
-                "frames": "all",
+                "median_s": 0.3221798329614103,
+                "p95_s": 0.4138023226521909,
+                "p99_s": 0.4219465439580381,
+                "fps": 3.1038565971315064,
+                "frames": "2-end",
                 "step_budget_s": 0.05,
                 "chunk_budget_s": 0.4,
                 "realtime_20hz": 0,
@@ -345,11 +397,11 @@
                 "clock": "sensor_only_frames_2_end"
               },
               "stereo": {
-                "median_s": 6.795219969004393,
-                "p95_s": 6.795219969004393,
-                "p99_s": 6.795219969004393,
-                "fps": 0.14716227061984513,
-                "frames": "all",
+                "median_s": 13.923703570384532,
+                "p95_s": 13.991614478686824,
+                "p99_s": 13.997651003869251,
+                "fps": 0.07181997195968622,
+                "frames": "2-end",
                 "step_budget_s": 0.05,
                 "chunk_budget_s": 0.4,
                 "realtime_20hz": 0,
@@ -357,11 +409,11 @@
                 "clock": "sensor_only_frames_2_end"
               },
               "itof": {
-                "median_s": 3.356954415794462,
-                "p95_s": 3.356954415794462,
-                "p99_s": 3.356954415794462,
-                "fps": 0.2978890613750972,
-                "frames": "all",
+                "median_s": 3.774860728997737,
+                "p95_s": 3.9487628602422773,
+                "p99_s": 3.9642208274640143,
+                "fps": 0.2649104355872514,
+                "frames": "2-end",
                 "step_budget_s": 0.05,
                 "chunk_budget_s": 0.4,
                 "realtime_20hz": 0,
@@ -369,11 +421,11 @@
                 "clock": "sensor_only_frames_2_end"
               },
               "events": {
-                "median_s": 3.435329021885991,
-                "p95_s": 3.435329021885991,
-                "p99_s": 3.435329021885991,
-                "fps": 0.2910929327668886,
-                "frames": "all",
+                "median_s": 3.8888500803150237,
+                "p95_s": 3.937992132967338,
+                "p99_s": 3.9423603154253213,
+                "fps": 0.25714542328641093,
+                "frames": "2-end",
                 "step_budget_s": 0.05,
                 "chunk_budget_s": 0.4,
                 "realtime_20hz": 0,
@@ -381,11 +433,11 @@
                 "clock": "sensor_only_frames_2_end"
               },
               "imu": {
-                "median_s": 4.102629353757948,
-                "p95_s": 4.102629353757948,
-                "p99_s": 4.102629353757948,
-                "fps": 0.24374612322315073,
-                "frames": "all",
+                "median_s": 4.31381493806839,
+                "p95_s": 4.598113208264112,
+                "p99_s": 4.623384165614843,
+                "fps": 0.23181337501876542,
+                "frames": "2-end",
                 "step_budget_s": 0.05,
                 "chunk_budget_s": 0.4,
                 "realtime_20hz": 0,
@@ -393,6 +445,49 @@
                 "clock": "sensor_only_frames_2_end"
               }
             }
+          },
+          "dual_gates": {
+            "age_s": {
+              "median_s": 69.29180644080043,
+              "p95_s": 80.59827281711623,
+              "p99_s": 81.60329205056652,
+              "fps": 0.014431720738213857,
+              "frames": "2-end",
+              "step_budget_s": 0.05,
+              "chunk_budget_s": 0.4,
+              "realtime_20hz": 0,
+              "policy_in_clock": 0,
+              "clock": "sensor_only_frames_2_end"
+            },
+            "replan_stall_s": {
+              "median_s": 0.06275980221107602,
+              "p95_s": 0.06848708079196512,
+              "p99_s": 0.0689961722213775,
+              "fps": 15.933765957973609,
+              "frames": "2-end",
+              "step_budget_s": 0.05,
+              "chunk_budget_s": 0.4,
+              "realtime_20hz": 0,
+              "policy_in_clock": 0,
+              "clock": "sensor_only_frames_2_end"
+            },
+            "produce_s": {
+              "median_s": 10.126269947271794,
+              "p95_s": 10.290122123807668,
+              "p99_s": 10.30468676172197,
+              "fps": 0.09875304581124845,
+              "frames": "2-end",
+              "step_budget_s": 0.05,
+              "chunk_budget_s": 0.4,
+              "realtime_20hz": 0,
+              "policy_in_clock": 0,
+              "clock": "sensor_only_frames_2_end"
+            },
+            "chunk_budget_s": 0.2,
+            "policy_budget_s": 0.05,
+            "realtime_chunk": 0,
+            "realtime_replan": 0,
+            "n_replans": 4
           },
           "policy_forward": {
             "median_s": 0.15835501998662949,
