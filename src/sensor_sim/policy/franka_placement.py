@@ -20,7 +20,7 @@ import numpy as np
 
 from sensor_sim.paths import panda_urdf, repo_path
 from sensor_sim.policy.place_t_log import event_line
-from sensor_sim.scene_gen.robot_kinematics import RobotModel, load_urdf, visual_world
+from sensor_sim.robots.kinematics import RobotModel, load_urdf, visual_world
 
 PANDA_JOINTS = tuple(f"panda_joint{index}" for index in range(1, 8))
 

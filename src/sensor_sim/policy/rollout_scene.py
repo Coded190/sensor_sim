@@ -13,8 +13,8 @@ from pathlib import Path
 import numpy as np
 
 from sensor_sim.policy.franka_placement import PANDA_JOINTS, package_path, solve_hand
-from sensor_sim.policy.rss_train import expert_chunk
-from sensor_sim.scene_gen.robot_kinematics import RobotModel, visual_world
+from sensor_sim.tasks.place_t.expert import expert_chunk
+from sensor_sim.robots.kinematics import RobotModel, visual_world
 
 
 def approach_start(goal: np.ndarray, base: np.ndarray) -> np.ndarray:

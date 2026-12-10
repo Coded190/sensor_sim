@@ -101,7 +101,7 @@ def spawn_isaac(stage, t_pose: np.ndarray) -> None:
     from isaaclab.sim.schemas import define_mass_properties, define_rigid_body_properties, schemas_cfg
     from pxr import Gf, UsdGeom, UsdLux
 
-    from sensor_sim.scene_gen.task_scene_connector import pose_wxyz
+    from sensor_sim.utils.transforms import pose_wxyz
 
     record = panel_record()
     light = UsdLux.RectLight.Define(stage, "/World/CeilingPanel")

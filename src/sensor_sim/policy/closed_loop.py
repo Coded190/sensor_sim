@@ -29,8 +29,8 @@ from sensor_sim.policy.franka_control import (
 )
 from sensor_sim.policy.franka_placement import PANDA_JOINTS, PANDA_URDF
 from sensor_sim.policy.place_t_log import event_line
-from sensor_sim.scene_gen.metric_audit import CHANNEL_NAMES
-from sensor_sim.scene_gen.room_scene_manifest import MATRIX_CONVENTION, SCHEMA, validate
+from sensor_sim.scenes.manifest import MATRIX_CONVENTION, SCHEMA, validate
+from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES
 
 PHYSICS_DT = 0.002
 PHYSICS_HZ = 500
@@ -214,7 +214,7 @@ def _eye() -> list[list[float]]:
 
 def write_triangle_ply(path: Path, vertices: np.ndarray, faces: np.ndarray) -> None:
     """Binary PLY with normals and a zero uv, the layout ``write_triangle_ply`` in usd_to_mitsuba uses."""
-    from sensor_sim.scene_gen.usd_to_mitsuba import write_triangle_ply as _write
+    from sensor_sim.sensors.mitsuba.scene_dict import write_triangle_ply as _write
 
     vertices = np.asarray(vertices, dtype=np.float64)
     faces = np.asarray(faces, dtype=np.int32)
@@ -1676,7 +1676,7 @@ def bundle_meshes(root: Path, scene: str) -> list[dict]:
             continue
         mesh_id = instance["prototype_id"]
         ply = geometry / f"proto_{mesh_id}.ply"
-        from sensor_sim.scene_gen.infinigen_ingest import read_ply_mesh
+        from sensor_sim.utils.mesh_io import read_ply_mesh
 
         mesh = read_ply_mesh(ply)
         vertices = np.asarray(mesh["vertices"], dtype=np.float64)

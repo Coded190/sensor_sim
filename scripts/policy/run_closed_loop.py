@@ -73,7 +73,7 @@ from sensor_sim.policy.closed_loop import (  # noqa: E402
 )
 from sensor_sim.paths import blender_bin, isaac_python, visionsim_root  # noqa: E402
 from sensor_sim.policy.place_t_log import event_line  # noqa: E402
-from sensor_sim.policy.tasks import place_t_episode_success  # noqa: E402
+from sensor_sim.tasks.place_t.task import place_t_episode_success  # noqa: E402
 
 OUT = ROOT / "reports/rss_place_t/closed_loop"
 
@@ -620,7 +620,7 @@ def train(args) -> None:
     import torch
 
     from sensor_sim.policy.nets import PolicyNet
-    from sensor_sim.policy.sensor_fusion import action_stats, scale_action
+    from sensor_sim.policies.processors import action_stats, scale_action
 
     scene = args.scenes.split(",")[0]
     folder_in = _paired_dir(args)
@@ -769,7 +769,7 @@ def _policy_chunk(model, blob, packet: dict, measurements: dict, *, allow_dark: 
     """Full unscaled action chunk ``(chunk, 5)`` from the wrist observation."""
     import torch
 
-    from sensor_sim.policy.sensor_fusion import unscale_action
+    from sensor_sim.policies.processors import unscale_action
 
     images = measurements["policy"]["images"]
     require_policy_rgb(images["rgb"], allow_dark=allow_dark)

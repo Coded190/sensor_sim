@@ -15,9 +15,9 @@ from pathlib import Path
 
 import numpy as np
 
-from sensor_sim.scene_gen.indoor_mitsuba import VARIANT
-from sensor_sim.scene_gen.metric_audit import CHANNEL_NAMES
-from sensor_sim.scene_gen.usd_to_mitsuba import _sanitize
+from sensor_sim.sensors.mitsuba.variant import VARIANT
+from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES
+from sensor_sim.sensors.mitsuba.scene_dict import sanitize_id as _sanitize
 
 WRIST_WIDTH = 512
 WRIST_HEIGHT = 288
@@ -90,8 +90,8 @@ def load_kitchen_scene(bundle: Path, geometry_dir: Path, link_names: list[str]) 
 
     from sensor_sim.policy.franka_placement import PANDA_URDF
     from sensor_sim.policy.scene_artifacts import add_ceiling_panel
-    from sensor_sim.scene_gen.robot_kinematics import load_urdf
-    from sensor_sim.scene_gen.usd_to_mitsuba import build_scene_dict
+    from sensor_sim.robots.kinematics import load_urdf
+    from sensor_sim.sensors.mitsuba.scene_dict import build_scene_dict
 
     bundle = Path(bundle)
     manifest = json.loads((bundle / "room_scene_manifest.json").read_text(encoding="utf-8"))
@@ -114,7 +114,7 @@ def ensure_dynamic(scene: dict, link_names: list[str], model=None, urdf_path=Non
     is the small fixture and the instance-pose test. The kitchen loader passes
     the URDF model, and those cubes are not installed.
     """
-    from sensor_sim.scene_gen.indoor_mitsuba import require_variant
+    from sensor_sim.sensors.mitsuba.variant import require_variant
 
     require_variant()
     # Copper conductor. Aluminum was polarized but gray. Red plastic is
@@ -134,7 +134,7 @@ def apply_snapshot(scene: dict, snapshot: dict) -> dict:
     """Copy the arm, the T, and the wrist sensor. Static shapegroups stay put."""
     import mitsuba as mi
 
-    from sensor_sim.scene_gen.indoor_mitsuba import require_variant
+    from sensor_sim.sensors.mitsuba.variant import require_variant
 
     try:
         require_variant()
@@ -177,7 +177,7 @@ def load_bound_scene(scene: dict):
     """``load_dict`` once. Later poses use the traversed instance parameters."""
     import mitsuba as mi
 
-    from sensor_sim.scene_gen.indoor_mitsuba import require_variant
+    from sensor_sim.sensors.mitsuba.variant import require_variant
 
     require_variant()
     try:
@@ -321,7 +321,7 @@ def denoise_stokes_image(
     """
     import mitsuba as mi
 
-    from sensor_sim.scene_gen.indoor_mitsuba import require_variant
+    from sensor_sim.sensors.mitsuba.variant import require_variant
 
     if image.ndim != 3 or image.shape[2] != 15:
         raise MitsubaStepError(f"reason=stokes_channel_count shape={image.shape}")
@@ -360,9 +360,9 @@ def _install_visuals(scene: dict, model, urdf_path=None) -> None:
     import mitsuba as mi
 
     from sensor_sim.policy.robot_meshes import arm_visuals as build_visuals
-    from sensor_sim.scene_gen.start_state import URDF_PATH
+    from sensor_sim.policy.franka_placement import PANDA_URDF
 
-    records = build_visuals(model, urdf_path=URDF_PATH if urdf_path is None else Path(urdf_path))
+    records = build_visuals(model, urdf_path=PANDA_URDF if urdf_path is None else Path(urdf_path))
     groups: dict[str, dict] = {}
     for record in records:
         groups.setdefault(

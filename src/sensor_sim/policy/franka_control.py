@@ -21,7 +21,7 @@ from sensor_sim.policy.franka_placement import (
     wrist_offset,
 )
 from sensor_sim.policy.place_t_log import event_line
-from sensor_sim.scene_gen.robot_kinematics import RobotModel, load_urdf
+from sensor_sim.robots.kinematics import RobotModel, load_urdf
 
 FINGER_OPEN_M = 0.04
 CONTACT_M = 0.08

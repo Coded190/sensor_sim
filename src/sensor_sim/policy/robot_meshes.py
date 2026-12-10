@@ -12,12 +12,11 @@ from pathlib import Path
 
 import numpy as np
 
-from sensor_sim.scene_gen.mesh_io import write_obj
-from sensor_sim.scene_gen.pad_surface import load_stl
-from sensor_sim.scene_gen.robot_kinematics import MeshElement, RobotModel, visual_world
+from sensor_sim.utils.mesh_io import load_stl, write_obj
+from sensor_sim.robots.kinematics import MeshElement, RobotModel, visual_world
 from sensor_sim.paths import repo_path
-from sensor_sim.scene_gen.start_state import URDF_PATH
-from sensor_sim.scene_gen.usd_to_mitsuba import _sanitize
+from sensor_sim.policy.franka_placement import PANDA_URDF
+from sensor_sim.sensors.mitsuba.scene_dict import sanitize_id as _sanitize
 
 MESH_DIR = repo_path("reports/policy/robot_meshes")
 MATERIAL_RGB = {
@@ -93,7 +92,7 @@ def mesh_file(filename: str, urdf_path: Path) -> Path:
     return path
 
 
-def arm_visuals(model: RobotModel, *, urdf_path: Path = URDF_PATH, dest_dir: Path = MESH_DIR) -> list[ArmVisual]:
+def arm_visuals(model: RobotModel, *, urdf_path: Path = PANDA_URDF, dest_dir: Path = MESH_DIR) -> list[ArmVisual]:
     """One record per URDF visual. Shapegroups are shared by STL and material."""
     groups: dict[tuple[str, str], str] = {}
     records = []
