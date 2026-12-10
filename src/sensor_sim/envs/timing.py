@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from sensor_sim.errors import ClosedLoopError
-
 PHYSICS_DT = 0.002
 
 
@@ -41,7 +39,9 @@ def action_steps_for_policy(kind: str) -> int:
     """How many predicted actions to execute before the next observation."""
     if kind == "act":
         return ACT_ACTION_STEPS
-    raise ClosedLoopError(f"reason=unknown_policy kind={kind}")
+    from sensor_sim.policies.base import POLICIES
+
+    return POLICIES.get(kind).action_steps
 
 
 def model_call_hz(kind: str) -> float:
@@ -78,7 +78,9 @@ def net_forwards_per_chunk(kind: str) -> int:
     """ACT: one forward pass per chunk."""
     if kind == "act":
         return 1
-    raise ClosedLoopError(f"reason=unknown_policy kind={kind}")
+    from sensor_sim.policies.base import POLICIES
+
+    return POLICIES.get(kind).forwards_per_chunk
 
 
 def realtime_chunk_ok(age_s: float, kind: str) -> int:

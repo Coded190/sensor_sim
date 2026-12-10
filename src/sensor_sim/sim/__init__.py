@@ -1,1 +1,1 @@
-"""sim."""
+"""Physics backends (see ``sim.base``)."""

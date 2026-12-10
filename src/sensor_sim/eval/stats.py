@@ -8,7 +8,7 @@ from sensor_sim.envs.timing import CHUNK_BUDGET_S, STEP_BUDGET_S
 from sensor_sim.errors import ClosedLoopError
 
 
-def rq1_summary(sensor_seconds: list[float]) -> dict:
+def latency_summary(sensor_seconds: list[float]) -> dict:
     """Median arrival on frames 2 through the end. The policy forward is not included.
 
     Real-time means that median is at most one control step, ``1/20`` s.

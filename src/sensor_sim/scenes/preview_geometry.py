@@ -121,7 +121,10 @@ def _read_collada(path: Path) -> np.ndarray:
                 positions = arrays[position_source + "-array"].reshape(-1, 3)
                 offset = int(vertex_input.get("offset", "0"))
                 stride = len(prim.findall(tag("input")))
-                indices = np.fromstring(prim.find(tag("p")).text or "", sep=" ", dtype=np.int64)
+                index_node = prim.find(tag("p"))
+                if index_node is None:
+                    raise ValueError(f"reason=dae_indices_missing path={path}")
+                indices = np.fromstring(index_node.text or "", sep=" ", dtype=np.int64)
                 parts.append(positions[indices[offset::stride]])
         if parts:
             geometries[geometry.get("id") or ""] = np.vstack(parts)
@@ -138,8 +141,9 @@ def _read_collada(path: Path) -> np.ndarray:
             continue
         points = geometries[geometry_id]
         matrix_node = node.find(tag("matrix"))
-        if matrix_node is not None and (matrix_node.text or "").strip():
-            matrix = np.fromstring(matrix_node.text, sep=" ", dtype=np.float64).reshape(4, 4)
+        matrix_text = matrix_node.text if matrix_node is not None else None
+        if matrix_text and matrix_text.strip():
+            matrix = np.fromstring(matrix_text, sep=" ", dtype=np.float64).reshape(4, 4)
             homogeneous = np.hstack([points, np.ones((len(points), 1))])
             points = (homogeneous @ matrix.T)[:, :3]
         placed.append(points)

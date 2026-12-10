@@ -6,8 +6,15 @@ ImageNet statistics, so its encoder is trained from scratch."""
 
 from __future__ import annotations
 
+from typing import cast
+
+import numpy as np
 import torch
 from torch import nn
+
+from sensor_sim.policies.act.configuration_act import ACTConfig
+from sensor_sim.policies.base import ACTION, OBS_EVENTS, OBS_IMAGE, OBS_IMU, OBS_STATE, Policy
+from sensor_sim.policies.processors import action_stats, scale_action, unscale_action
 
 
 class _Block(nn.Module):
@@ -215,7 +222,8 @@ def load_rgb_weights(model: PolicyNet, state: dict) -> None:
         if key in own and tuple(own[key].shape) == tuple(value.shape):
             own[key] = value
     model.load_state_dict(own)
-    for vit in model.sensor_vit.values():
+    for module in model.sensor_vit.values():
+        vit = cast(SensorViT, module)
         nn.init.zeros_(vit.out.weight)
         nn.init.zeros_(vit.out.bias)
     if model.events is not None:
@@ -223,3 +231,91 @@ def load_rgb_weights(model: PolicyNet, state: dict) -> None:
         nn.init.zeros_(model.events.out.bias)
     nn.init.zeros_(model.imu.weight)
     nn.init.zeros_(model.imu.bias)
+
+
+class ACTPolicy(Policy):
+    """ACT on the wrist sensors: predicts a chunk of actions, trained with L1 on normalized actions."""
+
+    name = "act"
+    action_mean: torch.Tensor
+    action_std: torch.Tensor
+
+    def __init__(self, config: ACTConfig | None = None, stats: dict | None = None) -> None:
+        super().__init__()
+        from sensor_sim.sensors.measurements import condition_spec
+
+        self.config = config or ACTConfig()
+        self.sensors, self.use_imu = condition_spec(self.config.condition)
+        self.use_second = "stereo" in self.sensors
+        self.model = PolicyNet(
+            "act",
+            use_second=self.use_second,
+            chunk=self.config.chunk,
+            sensors=self.sensors,
+            dropout=self.config.dropout,
+        )
+        dim = self.config.action_dim
+        mean = torch.zeros(dim) if stats is None else torch.as_tensor(stats["action_mean"], dtype=torch.float32)
+        std = torch.ones(dim) if stats is None else torch.as_tensor(stats["action_std"], dtype=torch.float32)
+        self.register_buffer("action_mean", mean.float())
+        self.register_buffer("action_std", std.float())
+
+    def training_chunk_size(self) -> int:
+        return self.config.chunk
+
+    def observation_batch(self, packet: dict, measurements: dict, *, allow_dark: bool = False):
+        from sensor_sim.policies.act.processor_act import observation_batch
+
+        return observation_batch(
+            packet,
+            measurements,
+            sensors=self.sensors,
+            use_second=self.use_second,
+            use_imu=self.use_imu,
+            allow_dark=allow_dark,
+        )
+
+    def episode_dataset(self, observations: np.lib.npyio.NpzFile, samples: list[dict], *, version: str):
+        from sensor_sim.policies.act.processor_act import episode_dataset
+
+        return episode_dataset(
+            observations,
+            samples,
+            version=version,
+            sensors=self.sensors,
+            use_second=self.use_second,
+            use_imu=self.use_imu,
+        )
+
+    def prepare_training(self, data: dict[str, torch.Tensor]) -> None:
+        self.set_stats(*action_stats(data[ACTION]))
+
+    def training_metadata(self) -> dict:
+        return {"sensors": list(self.sensors), "use_imu": self.use_imu}
+
+    def stats(self) -> dict[str, list[float]]:
+        return {"action_mean": self.action_mean.tolist(), "action_std": self.action_std.tolist()}
+
+    def set_stats(self, mean: torch.Tensor, std: torch.Tensor) -> None:
+        self.action_mean.copy_(mean.to(self.action_mean))
+        self.action_std.copy_(std.to(self.action_std))
+
+    def _inputs(self, batch: dict[str, torch.Tensor]) -> dict:
+        extras = {name: batch[f"{OBS_IMAGE}.{name}"] for name in self.sensors if name != "events"}
+        return {
+            "extra": batch.get(f"{OBS_IMAGE}.stereo_right") if self.use_second else None,
+            "extras": extras,
+            "imu": batch.get(OBS_IMU) if self.use_imu else None,
+            "event_packet": batch.get(OBS_EVENTS) if "events" in self.sensors else None,
+        }
+
+    def forward(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, dict]:
+        prediction = self.model(batch[f"{OBS_IMAGE}.rgb"], batch[OBS_STATE], **self._inputs(batch))
+        target = scale_action(batch[ACTION], self.action_mean, self.action_std)
+        loss = torch.mean(torch.abs(prediction - target))
+        return loss, {"l1": float(loss.detach())}
+
+    @torch.no_grad()
+    def predict_action_chunk(self, batch: dict[str, torch.Tensor]) -> torch.Tensor:
+        chunk = self.model.sample_chunk(batch[f"{OBS_IMAGE}.rgb"], batch[OBS_STATE], **self._inputs(batch))
+        return unscale_action(chunk.cpu(), self.action_mean.cpu(), self.action_std.cpu())

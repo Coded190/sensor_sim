@@ -1,20 +1,42 @@
-"""Sensor names and the shared camera and policy-image constants."""
+"""Sensor names, shared camera and policy-image constants, and the sensor backend registry.
+
+A sensor backend renders the wrist sensors for one scene. It is built once per
+run by ``build(scene, spp=..., sensors=SensorConfig, frames_dir=...)`` and returns
+a ``SensorSession`` (``sensor_sim.sensors.stream``), whose ``render(packet,
+camera, spp, offset)`` is one simulator call. Fast and physical measurements
+are both derived from those renders (``sensor_sim.sensors.measurements``).
+
+To add a renderer, create ``sensor_sim/sensors/<name>/`` and register a builder:
+
+    from sensor_sim.sensors.base import SENSOR_BACKENDS
+
+    SENSOR_BACKENDS.register("my_renderer")(build_session)
+"""
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Protocol
+
+import numpy as np
+
+from sensor_sim.utils.registry import Registry
+
 STEREO_BASELINE_M = 0.065
-
-
 STEREO_FOCAL_PX = 512.0
-
-
 POLICY_IMAGE = 128
-
-
 POLICY_SENSORS = ("polarization", "stereo", "itof", "events")
-
-
 SENSOR_NAMES = ("polarization", "stereo", "itof", "events", "imu")
-
-
 EVENT_PACKET_LENGTH = 4096
+
+
+class Sensor(Protocol):
+    """A named sensor extension evaluated from one frozen simulator packet."""
+
+    def measure(self, packet: dict, *, version: str) -> np.ndarray: ...
+
+
+SENSORS: Registry[Callable[[], Sensor]] = Registry("sensor")
+
+
+SENSOR_BACKENDS: Registry[Callable] = Registry("sensor backend", builtins=("sensor_sim.sensors.mitsuba",))

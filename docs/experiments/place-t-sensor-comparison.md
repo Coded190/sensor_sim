@@ -1,0 +1,93 @@
+# Experiment: place_t sensor comparison
+
+Config: [`configs/experiments/place-t-sensor-comparison.yaml`](../../configs/experiments/place-t-sensor-comparison.yaml).
+
+## Question
+
+Does a policy that reads physically rendered sensors (full Stokes polarization,
+a rendered stereo pair, iToF correlation taps, emulated events and IMU) control
+the robot better than one that reads cheap approximations of the same sensors,
+and which sensors help over RGB alone? And can the physical sensors be produced
+within the control loop's time budget?
+
+## Task
+
+`place_t`: a Franka Panda pushes a T-shaped block onto a goal pose on a support
+surface (a counter or table) and releases it. The same T and the same prompt are
+used in every room; only the room and its goal pose change.
+
+An episode succeeds when, at its last control step, the T centre is within
+5 mm of the goal, its yaw within 15°, and the gripper is open
+(`tasks/place_t/task.py`). The report's main metric is the median final distance
+of the T to its goal, which is informative even when no episode succeeds.
+
+## Rooms
+
+`kitchen1`, `diningroom`, `ultramodern` (`data/scenes/`). Each room's
+`placement.json` holds the robot base, the T start pose, the goal pose and the
+arm joints fitted to the hand-placed arm in the room's setup blend.
+
+## Robot and control
+
+- Franka Panda (`data/robots/franka_description`), state = 7 arm joints + finger.
+- Action (5): pinch-point translation (m), yaw increment (rad), gripper command.
+- Physics 500 Hz, control 20 Hz (25 ticks per step), 100-step episodes at full scale.
+- ACT predicts 8 actions per call and plays all 8 before replanning (2.5 Hz).
+- Wrist camera on `panda_hand`, 512×512 film, 128×128 policy images.
+
+## Sensors
+
+Each control step is rendered once per camera from the same Isaac snapshot; both
+stacks are derived from those renders and share the snapshot and wrist view.
+
+| Sensor | Physical | Fast |
+|---|---|---|
+| polarization | Stokes S0–S3 from Mitsuba `cuda_ad_spectral_polarized` | Stokes estimated from the RGB beauty pass |
+| stereo | two rendered eyes, 6.5 cm baseline | two 1-spp eyes |
+| iToF | VisionSIM correlation taps from depth and albedo | ideal depth and homodyne phase |
+| events | VisionSIM v2e events from the intensity frame | thresholded frame difference |
+| IMU | VisionSIM IMU emulation from the hand pose history | finite differences, quantized |
+
+Physical renders use 32 samples per pixel (`sensors.spp`).
+
+## Conditions
+
+A condition is the subset of sensors the policy reads on top of wrist RGB and
+the joint state (`SENSOR_CONDITIONS` in `sensors/measurements.py`):
+`s0_rgb` (RGB only), `stokes`, `stereo`, `itof`, `events`, `imu`, `stereo_imu`,
+`all`. Each extra sensor enters ACT through a zero-initialized branch, so an
+untrained branch leaves the RGB policy unchanged.
+
+## Procedure
+
+Training data are demonstrations by the scripted expert
+(`tasks/place_t/expert.py`): approach above the T, descend beside it, make
+contact, then push through its centre toward the goal. Every step records both
+sensor stacks.
+
+```bash
+uv run sensor-sim collect                                   # all rooms
+uv run sensor-sim train --condition s0_rgb --version physical
+uv run sensor-sim train --condition stokes --version physical
+# ... one train and one eval per (condition, version)
+uv run sensor-sim eval  --condition stokes --version physical
+uv run sensor-sim report
+```
+
+Full scale (the planned reference run): `--set collect.episodes=50 --set
+collect.steps=100`, `train.steps=12500` (default), seeds 0, 1 and 2
+(`--seed`), and `--set eval.episodes=20 --set eval.steps=100`.
+
+## Outputs
+
+`report/` in the run directory (see `eval/report.py`):
+
+- `latency.json`: per-sensor time for each stack, and whether observations arrive
+  within the 0.4 s chunk budget (`realtime_chunk`) and replanning stays under
+  0.05 s (`realtime_replan`).
+- `physical_vs_fast.json`: median final distance to goal for policies on the
+  physical versus the fast stack, per condition, plus same-view measurement gaps.
+- `sensor_gain.json`: error reduction of each condition over `s0_rgb` on the
+  physical stack. Positive means the sensor helps.
+
+No real robot is involved; these are simulated results.

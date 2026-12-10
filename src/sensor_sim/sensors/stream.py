@@ -9,6 +9,7 @@ import numpy as np
 
 from sensor_sim.envs.timing import CONTROL_TICKS, PHYSICS_DT
 from sensor_sim.errors import ClosedLoopError
+from sensor_sim.sensors.base import Sensor
 from sensor_sim.sensors.emulated import _visionsim, visionsim_itof
 from sensor_sim.sensors.measurements import finalize_pair, freeze_packet, grab_jobs, release_sensors
 from sensor_sim.utils.events import event_line
@@ -139,7 +140,7 @@ class SensorStream:
 
         # Optional stereo speed-up: render left+right of the same version together.
         if (
-            _stereo_parallel_enabled()
+            getattr(self.session, "stereo_parallel", False)
             and not getattr(self, "_parallel_disabled", False)
             and self._can_parallel_stereo()
         ):
@@ -316,18 +317,16 @@ class SensorStream:
         self._start(pending)
 
 
-def _stereo_parallel_enabled() -> bool:
-    import os
-
-    return os.environ.get("SENSOR_SIM_STEREO_PARALLEL", "").strip() in {"1", "true", "yes"}
-
-
 class SensorSession:
     """Independent sensor renders. ``render(packet, camera, spp, offset)`` is one simulator call."""
 
-    def __init__(self, render, *, itof=None, events=None, imu=None, spp: int = 32) -> None:
+    def __init__(
+        self, render, *, itof=None, events=None, imu=None, spp: int = 32, stereo_parallel: bool = False
+    ) -> None:
         self.render = render
         self.spp = int(spp)
+        # Opt-in: render both stereo eyes on two threads (falls back if the renderer is not thread-safe).
+        self.stereo_parallel = bool(stereo_parallel)
         self.itof = visionsim_itof if itof is None else itof
         self.events = self._live_events if events is None else events
         self.imu = self._live_imu if imu is None else imu
@@ -335,7 +334,8 @@ class SensorSession:
         self._emulator = None
         self._bias_acc = None
         self._bias_gyro = None
-        self._event_prev = None
+        self._event_prev: np.ndarray | None = None
+        self.extra_sensors: dict[str, Sensor] = {}
 
     def begin_episode(self) -> None:
         """Drop the event clock and the IMU bias. Each episode starts at time 0."""

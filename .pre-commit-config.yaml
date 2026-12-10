@@ -12,7 +12,9 @@ repos:
       - id: check-yaml
       - id: check-toml
       - id: end-of-file-fixer
+        exclude: ^data/(robots|scenes)/
       - id: trailing-whitespace
+        exclude: ^data/(robots|scenes)/
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.7
     hooks:

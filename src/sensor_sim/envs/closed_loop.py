@@ -9,7 +9,7 @@ from sensor_sim.errors import ClosedLoopError
 from sensor_sim.sensors.base import POLICY_SENSORS, SENSOR_NAMES
 from sensor_sim.sensors.measurements import require_policy_rgb, require_same_view
 from sensor_sim.sensors.stream import SensorSession
-from sensor_sim.sim.fake import FakeFrankaEnv
+from sensor_sim.sim.base import PhysicsBackend
 from sensor_sim.tasks.place_t.expert import scripted_push
 from sensor_sim.utils.events import event_line
 
@@ -28,18 +28,20 @@ def clip_policy_action(action: np.ndarray, limit_m: float | None = None) -> np.n
 
 
 def collect_episode(
-    env: FakeFrankaEnv,
+    env: PhysicsBackend,
     *,
     version: str,
     steps: int,
     seed: int,
     session: SensorSession | None = None,
     policy=None,
+    expert=None,
 ) -> tuple[list[dict], dict]:
-    """Learned-policy rollout. ``policy(packet, pair)`` is the command sent to Isaac.
+    """Expert-driven rollout with both sensor stacks measured at every step.
 
-    The place command is stored as ``label`` and is not written to the simulator.
-    Both sensor stacks are stored for this Isaac state.
+    ``policy(packet, pair)`` is called and timed but its action is only logged;
+    ``expert(packet)`` (the task's scripted demonstrator, ``scripted_push`` by
+    default) drives the arm and is stored as the ``label`` for training.
     """
     del version
     if session is None:
@@ -63,7 +65,7 @@ def collect_episode(
         proposed = clip_policy_action(policy(packet, pair))
         policy_seconds = time.perf_counter() - started
         # The arm follows the push. The untrained network does not aim at the T.
-        action = clip_policy_action(scripted_push(packet))
+        action = clip_policy_action((expert or scripted_push)(packet))
         event_line(
             "policy_action",
             snapshot_id=packet["snapshot_id"],
@@ -84,6 +86,8 @@ def collect_episode(
             require_policy_rgb(observation["images"]["rgb"], allow_dark=stack == "fast")
             for name, image in observation["images"].items():
                 images[f"{stack}_{name}"].append(image)
+            for name, measurement in observation.get("extra", {}).items():
+                images.setdefault(f"{stack}_extra_{name}", []).append(measurement)
             images[f"{stack}_stereo_right"].append(observation["stereo_right"])
             images[f"{stack}_events_packet"].append(observation["event_packet"])
             images[f"{stack}_imu"].append(observation["imu"])
@@ -119,9 +123,9 @@ def collect_episode(
     return rows, stacked
 
 
-def chunks_from_episode(rows: list[dict]) -> list[dict]:
+def chunks_from_episode(rows: list[dict], *, chunk: int = CHUNK) -> list[dict]:
     """Eight consecutive actions. A short episode is not repeated into a fake chunk."""
-    if len(rows) < CHUNK:
+    if len(rows) < chunk:
         raise ClosedLoopError(f"reason=short_episode steps={len(rows)}")
     built = []
     states = []
@@ -129,6 +133,6 @@ def chunks_from_episode(rows: list[dict]) -> list[dict]:
     for row in rows:
         states.append(np.asarray(row["state"], dtype=np.float32))
         actions.append(np.asarray(row.get("label", row["action"]), dtype=np.float32))
-    for start in range(0, len(rows) - CHUNK + 1):
-        built.append({"state": states[start], "action": np.stack(actions[start : start + CHUNK])})
+    for start in range(0, len(rows) - chunk + 1):
+        built.append({"state": states[start], "action": np.stack(actions[start : start + chunk])})
     return built

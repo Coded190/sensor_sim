@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from sensor_sim.errors import ClosedLoopError
-from sensor_sim.paths import panda_urdf, repo_path
+from sensor_sim.paths import panda_urdf
 from sensor_sim.robots.kinematics import RobotModel, load_urdf
 
 PANDA_JOINTS = tuple(f"panda_joint{index}" for index in range(1, 8))
@@ -27,15 +27,8 @@ def require_panda_state(names: tuple[str, ...] | list[str]) -> None:
         raise ClosedLoopError(f"reason=so101_rejected names={','.join(banned)}")
 
 
-def _panda_urdf_default() -> Path:
-    try:
-        return panda_urdf()
-    except FileNotFoundError:
-        # Stay under the repo so Path.resolve() never walks into a machine home.
-        return repo_path(".missing_external", "panda_arm_hand.urdf")
-
-
-PANDA_URDF = _panda_urdf_default()
+# The vendored franka_description unless SENSOR_SIM_PANDA_URDF overrides it.
+PANDA_URDF = panda_urdf()
 
 
 def link_transforms_ready(model: RobotModel, positions: dict[str, float], base: np.ndarray) -> dict[str, np.ndarray]:

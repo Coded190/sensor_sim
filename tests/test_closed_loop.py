@@ -325,7 +325,7 @@ def _gradient_film() -> tuple[np.ndarray, np.ndarray]:
 def test_fast_and_physical_are_one_wrist_view():
     from sensor_sim.envs.closed_loop import collect_episode
     from sensor_sim.envs.timing import CONTROL_TICKS
-    from sensor_sim.eval.stats import rq1_summary
+    from sensor_sim.eval.stats import latency_summary
     from sensor_sim.sensors.measurements import paired_from_products, require_same_view
     from sensor_sim.sensors.methods import FAST, PHYSICAL
     from sensor_sim.sensors.stream import SensorSession
@@ -380,13 +380,13 @@ def test_fast_and_physical_are_one_wrist_view():
     assert float(np.max(images["physical_rgb"])) > 1e-8
     assert rows[0]["policy_in_clock"] == 0
     assert rows[0]["fast_seconds"] >= 0.0 and rows[0]["physical_seconds"] >= rows[0]["render_seconds"]
-    summary = rq1_summary([1.0, 0.01, 0.02, 0.03, 0.04])
+    summary = latency_summary([1.0, 0.01, 0.02, 0.03, 0.04])
     assert summary["policy_in_clock"] == 0
     assert summary["clock"] == "sensor_only_frames_2_end"
     assert summary["realtime_20hz"] == 1
     assert summary["median_s"] == pytest.approx(0.025)
     assert summary["step_budget_s"] == pytest.approx(0.05)
-    assert rq1_summary([0.01, 0.2, 0.2])["realtime_20hz"] == 0
+    assert latency_summary([0.01, 0.2, 0.2])["realtime_20hz"] == 0
 
 
 def test_each_condition_selects_one_sensor_and_the_report_is_finite():
@@ -734,23 +734,17 @@ def test_sensor_stream_no_cross_snapshot_fuse_on_partial_pumps():
     assert latest.pair["physical"]["imu"]["snapshot_id"] == latest.snapshot_id
 
 
-def test_rq2_rq3_use_distance_not_binary_success(tmp_path, monkeypatch):
-    """write_rq metrics are median ||T-goal|| and RGB-baseline deltas."""
-    import importlib.util
+def test_report_uses_distance_to_goal_not_binary_success(tmp_path):
+    """Report metrics are the median final ||T-goal|| and deltas against the RGB-only baseline."""
     import json
-    from pathlib import Path
 
-    # Temporary until the runner moves into the package with the CLI.
-    script = Path(__file__).resolve().parents[1] / "scripts/policy/run_closed_loop.py"
-    spec = importlib.util.spec_from_file_location("run_closed_loop", script)
-    runner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(runner)
+    from sensor_sim.config import ExperimentConfig, replace
+    from sensor_sim.eval.report import write_report
+    from sensor_sim.runs import RunLayout
 
-    root = tmp_path / "closed_loop"
-    monkeypatch.setattr(runner, "OUT", root)
-    monkeypatch.setattr(runner, "SCENES", ("kitchen1",))
-    for policy in ("act",):
-        collect = root / "collect" / "isaac" / "kitchen1" / "paired" / policy
+    run = RunLayout(tmp_path / "run")
+    for _policy in ("act",):
+        collect = run.episodes("kitchen1")
         collect.mkdir(parents=True)
         collect.joinpath("transitions.json").write_text(
             json.dumps(
@@ -787,17 +781,17 @@ def test_rq2_rq3_use_distance_not_binary_success(tmp_path, monkeypatch):
     for version in ("physical", "fast"):
         for condition, err in (("s0_rgb", 0.20), ("stokes", 0.10), ("stereo_imu", 0.15), ("all", 0.05)):
             for policy in ("act",):
-                folder = root / "eval" / "isaac" / "kitchen1" / version / condition / policy
-                folder.mkdir(parents=True)
-                folder.joinpath("seed0.json").write_text(
+                path = run.eval_file("kitchen1", version, condition, policy, 0)
+                path.parent.mkdir(parents=True)
+                path.write_text(
                     json.dumps({"episodes": [{"success": 0, "position_error_m": err, "view_matched": 1}]}) + "\n",
                     encoding="utf-8",
                 )
-    # Eval replan rows with dual gates so RQ1 charts can annotate stall/age.
+    # Eval replan rows with both real-time gates so the latency chart can annotate stall and age.
     for policy in ("act",):
-        folder = root / "eval" / "isaac" / "kitchen1" / "physical" / "s0_rgb" / policy
-        folder.mkdir(parents=True, exist_ok=True)
-        folder.joinpath("seed0.json").write_text(
+        path = run.eval_file("kitchen1", "physical", "s0_rgb", policy, 0)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
             json.dumps(
                 {
                     "policy": policy,
@@ -836,21 +830,20 @@ def test_rq2_rq3_use_distance_not_binary_success(tmp_path, monkeypatch):
             + "\n",
             encoding="utf-8",
         )
-    runner.write_rq()
-    rq1 = json.loads((root / "rq" / "rq1_latency.json").read_text(encoding="utf-8"))
-    assert rq1["policy_budget_s"] == 0.05
-    gates = rq1["scenes"]["kitchen1"]["policies"]["act"]["dual_gates"]
+    write_report(replace(ExperimentConfig(), scenes=("kitchen1",)), run)
+    latency = json.loads((run.report / "latency.json").read_text(encoding="utf-8"))
+    assert latency["policy_budget_s"] == 0.05
+    gates = latency["scenes"]["kitchen1"]["policies"]["act"]["dual_gates"]
     assert gates["realtime_chunk"] == 1
     assert gates["realtime_replan"] == 1
     assert gates["age_s"]["median_s"] == pytest.approx(0.3)
-    rq2 = json.loads((root / "rq" / "rq2_physical_minus_fast.json").read_text(encoding="utf-8"))
-    stokes = rq2["scenes"]["kitchen1"]["policies"]["act"]["conditions"]["stokes"]
+    physical_vs_fast = json.loads((run.report / "physical_vs_fast.json").read_text(encoding="utf-8"))
+    stokes = physical_vs_fast["scenes"]["kitchen1"]["policies"]["act"]["conditions"]["stokes"]
     assert stokes["physical_position_error_m"] == 0.10
     assert stokes["fast_position_error_m"] == 0.10
     assert "paired_mean" not in stokes
-    rq3 = json.loads((root / "rq" / "rq3_marginal.json").read_text(encoding="utf-8"))
-    assert rq3["scenes"]["kitchen1"]["act"]["stokes"]["delta_m"] == pytest.approx(0.10)
-    assert rq3["scenes"]["kitchen1"]["act"]["all"]["delta_m"] == pytest.approx(0.15)
-    assert (root / "rq" / "charts" / "rq1_latency.png").is_file()
-    assert (root / "rq" / "charts" / "rq2_physical_minus_fast.png").is_file()
-    assert (root / "rq" / "charts" / "rq3_marginal.png").is_file()
+    gain = json.loads((run.report / "sensor_gain.json").read_text(encoding="utf-8"))
+    assert gain["scenes"]["kitchen1"]["act"]["stokes"]["delta_m"] == pytest.approx(0.10)
+    assert gain["scenes"]["kitchen1"]["act"]["all"]["delta_m"] == pytest.approx(0.15)
+    for chart in ("latency.png", "physical_vs_fast.png", "sensor_gain.png"):
+        assert (run.report / "charts" / chart).is_file()

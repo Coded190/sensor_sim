@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from sensor_sim.envs.timing import CONTROL_TICKS, PHYSICS_DT
+from sensor_sim.robots.base import RobotSpec
 from sensor_sim.robots.franka.control import (
     DEFAULT_JOINTS,
     finger_targets,
@@ -167,3 +168,22 @@ class FakeFrankaEnv:
             "goal_yaw": float(self.goal_yaw),
             "gripper_open": bool(self.gripper > 0.5),
         }
+
+
+def _build_fake(scene: str, room: dict, robot: RobotSpec) -> FakeFrankaEnv:
+    if robot.name != "franka_panda":
+        raise NotImplementedError(f"this backend models franka_panda, received {robot.name}")
+    from sensor_sim.sim.base import room_pose
+
+    pose = room_pose(room)
+    goal = pose.pop("goal")
+    return FakeFrankaEnv(goal, **pose)
+
+
+def _register() -> None:
+    from sensor_sim.sim.base import SIMS, BackendEntry
+
+    SIMS.register("fake")(BackendEntry(build=_build_fake, needs_isaac=False))
+
+
+_register()

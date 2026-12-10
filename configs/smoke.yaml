@@ -1,0 +1,12 @@
+# Minutes-long end-to-end check of collect -> train -> eval -> report on one room.
+name: smoke
+scenes: [kitchen1]
+sensors:
+  spp: 1
+collect:
+  steps: 8
+train:
+  steps: 50
+eval:
+  steps: 8
+  conditions: [all]

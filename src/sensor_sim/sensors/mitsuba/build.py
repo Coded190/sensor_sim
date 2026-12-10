@@ -23,7 +23,7 @@ def require_reuse_graph() -> None:
         raise ClosedLoopError("reason=reuse_graph_unavailable") from exc
     from sensor_sim.sensors.mitsuba.backend import source_mitsuba_build
 
-    if source_mitsuba_build(mi.__file__):
+    if mi.__file__ and source_mitsuba_build(mi.__file__):
         return
     if allow_wheel_mitsuba():
         event_line("mitsuba_wheel_allowed", path=mi.__file__)

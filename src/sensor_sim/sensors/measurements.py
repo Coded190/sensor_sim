@@ -22,13 +22,14 @@ from sensor_sim.sensors.emulated import (
     stereo_eyes,
 )
 from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES
-from sensor_sim.sensors.polarization import stokes_from_film
+from sensor_sim.sensors.polarization import linear_polarization, stokes_from_film
 from sensor_sim.utils.events import event_line
 
 if TYPE_CHECKING:
     from sensor_sim.sensors.stream import SensorSession
 
-RQ3_CONDITIONS = {
+# Sensor conditions a policy can be trained on: (image sensors, adds the 6-vector IMU).
+SENSOR_CONDITIONS = {
     "s0_rgb": ((), False),
     "polarization": (("polarization",), False),
     "stokes": (("polarization",), False),
@@ -209,9 +210,7 @@ def measurements_from_products(packet: dict, products: dict, *, itof, events, im
     dt = float(packet.get("pose_dt", PHYSICS_DT))
     imu = imu_signal(packet["pose_history"], dt, physical=True, emulate=imu_emulate)
     left_origin, right_origin = _stereo_origins(packet)
-    s0 = np.maximum(stokes["s0"], 1e-4)
-    dolp = np.sqrt(stokes["s1"] ** 2 + stokes["s2"] ** 2) / s0
-    aolp = 0.5 * np.arctan2(stokes["s2"], stokes["s1"])
+    dolp, aolp = linear_polarization(stokes)
 
     def item(payload: dict) -> dict:
         return {**common, **payload}
@@ -310,9 +309,7 @@ def fast_from_products(packet: dict, products: dict, luma_history: list) -> dict
     signal = quantize(imu_signal(packet["pose_history"], dt, physical=False, emulate=None))
     _t_start, _t_end, common = _interval(packet)
     left_origin, right_origin = _stereo_origins(packet)
-    s0 = np.maximum(coarse["s0"], 1e-4)
-    dolp = np.sqrt(coarse["s1"] ** 2 + coarse["s2"] ** 2) / s0
-    aolp = 0.5 * np.arctan2(coarse["s2"], coarse["s1"])
+    dolp, aolp = linear_polarization(coarse)
 
     def item(payload: dict) -> dict:
         return {**common, **payload}
@@ -428,14 +425,14 @@ def paired_from_products(
 
 
 def condition_spec(name: str) -> tuple[tuple[str, ...], bool]:
-    """Image sensors and whether the 6-vector IMU is added for one research-question-3 condition.
+    """Image sensors and whether the 6-vector IMU is added for one sensor condition.
 
     ``stokes`` is the polarization image. ``s0_rgb`` is the wrist RGB alone.
     ``all`` is the four images plus the IMU.
     """
-    if name not in RQ3_CONDITIONS:
+    if name not in SENSOR_CONDITIONS:
         raise ClosedLoopError(f"reason=unknown_condition condition={name}")
-    sensors, use_imu = RQ3_CONDITIONS[name]
+    sensors, use_imu = SENSOR_CONDITIONS[name]
     return sensors, bool(use_imu)
 
 
@@ -564,6 +561,11 @@ def finalize_pair(
         seconds["imu"] = float(pair.get("physical_encode_s", 0.0))
     if "fast" in versions:
         seconds["fast_imu"] = float(pair.get("fast_encode_s", 0.0))
+    for version in versions:
+        if session.extra_sensors:
+            pair[version]["policy"]["extra"] = {
+                name: sensor.measure(packet, version=version) for name, sensor in session.extra_sensors.items()
+            }
     pair["sensor_seconds"] = seconds
     pair["render_seconds"] = render_s
     pair["fast_seconds"] = fast_render_s + pair.get("fast_encode_s", 0.0)

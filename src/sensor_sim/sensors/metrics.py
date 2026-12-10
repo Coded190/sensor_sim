@@ -6,9 +6,9 @@ median is at most ``1/20`` s, the control period."""
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import numpy as np
+
+from sensor_sim.utils.events import LOGGER
 
 REALTIME_S = 1.0 / 20.0
 
@@ -103,10 +103,6 @@ def depth_to_policy(depth_m: np.ndarray) -> np.ndarray:
     return np.repeat(scaled[..., None], 3, axis=-1).astype(np.float32)
 
 
-def kitchen1_blend(root: Path) -> Path:
-    return Path(root) / "reports/multimodal_frames/kitchen1/props/scene.blend"
-
-
 def benchmark_record(sensor: str, version: str, mae: float, arrival_s: float, frame_seconds: list[float]) -> dict:
     median = median_after_warmup(frame_seconds)
     record = {
@@ -119,9 +115,8 @@ def benchmark_record(sensor: str, version: str, mae: float, arrival_s: float, fr
         "realtime": is_realtime(arrival_s),
         "frame_count_steady": len(frame_seconds) - 1,
     }
-    print(
+    LOGGER.info(
         f"event=sensor_benchmark sensor={sensor} version={version} mae={record['mae']} "
         f"arrival_s={record['arrival_s']:.6g} fps={record['fps']:.6g} realtime={record['realtime']}",
-        flush=True,
     )
     return record

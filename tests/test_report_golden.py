@@ -1,52 +1,42 @@
-"""The report from a fixed set of collect and eval files matches the pre-refactor output.
+"""The report from a fixed run matches the output of the code before the refactor.
 
 The fixture is one kitchen1 ACT collect (40 transitions) and one fast/all eval,
 copied before the generated results were deleted. The golden JSON was written
-by the pre-refactor ``write_rq`` from exactly these files.
+from exactly these files by the pre-refactor report (then called RQ1-RQ3).
+Descriptive text fields were reworded since then and are not compared; every
+number, flag and structure is.
 """
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import shutil
 from pathlib import Path
 
+from sensor_sim.config import ExperimentConfig
+from sensor_sim.eval.report import write_report
+from sensor_sim.runs import RunLayout
+
 FIXTURE = Path(__file__).parent / "fixtures" / "report"
+TEXT_FIELDS = {"definition", "caption", "image"}
 
 
-def _runner():
-    # Temporary until the runner moves into the package with the CLI.
-    script = Path(__file__).resolve().parents[1] / "scripts/policy/run_closed_loop.py"
-    spec = importlib.util.spec_from_file_location("run_closed_loop", script)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def _comparable(value):
+    """Drop free-text fields and anything belonging to the removed diffusion policy."""
+    if isinstance(value, dict):
+        return {key: _comparable(item) for key, item in value.items() if key not in TEXT_FIELDS and key != "diffusion"}
+    if isinstance(value, list):
+        return [_comparable(item) for item in value if item != "diffusion"]
+    return value
 
 
-def _act_only(report: dict) -> dict:
-    """The golden predates the removal of the diffusion policy; drop its entries."""
-    report.pop("diffusion", None)
-    for scene in report.get("scenes", {}).values():
-        scene.get("policies", scene).pop("diffusion", None)
-    if "policies" in report:
-        report["policies"] = [p for p in report["policies"] if p != "diffusion"]
-    if "definition" in report:
-        report["definition"] = report["definition"].replace(" ACT Ta=8; diffusion Ta=4.", " ACT Ta=8.")
-        report["definition"] = report["definition"].replace(" ACT and diffusion are not pooled.", "")
-    if "caption" in report:
-        report["caption"] = report["caption"].replace(" ACT and diffusion are not pooled.", "")
-    return report
-
-
-def test_report_matches_the_pre_refactor_golden(tmp_path, monkeypatch):
-    runner = _runner()
-    out = tmp_path / "closed_loop"
-    shutil.copytree(FIXTURE / "collect", out / "collect")
-    shutil.copytree(FIXTURE / "eval", out / "eval")
-    monkeypatch.setattr(runner, "OUT", out)
-    runner.write_rq()
-    for name in ("rq1_latency.json", "rq2_physical_minus_fast.json", "rq3_marginal.json"):
-        got = json.loads((out / "rq" / name).read_text(encoding="utf-8"))
-        want = _act_only(json.loads((FIXTURE / "golden" / name).read_text(encoding="utf-8")))
-        assert got == want, name
+def test_report_matches_the_pre_refactor_golden(tmp_path):
+    shutil.copytree(FIXTURE / "run", tmp_path / "run")
+    run = RunLayout(tmp_path / "run")
+    config = ExperimentConfig()  # three rooms; only kitchen1 has data, the others report sensor_missing
+    write_report(config, run)
+    for name in ("latency.json", "physical_vs_fast.json", "sensor_gain.json"):
+        got = json.loads((run.report / name).read_text(encoding="utf-8"))
+        want = json.loads((FIXTURE / "golden" / name).read_text(encoding="utf-8"))
+        assert _comparable(got) == _comparable(want), name
+    assert (run.report / "charts" / "latency.png").stat().st_size > 1000

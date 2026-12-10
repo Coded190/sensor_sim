@@ -1,0 +1,255 @@
+"""Experiment configuration: one typed, frozen dataclass per part of the simulator.
+
+An experiment is a YAML file under ``configs/experiments/``. Each section picks
+an implementation by name (``sim.type``, ``robot.type``, ``task.type``,
+``sensors.renderer``, ``policy.type``) from the registries in ``sensor_sim``,
+and carries that part's settings. Missing keys take the defaults below;
+unknown keys are an error, so a typo cannot silently fall back to a default.
+
+    config = load_config("configs/experiments/place-t-sensor-comparison.yaml", ["train.steps=50"])
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from dataclasses import dataclass, field, fields, is_dataclass
+from pathlib import Path
+from typing import Any, cast, get_type_hints
+
+import yaml
+
+
+class ConfigError(ValueError):
+    """The experiment file or an override does not match the schema."""
+
+
+@dataclass(frozen=True)
+class SimConfig:
+    type: str = "isaac"  # physics backend: isaac | fake
+
+
+@dataclass(frozen=True)
+class RobotConfig:
+    type: str = "franka_panda"
+
+
+@dataclass(frozen=True)
+class TaskConfig:
+    type: str = "place_t"
+
+
+@dataclass(frozen=True)
+class SensorConfig:
+    renderer: str = "mitsuba"
+    extra: tuple[str, ...] = ()
+    spp: int = 32  # samples per pixel for physical renders; smoke runs use 1
+    # Opt-in render speed-ups for the stereo pair (off in the reference runs).
+    stereo_parallel: bool = False
+    stereo_policy_res: bool = False
+    stereo_shared_film: bool = False
+
+
+@dataclass(frozen=True)
+class PolicyConfig:
+    type: str = "act"
+    condition: str = "all"  # sensor subset the policy reads; see sensors.measurements.SENSOR_CONDITIONS
+    version: str = "physical"  # sensor stack the policy trains and runs on: physical | fast
+    options: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class CollectConfig:
+    steps: int = 40  # control steps per collected episode
+    episodes: int = 1
+
+
+@dataclass(frozen=True)
+class TrainConfig:
+    steps: int = 12500
+    batch_size: int = 8
+    lr: float = 1e-4
+    save_every: int = 0  # 0 saves only the final checkpoint
+    keep_last: int = 3  # intermediate checkpoints kept when save_every > 0
+
+
+@dataclass(frozen=True)
+class EvalConfig:
+    episodes: int = 1
+    steps: int = 20
+    conditions: tuple[str, ...] = ("s0_rgb", "stokes", "stereo", "imu", "itof", "events", "stereo_imu", "all")
+
+
+@dataclass(frozen=True)
+class ExperimentConfig:
+    name: str = "place-t-sensor-comparison"
+    seed: int = 0
+    scenes: tuple[str, ...] = ("kitchen1", "diningroom", "ultramodern")
+    sim: SimConfig = field(default_factory=SimConfig)
+    robot: RobotConfig = field(default_factory=RobotConfig)
+    task: TaskConfig = field(default_factory=TaskConfig)
+    scene_source: str = "blender_layout"
+    sensors: SensorConfig = field(default_factory=SensorConfig)
+    policy: PolicyConfig = field(default_factory=PolicyConfig)
+    collect: CollectConfig = field(default_factory=CollectConfig)
+    train: TrainConfig = field(default_factory=TrainConfig)
+    eval: EvalConfig = field(default_factory=EvalConfig)
+
+
+def _build(cls: type, data: Any, where: str) -> Any:
+    if data is None:
+        data = {}
+    if not isinstance(data, dict) or any(not isinstance(key, str) for key in data):
+        raise ConfigError(f"{where or 'config'} must be a mapping, got {type(data).__name__}")
+    hints = get_type_hints(cls)
+    known = {item.name for item in fields(cls)}
+    unknown = sorted(set(data) - known)
+    if unknown:
+        raise ConfigError(f"unknown key(s) in {where or 'config'}: {', '.join(unknown)}")
+    values = {}
+    for item in fields(cls):
+        if item.name not in data:
+            continue
+        hint = hints[item.name]
+        value = data[item.name]
+        path = f"{where}.{item.name}" if where else item.name
+        if isinstance(hint, type) and is_dataclass(hint):
+            values[item.name] = _build(hint, value, path)
+        else:
+            values[item.name] = _coerce(hint, value, path)
+    return cls(**values)
+
+
+def _coerce(hint: Any, value: Any, where: str) -> Any:
+    origin = getattr(hint, "__origin__", None)
+    if origin is tuple:
+        if isinstance(value, str):
+            value = [part for part in value.split(",") if part]
+        if not isinstance(value, (list, tuple)):
+            raise ConfigError(f"{where} must be a list")
+        return tuple(str(item) for item in value)
+    if hint is bool:
+        if not isinstance(value, bool):
+            raise ConfigError(f"{where} must be true or false")
+        return value
+    if hint is int:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ConfigError(f"{where} must be an integer")
+        return value
+    if hint is float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ConfigError(f"{where} must be a number")
+        return float(value)
+    if hint is str:
+        if not isinstance(value, str):
+            raise ConfigError(f"{where} must be a string")
+        return value
+    if origin is dict and not isinstance(value, dict):
+        raise ConfigError(f"{where} must be a mapping")
+    return value
+
+
+def _set(data: dict, dotted: str, value: Any) -> None:
+    keys = dotted.split(".")
+    node = data
+    for key in keys[:-1]:
+        node = node.setdefault(key, {})
+        if not isinstance(node, dict):
+            raise ConfigError(f"cannot set {dotted}: {key} is not a section")
+    node[keys[-1]] = value
+
+
+def _yaml(text: str) -> Any:
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ConfigError(str(exc)) from exc
+
+
+def load_config(path: str | Path | None = None, overrides: list[str] | tuple[str, ...] = ()) -> ExperimentConfig:
+    """Read a YAML experiment (or the defaults when ``path`` is None) and apply ``key=value`` overrides."""
+    data: dict = {}
+    if path is not None:
+        text = Path(path).read_text(encoding="utf-8")
+        parsed = _yaml(text)
+        data = {} if parsed is None else parsed
+        if not isinstance(data, dict):
+            raise ConfigError(f"{path} must contain a mapping")
+    if "training" in data:
+        if "train" in data:
+            raise ConfigError("use only one of train and training")
+        data["train"] = data.pop("training")
+    for override in overrides:
+        if "=" not in override:
+            raise ConfigError(f"override must look like key=value, got {override!r}")
+        key, raw = override.split("=", 1)
+        key = key.strip()
+        if key.startswith("training."):
+            key = key.removeprefix("training.")
+            key = f"train.{key}"
+        _set(data, key, _yaml(raw))
+    return _validate(_build(ExperimentConfig, data, ""))
+
+
+def to_dict(config: ExperimentConfig) -> dict:
+    """Plain nested dict (tuples become lists) for JSON and YAML output."""
+
+    def plain(value: Any) -> Any:
+        if isinstance(value, tuple):
+            return [plain(item) for item in value]
+        if isinstance(value, dict):
+            return {key: plain(item) for key, item in value.items()}
+        return value
+
+    return plain(dataclasses.asdict(config))
+
+
+def replace(config: ExperimentConfig, **changes: Any) -> ExperimentConfig:
+    """``dataclasses.replace`` for nested sections: ``replace(c, train={"steps": 5})``."""
+    updates = {}
+    for key, value in changes.items():
+        current = getattr(config, key)
+        if not isinstance(current, type) and is_dataclass(current) and isinstance(value, dict):
+            updates[key] = dataclasses.replace(cast(Any, current), **value)
+        else:
+            updates[key] = value
+    return _validate(dataclasses.replace(config, **updates))
+
+
+def _validate(config: ExperimentConfig) -> ExperimentConfig:
+    from sensor_sim.sensors.base import SENSOR_NAMES
+
+    for kind, names in (
+        ("name", (config.name,)),
+        ("scenes", config.scenes),
+        ("policy.type", (config.policy.type,)),
+        ("policy.condition", (config.policy.condition,)),
+        ("eval.conditions", config.eval.conditions),
+        ("sensors.extra", config.sensors.extra),
+    ):
+        if not names and kind == "scenes":
+            raise ConfigError("scenes must include at least one room")
+        if any(not name or name in {".", ".."} or "/" in name or "\\" in name for name in names):
+            raise ConfigError(f"{kind} must contain valid names")
+    if config.seed < 0:
+        raise ConfigError("seed must be nonnegative")
+    if config.policy.version not in {"fast", "physical"}:
+        raise ConfigError("policy.version must be fast or physical")
+    if "condition" in config.policy.options:
+        raise ConfigError("set policy.condition outside policy.options")
+    if set(config.sensors.extra).intersection(SENSOR_NAMES):
+        raise ConfigError("sensors.extra names must differ from built-in sensors")
+    for key, value in (
+        ("sensors.spp", config.sensors.spp),
+        ("collect.steps", config.collect.steps),
+        ("collect.episodes", config.collect.episodes),
+        ("training.steps", config.train.steps),
+        ("training.batch_size", config.train.batch_size),
+        ("training.lr", config.train.lr),
+        ("eval.steps", config.eval.steps),
+        ("eval.episodes", config.eval.episodes),
+    ):
+        if not value > 0:
+            raise ConfigError(f"{key} must be positive")
+    if config.train.save_every < 0 or config.train.keep_last < 0:
+        raise ConfigError("training.save_every and training.keep_last must be nonnegative")
+    return config

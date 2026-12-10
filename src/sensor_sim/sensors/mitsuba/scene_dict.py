@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import struct
 from pathlib import Path
+from typing import Any, cast
 
 import numpy as np
 
@@ -184,7 +185,7 @@ def _bitmap_or_rgb(relative: str | None, rgb: list[float], bundle: Path, *, raw:
     path = bundle / relative
     if not path.is_file():
         raise UsdMitsubaError(f"reason=missing_texture path={relative}")
-    record = {"type": "bitmap", "filename": str(path.resolve())}
+    record: dict[str, Any] = {"type": "bitmap", "filename": str(path.resolve())}
     if raw:
         record["raw"] = True
     return record
@@ -199,7 +200,9 @@ def build_scene_dict(
     recorded_unbound: set[str] | None = None,
 ) -> dict:
     """Mitsuba dictionary. Keys have no periods. Emitters stay outside shape groups."""
-    import mitsuba as mi
+    import mitsuba
+
+    mi = cast(Any, mitsuba)  # Variant-specific constructors are installed at runtime.
 
     mi.set_variant(variant)
     validate(manifest)
@@ -282,7 +285,9 @@ def build_scene_dict(
 
 
 def _sensor(camera: dict) -> dict:
-    import mitsuba as mi
+    import mitsuba
+
+    mi = cast(Any, mitsuba)  # Variant-specific constructors are installed at runtime.
 
     report = camera_report(camera)
     if any(item.startswith("camera_model=") for item in report["unsupported"]):
@@ -333,7 +338,9 @@ def _emitter(light: dict) -> dict:
             "direction": light["direction"],
             "irradiance": {"type": "rgb", "value": [float(channel) * float(light["irradiance"]) for channel in color]},
         }
-    import mitsuba as mi
+    import mitsuba
+
+    mi = cast(Any, mitsuba)  # Variant-specific constructors are installed at runtime.
 
     return {
         "type": "rectangle",

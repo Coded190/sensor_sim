@@ -15,6 +15,7 @@ from sensor_sim.paths import cache_root
 from sensor_sim.robots.franka.spec import PANDA_URDF
 from sensor_sim.robots.kinematics import MeshElement, RobotModel, visual_world
 from sensor_sim.sensors.mitsuba.scene_dict import sanitize_id as _sanitize
+from sensor_sim.utils.events import LOGGER
 from sensor_sim.utils.mesh_io import load_stl, write_obj
 
 MESH_DIR = cache_root() / "robot_meshes"
@@ -44,7 +45,7 @@ def material_rgb(name: str | None) -> tuple[float, float, float]:
     """URDF material name to diffuse RGB. An unknown name is the gray fallback."""
     if name in MATERIAL_RGB:
         return MATERIAL_RGB[name]
-    print(f"event=mesh_material_missing material={name}", flush=True)
+    LOGGER.info(f"event=mesh_material_missing material={name}")
     return FALLBACK_RGB
 
 
@@ -58,7 +59,7 @@ def cache_obj(stl_path: Path, dest_dir: Path = MESH_DIR) -> Path:
     faces = [list(map(int, face)) for face in np.asarray(mesh["faces"])]
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(write_obj(np.asarray(mesh["vertices"], dtype=np.float64), faces, name=stl_path.stem))
-    print(f"event=robot_mesh_obj stl={stl_path.name} obj={dest}", flush=True)
+    LOGGER.info(f"event=robot_mesh_obj stl={stl_path.name} obj={dest}")
     return dest
 
 
@@ -109,8 +110,7 @@ def arm_visuals(model: RobotModel, *, urdf_path: Path = PANDA_URDF, dest_dir: Pa
             groups[group_id] = f"grp_{_sanitize(obj.stem)}_{_sanitize(material)}"
         key = f"dyn_{_sanitize(element.link)}_{element.index}"
         records.append(ArmVisual(key=key, group=groups[group_id], link=element.link, element=element, rgb=rgb))
-    print(
+    LOGGER.info(
         f"event=arm_meshes visuals={len(records)} shapegroups={len(groups)} dir={dest_dir}",
-        flush=True,
     )
     return records

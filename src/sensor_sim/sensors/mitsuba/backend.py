@@ -14,8 +14,10 @@ from pathlib import Path
 
 import numpy as np
 
+from sensor_sim.scenes.artifacts import plate_tilt
 from sensor_sim.sensors.mitsuba.scene_dict import sanitize_id as _sanitize
 from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES, VARIANT
+from sensor_sim.utils.events import LOGGER
 
 WRIST_WIDTH = 512
 
@@ -24,9 +26,6 @@ WRIST_HEIGHT = 288
 
 
 CUBE_HALF_M = 0.02
-
-
-T_TILT_RAD = np.deg2rad(60.0)
 
 
 _BOUND: dict[int, tuple] = {}
@@ -80,7 +79,7 @@ def enable_denoise_guides(scene: dict) -> bool:
     if not isinstance(nested, dict) or nested.get("type") != "path":
         return False
     integrator["integrator"] = {"type": "aov", "aovs": GUIDE_AOV, "path": nested}
-    print("event=denoise_guides enabled=1 aovs=albedo,sh_normal", flush=True)
+    LOGGER.info("event=denoise_guides enabled=1 aovs=albedo,sh_normal")
     return True
 
 
@@ -94,7 +93,7 @@ def enable_reuse_graph(scene: dict, module_file: str) -> bool:
     if not source_mitsuba_build(module_file) or not isinstance(integrator, dict):
         return False
     integrator["reuse_graph"] = True
-    print("event=reuse_graph enabled=1", flush=True)
+    LOGGER.info("event=reuse_graph enabled=1")
     return True
 
 
@@ -216,7 +215,7 @@ def enable_distance_aov(scene: dict) -> None:
     aovs = str(nested.get("aovs", ""))
     if "depth:depth" not in aovs.split(","):
         nested["aovs"] = f"{aovs},depth:depth" if aovs else "depth:depth"
-    print("event=distance_aov enabled=1 channel=depth.T", flush=True)
+    LOGGER.info("event=distance_aov enabled=1 channel=depth.T")
 
 
 def render_wrist(scene: dict, exr_path: Path, spp: int, seed: int) -> np.ndarray:
@@ -252,10 +251,9 @@ def render_wrist_products(scene: dict, exr_path: Path, spp: int, seed: int) -> d
         raise MitsubaStepError(f"reason=mitsuba_reload_failed detail={exc}") from exc
     Path(exr_path).parent.mkdir(parents=True, exist_ok=True)
     mi.Bitmap(np.ascontiguousarray(denoised, dtype=np.float32), channel_names=list(CHANNEL_NAMES)).write(str(exr_path))
-    print(
+    LOGGER.info(
         f"event=wrist_products spp={int(spp)} seed={int(seed)} "
         f"stokes={tuple(denoised.shape)} distance={None if distance is None else tuple(distance.shape)}",
-        flush=True,
     )
     return {"stokes": denoised, "distance_m": distance}
 
@@ -276,7 +274,7 @@ def split_stokes_and_guides(
     if fraction > 0.01:
         raise MitsubaStepError(f"reason=stokes_nonfinite fraction={fraction:.6g}")
     if fraction > 0.0:
-        print(f"event=stokes_nonfinite fraction={fraction:.6g} replaced=0", flush=True)
+        LOGGER.info(f"event=stokes_nonfinite fraction={fraction:.6g} replaced=0")
         image = np.array(image, dtype=np.float32, copy=True)
         image[bad] = 0.0
     index = {name: position for position, name in enumerate(names)}
@@ -316,9 +314,8 @@ def denoise_wrist_render(loaded, image: np.ndarray) -> np.ndarray:
     to_sensor = None
     if albedo is not None and normals is not None:
         to_sensor = loaded.sensors()[0].world_transform().inverse()
-    print(
+    LOGGER.info(
         f"event=denoise_guides used={int(to_sensor is not None)} channels={image.shape[2]}",
-        flush=True,
     )
     return denoise_stokes_image(stokes, albedo=albedo, normals=normals, to_sensor=to_sensor)
 
@@ -426,7 +423,7 @@ def _write_arm(
                 continue
             hide = record.link == "gripper_frame_link" and _occludes_wrist(rows, origin, forward)
             if hide:
-                print(f"event=wrist_link_hidden link={record.link} visual={record.key}", flush=True)
+                LOGGER.info(f"event=wrist_link_hidden link={record.link} visual={record.key}")
             matrix = visual_matrix(np.asarray(rows, dtype=np.float64), record.element, hide=hide)
             if bound:
                 key = f"{record.key}.to_world"
@@ -445,7 +442,7 @@ def _write_arm(
         if _occludes_wrist(rows, origin, forward):
             matrix = _hidden_cube()
             if not bound:
-                print(f"event=wrist_link_hidden link={name}", flush=True)
+                LOGGER.info(f"event=wrist_link_hidden link={name}")
         if bound:
             params[f"{key}.to_world"] = mi.Transform4f(matrix)
         else:
@@ -469,7 +466,7 @@ def install_tee_mesh(scene: dict, obj_path: Path) -> None:
     if "dyn_t_bar" in scene:
         scene["dyn_t_bar"]["to_world"] = mi.ScalarTransform4f(_hidden_cube())
     _TEE_MESH.add(id(scene))
-    print(f"event=mitsuba_t mesh={obj_path} instance=dyn_t_stem", flush=True)
+    LOGGER.info(f"event=mitsuba_t mesh={obj_path} instance=dyn_t_stem")
 
 
 def clone_rgb_scene(scene: dict) -> dict:
@@ -522,10 +519,9 @@ def render_rgb_products(scene: dict, spp: int, seed: int) -> dict:
         raw = np.array(mi.render(loaded, spp=int(spp), seed=int(seed)))
         aov = [str(name) for name in loaded.integrator().aov_names()]
         channels = rgb_channel_map(int(raw.shape[-1]), aov)
-        print(
+        LOGGER.info(
             f"event=rgb_channels width={raw.shape[-1]} "
             + " ".join(f"{name}={index}" for name, index in channels.items()),
-            flush=True,
         )
     except MitsubaStepError:
         raise
@@ -540,11 +536,10 @@ def render_rgb_products(scene: dict, spp: int, seed: int) -> dict:
         albedo = np.mean([raw[:, :, channels[name]] for name in ALBEDO_NAMES], axis=0)
     else:
         albedo = np.clip(rgb.mean(axis=-1), 0.0, 1.0)
-        print("event=rgb_albedo source=rgb_mean", flush=True)
-    print(
+        LOGGER.info("event=rgb_albedo source=rgb_mean")
+    LOGGER.info(
         f"event=rgb_products spp={int(spp)} seed={int(seed)} rgb={tuple(rgb.shape)} "
         f"distance={None if distance is None else tuple(distance.shape)}",
-        flush=True,
     )
     return {
         "rgb": rgb.astype(np.float32),
@@ -640,16 +635,5 @@ def _t_piece_matrices(pose: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     bar = np.eye(4, dtype=np.float64)
     bar[:3, :3] = np.diag([0.006, 0.018, 0.004])
     bar[:3, 3] = (0.018, 0.0, 0.004)
-    tilt = _plate_tilt()
+    tilt = plate_tilt()
     return pose @ tilt @ stem, pose @ tilt @ bar
-
-
-def _plate_tilt() -> np.ndarray:
-    """Tip the plate 60 degrees so the wrist ray is off the surface normal."""
-    cosine, sine = np.cos(T_TILT_RAD), np.sin(T_TILT_RAD)
-    tilt = np.eye(4, dtype=np.float64)
-    tilt[1, 1] = cosine
-    tilt[1, 2] = -sine
-    tilt[2, 1] = sine
-    tilt[2, 2] = cosine
-    return tilt

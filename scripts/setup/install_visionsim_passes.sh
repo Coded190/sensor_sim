@@ -19,7 +19,7 @@ export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o StrictHostKey
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 DEST="${VISIONSIM_ROOT:-"$ROOT/third_party/visionsim"}"
 PATCH="$ROOT/third_party/visionsim-transmission-emission.patch"
-BASE="eda2b4bb3f578562cefa7e449f6845375d58e41f"
+BASE="$(cat "$ROOT/third_party/visionsim_COMMIT")"
 REMOTE="https://github.com/wision-lab/visionsim.git"
 PULSE_PID=""
 

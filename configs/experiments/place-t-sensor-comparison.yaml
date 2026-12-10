@@ -1,0 +1,38 @@
+# Push a T block onto a goal pose with a Franka Panda in three rooms, and compare
+# policies that read physically rendered sensors against cheap approximations.
+# Every key is optional; omitted keys take the defaults in src/sensor_sim/config.py.
+name: place-t-sensor-comparison
+seed: 0
+scenes: [kitchen1, diningroom, ultramodern]
+
+sim:
+  type: isaac          # isaac | fake (kinematic stand-in, no contact physics)
+robot:
+  type: franka_panda
+task:
+  type: place_t
+sensors:
+  renderer: mitsuba
+  spp: 32              # samples per pixel for physical renders
+  stereo_parallel: false
+  stereo_policy_res: false
+  stereo_shared_film: false
+
+policy:
+  type: act
+  condition: all       # s0_rgb | stokes | stereo | itof | events | imu | stereo_imu | all
+  version: physical    # sensor stack used for training and control: physical | fast
+
+collect:
+  steps: 40            # control steps per expert episode (20 Hz)
+  episodes: 1
+train:
+  steps: 12500
+  batch_size: 8
+  lr: 1.0e-4
+  save_every: 0        # 0 keeps only the final checkpoint
+  keep_last: 3
+eval:
+  episodes: 1
+  steps: 20
+  conditions: [s0_rgb, stokes, stereo, imu, itof, events, stereo_imu, all]

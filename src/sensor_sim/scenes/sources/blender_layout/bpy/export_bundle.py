@@ -2,7 +2,7 @@
 
 Run with Blender:
 
-    blender --background --python scripts/policy/export_place_bundle_blender.py -- SCENE.blend OUT_DIR
+    blender --background --python export_bundle.py -- SCENE.blend OUT_DIR
 """
 
 from __future__ import annotations

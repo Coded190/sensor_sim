@@ -1,0 +1,258 @@
+"""Closed-loop evaluation with a continuous sensor stream.
+
+Sensors render continuously; when the action queue is empty the policy replans
+on the newest complete same-snapshot observation, and its chunk is executed
+for ``action_steps_for_policy`` control steps. Each episode is scored by the
+task's success predicate and the final distance of the object to its goal.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections import deque
+
+import numpy as np
+
+from sensor_sim.config import ExperimentConfig
+from sensor_sim.envs.factory import make_env, make_sensor_session, make_task
+from sensor_sim.envs.timing import (
+    CONTROL_HZ,
+    CONTROL_TICKS,
+    PHYSICS_DT,
+    action_steps_for_policy,
+    chunk_budget_s,
+    free_sensor_s,
+    model_call_hz,
+    net_forwards_per_chunk,
+    policy_budget_s,
+    realtime_chunk_ok,
+    realtime_replan_ok,
+)
+from sensor_sim.runs import RunLayout
+from sensor_sim.sensors.measurements import release_sensors
+from sensor_sim.sensors.stream import SensorStream
+from sensor_sim.utils.events import event_line
+from sensor_sim.utils.timeline import TimelineRecorder, set_timeline
+
+
+def sensor_latency_map(sensor_seconds: dict) -> dict[str, dict[str, float]]:
+    """Per-sensor seconds for the fast and physical stacks from one snapshot's render clocks."""
+    physical = {
+        "polarization": sensor_seconds.get("polarization"),
+        "stereo": None
+        if sensor_seconds.get("stereo_left") is None or sensor_seconds.get("stereo_right") is None
+        else float(sensor_seconds["stereo_left"]) + float(sensor_seconds["stereo_right"]),
+        "itof": sensor_seconds.get("itof"),
+        "events": sensor_seconds.get("events"),
+        "imu": sensor_seconds.get("imu"),
+    }
+    fast = {
+        "polarization": sensor_seconds.get("fast_polarization"),
+        "stereo": None
+        if sensor_seconds.get("fast_stereo_left") is None or sensor_seconds.get("fast_stereo_right") is None
+        else float(sensor_seconds["fast_stereo_left"]) + float(sensor_seconds["fast_stereo_right"]),
+        "itof": sensor_seconds.get("fast_itof"),
+        "events": sensor_seconds.get("fast_events"),
+        "imu": sensor_seconds.get("fast_imu", sensor_seconds.get("imu")),
+    }
+    return {
+        "physical": {key: float(value) for key, value in physical.items() if value is not None},
+        "fast": {key: float(value) for key, value in fast.items() if value is not None},
+    }
+
+
+def evaluate(config: ExperimentConfig, run: RunLayout, scene: str) -> dict:
+    """Evaluate the trained ``config.policy`` on ``scene``; write and return the eval record."""
+    from sensor_sim.policies.factory import load_policy
+
+    version = config.policy.version
+    condition = config.policy.condition
+    checkpoint = run.checkpoint(scene, version, condition, config.policy.type, config.seed)
+    policy = load_policy(checkpoint)
+    kind = policy.name
+    task = make_task(config)
+    env = make_env(config, scene)
+    session = make_sensor_session(config, scene, run=run)
+    ta = action_steps_for_policy(kind)
+    budget_chunk = chunk_budget_s(kind)
+    budget_policy = policy_budget_s()
+    scores = []
+    timeline = TimelineRecorder()
+    set_timeline(timeline)
+    for episode in range(int(config.eval.episodes)):
+        env.reset(config.seed + episode)
+        policy.reset()
+        session.begin_episode()
+        stream = SensorStream(session, versions=("fast", "physical"))
+        queue: deque[np.ndarray] = deque()
+        sensor_seconds = []
+        policy_seconds = []
+        replan_rows = []
+        view_matched = 1
+        for step_i in range(int(config.eval.steps)):
+            with timeline.span("main_loop", f"step_{step_i}"):
+                live = env.packet()
+                stream.submit(live)
+                stream.pump(max_grabs=1)
+                if not queue:
+                    t_need = time.perf_counter()
+                    obs = stream.latest_complete()
+                    used_finish = 0
+                    if obs is None:
+                        obs = stream.finish_until_complete()
+                        used_finish = 1
+                    pair = obs.pair
+                    measurements = pair[version]
+                    released = release_sensors(
+                        measurements,
+                        t_start=obs.time_s - CONTROL_TICKS * PHYSICS_DT,
+                        t_end=obs.time_s,
+                    )
+                    if released["observation"] is None:
+                        event_line(
+                            "eval_isaac",
+                            scene=scene,
+                            episode=episode,
+                            reason="sync_incomplete",
+                            snapshot_id=obs.snapshot_id,
+                        )
+                        break
+                    if pair["view"]["snapshot_id"] != obs.snapshot_id:
+                        view_matched = 0
+                    # age_s: wall age of the frozen snapshot when it is consumed.
+                    age_s = float(time.perf_counter() - obs.kick_wall_s)
+                    produce_s = float(obs.produce_s)
+                    policy_started = time.perf_counter()
+                    batch = policy.observation_batch(obs.packet, measurements, allow_dark=version == "fast")
+                    chunk = policy.predict_action_chunk(batch)[0].detach().cpu().numpy()
+                    policy_s = float(time.perf_counter() - policy_started)
+                    timeline.add(
+                        "policy", f"sample_chunk_{step_i}", policy_started, policy_started + policy_s, kind=kind
+                    )
+                    policy_seconds.append(policy_s)
+                    chunk_start = time.perf_counter()
+                    for action in chunk[:ta]:
+                        queue.append(np.asarray(action, dtype=np.float32))
+                    timeline.add(
+                        "action_chunk",
+                        f"enqueue_{step_i}",
+                        chunk_start,
+                        time.perf_counter(),
+                        n_action_steps=ta,
+                        free_sensor_s=free_sensor_s(kind, policy_s),
+                    )
+                    replan_stall_s = float(time.perf_counter() - t_need)
+                    mapped = sensor_latency_map(pair.get("sensor_seconds") or {})
+                    rt_chunk = realtime_chunk_ok(age_s, kind)
+                    rt_replan = realtime_replan_ok(replan_stall_s)
+                    replan_rows.append(
+                        {
+                            "step": step_i,
+                            "snapshot_id": obs.snapshot_id,
+                            "obs_need_to_consume_s": replan_stall_s,
+                            "replan_stall_s": replan_stall_s,
+                            "age_s": age_s,
+                            "produce_s": produce_s,
+                            "used_finish_until_complete": used_finish,
+                            "realtime_chunk": rt_chunk,
+                            "realtime_replan": rt_replan,
+                            "chunk_budget_s": budget_chunk,
+                            "policy_budget_s": budget_policy,
+                            "free_sensor_s": free_sensor_s(kind, policy_s),
+                            "sensor_seconds": pair.get("sensor_seconds") or {},
+                            "per_sensor": mapped,
+                            "fast_seconds": float(pair.get("fast_seconds", 0.0)),
+                            "physical_seconds": float(pair.get("physical_seconds", 0.0)),
+                            "policy_seconds": policy_s,
+                        }
+                    )
+                    sensor_seconds.append(
+                        float(pair["physical_seconds"] if version == "physical" else pair["fast_seconds"])
+                    )
+                    event_line(
+                        "eval_replan",
+                        scene=scene,
+                        episode=episode,
+                        step=step_i,
+                        policy=kind,
+                        n_action_steps=ta,
+                        queue=len(queue),
+                        snapshot_id=obs.snapshot_id,
+                        age_s=age_s,
+                        produce_s=produce_s,
+                        replan_stall_s=replan_stall_s,
+                        realtime_chunk=rt_chunk,
+                        realtime_replan=rt_replan,
+                        used_finish=used_finish,
+                        free_sensor_s=free_sensor_s(kind, policy_s),
+                    )
+                action = queue.popleft()
+                action_t0 = time.perf_counter()
+                env.step(action)
+                timeline.add("action_chunk", f"step_{step_i}", action_t0, time.perf_counter())
+                stream.pump(max_grabs=1)
+        pose = env.predicate_pose()
+        success = task.success(pose)
+        position_error = task.position_error_m(pose)
+        scores.append(
+            {
+                "episode": episode,
+                "success": int(success),
+                "position_error_m": position_error,
+                "sensor_seconds": sensor_seconds,
+                "policy_seconds": policy_seconds,
+                "replans": replan_rows,
+                "n_action_steps": ta,
+                "control_hz": CONTROL_HZ,
+                "model_call_hz": model_call_hz(kind),
+                "observation_budget_s": budget_chunk,
+                "chunk_budget_s": budget_chunk,
+                "policy_budget_s": budget_policy,
+                "free_sensor_s_median": float(np.median([free_sensor_s(kind, s) for s in policy_seconds]))
+                if policy_seconds
+                else None,
+                "net_forwards_per_chunk": net_forwards_per_chunk(kind),
+                "view_matched": view_matched,
+                "policy_in_clock": 0,
+                "stream_completed": stream.completed,
+                "stream_dropped_pending": stream.dropped_pending,
+            }
+        )
+        event_line(
+            "eval_isaac",
+            scene=scene,
+            episode=episode,
+            success=int(success),
+            position_error_m=position_error,
+            backend=config.sim.type,
+            version=version,
+            view_matched=view_matched,
+            n_action_steps=ta,
+            replans=len(replan_rows),
+            stream_completed=stream.completed,
+            stream_dropped_pending=stream.dropped_pending,
+        )
+    set_timeline(None)
+    timeline_path = run.timeline(scene, kind, version)
+    timeline.write(timeline_path)
+    event_line("timeline_write", path=str(timeline_path), intervals=len(timeline.intervals))
+    record = {
+        "episodes": scores,
+        "backend": config.sim.type,
+        "version": version,
+        "condition": condition,
+        "policy": kind,
+        "n_action_steps": ta,
+        "control_hz": CONTROL_HZ,
+        "model_call_hz": model_call_hz(kind),
+        "observation_budget_s": budget_chunk,
+        "chunk_budget_s": budget_chunk,
+        "policy_budget_s": budget_policy,
+        "net_forwards_per_chunk": net_forwards_per_chunk(kind),
+        "stream": "continuous_same_snapshot",
+    }
+    destination = run.eval_file(scene, version, condition, kind, config.seed)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    return record

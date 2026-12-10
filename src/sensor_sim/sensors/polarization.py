@@ -52,6 +52,14 @@ def coarse_from_beauty(rgb: np.ndarray) -> dict[str, np.ndarray]:
     return {"s0": s0, "s1": s1, "s2": s2, "s3": s3}
 
 
+def linear_polarization(stokes: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """Degree and angle of linear polarization, with an intensity floor."""
+    s0 = np.maximum(stokes["s0"], 1e-4)
+    dolp = np.sqrt(stokes["s1"] ** 2 + stokes["s2"] ** 2) / s0
+    aolp = 0.5 * np.arctan2(stokes["s2"], stokes["s1"])
+    return dolp, aolp
+
+
 def polarization_mae(coarse: dict[str, np.ndarray], physical: dict[str, np.ndarray]) -> tuple[float, int]:
     """Mean absolute error on S1, S2, and S3 where physical S0 exceeds 1e-4."""
     mask = physical["s0"] > 1e-4
