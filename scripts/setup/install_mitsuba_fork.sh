@@ -42,6 +42,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 DEST="${MITSUBA_SRC:-"$ROOT/third_party/mitsuba3"}"
 PATCH="$ROOT/third_party/mitsuba-reuse-graph.patch"
 VARIANT_PATCH="$ROOT/third_party/mitsuba-variants.patch"
+OPENEXR_PATCH="$ROOT/third_party/mitsuba-openexr-cstdint.patch"
 TAG="v3.9.1"
 REMOTE="https://github.com/mitsuba-renderer/mitsuba3.git"
 REQUIRED_VARIANT="cuda_ad_spectral_polarized"
@@ -126,6 +127,16 @@ fi
 if [[ ! -d "$NEED" || ! -d "$IOR" ]]; then
   echo "event=mitsuba_submodules_missing cmake_defaults=$NEED ior=$IOR" >&2
   exit 1
+fi
+
+# OpenEXR 2.x uses uint64_t without <cstdint>; GCC 13+ rejects that. The file
+# lives in a submodule, so apply with patch(1) after the submodules exist.
+TILED="$DEST/ext/openexr/OpenEXR/IlmImf/ImfTiledMisc.cpp"
+if ! grep -q "#include <cstdint>" "$TILED"; then
+  patch -d "$DEST" -p1 --forward --silent < "$OPENEXR_PATCH"
+  echo "event=mitsuba_openexr_patch_applied dest=$DEST"
+else
+  echo "event=mitsuba_openexr_patch_present dest=$DEST"
 fi
 
 # The generated mitsuba.conf names every variant in a dictionary. Only the

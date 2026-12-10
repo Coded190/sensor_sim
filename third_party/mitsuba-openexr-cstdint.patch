@@ -1,0 +1,12 @@
+diff --git a/ext/openexr/OpenEXR/IlmImf/ImfTiledMisc.cpp b/ext/openexr/OpenEXR/IlmImf/ImfTiledMisc.cpp
+index 06ea314..8454b45 100644
+--- a/ext/openexr/OpenEXR/IlmImf/ImfTiledMisc.cpp
++++ b/ext/openexr/OpenEXR/IlmImf/ImfTiledMisc.cpp
+@@ -45,6 +45,7 @@
+ #include <ImfChannelList.h>
+ #include <ImfTileDescription.h>
+ #include <algorithm>
++#include <cstdint>
+ #include <limits>
+ 
+ #include "ImfNamespace.h"
