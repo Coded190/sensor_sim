@@ -1,4 +1,9 @@
 .venv/
+.vscode/
+/build/
+/meshes/
+/textures/
+.cache/
 .vendor/
 .missing_external/
 outputs/
