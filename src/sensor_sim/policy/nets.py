@@ -1,4 +1,4 @@
-"""ACT and a small diffusion policy. Both read RGB, and optionally a second image.
+"""ACT policy network. It reads RGB, and optionally a second image and extra sensors.
 
 The second image is fused through a linear layer whose weights start at zero,
 so the first forward pass matches the RGB policy. A normal map does not use
@@ -106,7 +106,7 @@ class EventPacketEncoder(nn.Module):
 
 
 class PolicyNet(nn.Module):
-    """Chunk predictor. ``kind`` is ``act`` (L1 regression) or ``diffusion`` (noise prediction).
+    """Action-chunk predictor trained with an L1 loss (ACT). ``kind`` must be ``act``.
 
     ``sensors`` names extra image stems. Each has its own encoder and a zero-init
     fuse, so a fine-tune that loads the RGB weights starts at the RGB action.
@@ -117,8 +117,8 @@ class PolicyNet(nn.Module):
         self, kind: str, use_second: bool, chunk: int = 8, sensors: tuple[str, ...] = (), dropout: float = 0.1
     ) -> None:
         super().__init__()
-        if kind not in ("act", "diffusion"):
-            raise ValueError(f"kind must be act or diffusion, got {kind}")
+        if kind != "act":
+            raise ValueError(f"kind must be act, got {kind}")
         unknown = [name for name in sensors if name not in IMAGE_SENSORS]
         if unknown:
             raise ValueError(f"unknown sensor {unknown}")
@@ -137,17 +137,8 @@ class PolicyNet(nn.Module):
         layer = nn.TransformerEncoderLayer(
             d_model=128, nhead=4, dim_feedforward=256, batch_first=True, dropout=float(dropout)
         )
-        self.register_buffer("policy_code", torch.tensor([0.0 if kind == "act" else 1.0]))
         self.encoder = nn.TransformerEncoder(layer, num_layers=2)
         self.head = nn.Linear(128, self.chunk * 5)
-        self.noise_net = nn.Sequential(
-            nn.Linear(128 + 32 + self.chunk * 5, 256),
-            nn.ReLU(),
-            nn.Linear(256, 256),
-            nn.ReLU(),
-            nn.Linear(256, self.chunk * 5),
-        )
-        self.time_net = nn.Sequential(nn.Linear(1, 32), nn.ReLU(), nn.Linear(32, 32))
 
     def features(
         self,
@@ -184,20 +175,12 @@ class PolicyNet(nn.Module):
         rgb: torch.Tensor,
         state: torch.Tensor,
         extra: torch.Tensor | None = None,
-        noisy: torch.Tensor | None = None,
-        time: torch.Tensor | None = None,
         extras: dict[str, torch.Tensor] | None = None,
         imu: torch.Tensor | None = None,
         event_packet: torch.Tensor | None = None,
     ) -> torch.Tensor:
         cond = self.features(rgb, state, extra, extras, imu, event_packet)
-        if self.kind == "act":
-            return self.head(cond).view(-1, self.chunk, 5)
-        if noisy is None or time is None:
-            raise ValueError("diffusion forward needs the noisy action and the timestep")
-        step = self.time_net(time.view(-1, 1))
-        flat = noisy.view(noisy.shape[0], -1)
-        return self.noise_net(torch.cat([cond, step, flat], dim=-1)).view(-1, self.chunk, 5)
+        return self.head(cond).view(-1, self.chunk, 5)
 
     def sample_chunk(
         self,
@@ -208,20 +191,8 @@ class PolicyNet(nn.Module):
         imu: torch.Tensor | None = None,
         event_packet: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Full action chunk, shape ``(B, 8, 5)``, in the space the net was trained on.
-
-        Diffusion uses ``denoise_epsilon`` at the same 8 levels used in training.
-        The sample is not clipped to ``[-1, 1]``.
-        """
-        if self.kind == "act":
-            return self.forward(rgb, state, extra, extras=extras, imu=imu, event_packet=event_packet)
-
-        def predict(sample: torch.Tensor, scale: float) -> torch.Tensor:
-            time = torch.full((sample.shape[0],), scale, device=sample.device)
-            return self.forward(rgb, state, extra, sample, time, extras, imu, event_packet)
-
-        sample = torch.randn(rgb.shape[0], self.chunk, 5, device=rgb.device)
-        return denoise_epsilon(sample, predict)
+        """Full action chunk, shape ``(B, 8, 5)``, in the normalized space the net was trained on."""
+        return self.forward(rgb, state, extra, extras=extras, imu=imu, event_packet=event_packet)
 
     def act(
         self,
@@ -236,24 +207,11 @@ class PolicyNet(nn.Module):
         return self.sample_chunk(rgb, state, extra, extras, imu, event_packet)[:, 0]
 
 
-def refuse_cross_policy(model: PolicyNet, state: dict) -> None:
-    """An ACT checkpoint must not initialize a diffusion net. The keys match."""
-    if "policy_code" not in state:
-        if model.kind != "act":
-            raise ValueError("reason=act_state_refused")
-        return
-    expected = 0.0 if model.kind == "act" else 1.0
-    found = float(state["policy_code"].detach().float().view(-1)[0])
-    if found != expected:
-        raise ValueError(f"reason=policy_mismatch expected={expected} found={found}")
-
-
 def load_rgb_weights(model: PolicyNet, state: dict) -> None:
     """Copy RGB weights. New sensor fuses and the IMU branch stay at zero."""
-    refuse_cross_policy(model, state)
     own = model.state_dict()
     for key, value in state.items():
-        if key == "policy_code" or key.startswith("sensor_") or key.startswith("imu."):
+        if key.startswith("sensor_") or key.startswith("imu."):
             continue
         if key in own and tuple(own[key].shape) == tuple(value.shape):
             own[key] = value
@@ -266,18 +224,3 @@ def load_rgb_weights(model: PolicyNet, state: dict) -> None:
         nn.init.zeros_(model.events.out.bias)
     nn.init.zeros_(model.imu.weight)
     nn.init.zeros_(model.imu.bias)
-
-
-def denoise_epsilon(sample: torch.Tensor, predict) -> torch.Tensor:
-    """Invert ``noisy = clean + t * epsilon`` over t = 1, 7/8, ..., 1/8.
-
-    ``predict(sample, t)`` returns epsilon. The same epsilon is reused at the
-    next smaller t, so a perfect predictor returns the clean sample.
-    """
-    for step in range(8, 0, -1):
-        scale = step / 8.0
-        epsilon = predict(sample, scale)
-        clean = sample - scale * epsilon
-        next_scale = (step - 1) / 8.0
-        sample = clean + next_scale * epsilon
-    return sample

@@ -81,7 +81,7 @@ def _reexec_isaac() -> None:
     if os.environ.get("SENSOR_SIM_ISAAC_PYTHON") == "1":
         return
     command = sys.argv[1] if len(sys.argv) > 1 else ""
-    if command not in {"smoke", "collect", "eval", "contact-probe"}:
+    if command not in {"smoke", "collect", "eval"}:
         return
     if "kit/python" in Path(sys.executable).as_posix():
         os.environ["SENSOR_SIM_ISAAC_PYTHON"] = "1"
@@ -113,7 +113,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Closed-loop Franka place_t.")
     parser.add_argument(
         "command",
-        choices=("export-bundles", "sensors", "smoke", "collect", "train", "eval", "rq", "grid", "contact-probe"),
+        choices=("export-bundles", "sensors", "smoke", "collect", "train", "eval", "rq"),
     )
     parser.add_argument("--scenes", default="kitchen1")
     parser.add_argument("--backend", choices=("isaac", "fake"), default="isaac")
@@ -125,11 +125,8 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--version", choices=("physical", "fast"), default="physical")
     parser.add_argument("--condition", default="all")
-    parser.add_argument("--policy", choices=("act", "diffusion"), default="act")
-    parser.add_argument("--policies", default="act,diffusion")
+    parser.add_argument("--policy", choices=("act",), default="act")
     parser.add_argument("--spp", type=int, default=32)
-    parser.add_argument("--seeds", default="0,1,2")
-    parser.add_argument("--conditions", default="s0_rgb,stokes,stereo,imu,itof,events,stereo_imu,all")
     args = parser.parse_args()
     if args.command == "export-bundles":
         export_bundles(tuple(part for part in args.scenes.split(",") if part))
@@ -143,17 +140,11 @@ def main() -> None:
     if args.command == "collect":
         collect(args)
         return
-    if args.command == "contact-probe":
-        contact_probe(args)
-        return
     if args.command == "train":
         train(args)
         return
     if args.command == "eval":
         evaluate(args)
-        return
-    if args.command == "grid":
-        run_grid(args)
         return
     write_rq()
 
@@ -411,67 +402,6 @@ def _actor(kind: str):
     return act
 
 
-def contact_probe(args) -> None:
-    """Approach, contact, then push. No Mitsuba.
-
-    Needs non-zero finger-T force and at least 1 mm of T travel. Twelve control
-    steps leave room for the high approach, the 1 mm overlap, and the 3 cm push.
-    """
-    from sensor_sim.policy.closed_loop import CONTACT_FORCE_N, PUSH_DISTANCE_M, scripted_push
-
-    env = _env(args)
-    env.reset(args.seed)
-    moved = 0.0
-    force_peak = 0.0
-    steps = 12
-    event_line(
-        "contact_probe_start",
-        steps=steps,
-        push_distance_m=PUSH_DISTANCE_M,
-        contact_force_n=CONTACT_FORCE_N,
-        park_offset_m=getattr(env, "park_offset_m", None),
-    )
-    for index in range(steps):
-        packet = env.packet()
-        command = scripted_push(packet)
-        event_line(
-            "contact_probe_command",
-            index=index,
-            action=",".join(f"{float(value):.6g}" for value in command),
-            park_offset_m=packet.get("park_offset_m"),
-            tee_force_peak_n=packet.get("tee_force_peak_n"),
-            finger_force_peak_n=packet.get("finger_force_peak_n"),
-        )
-        stepped = env.step(command)
-        moved = max(moved, float(stepped["t_delta_m"]))
-        force_peak = max(
-            force_peak,
-            float(stepped.get("tee_force_peak_n", 0.0) or 0.0),
-            float(stepped.get("finger_force_peak_n", 0.0) or 0.0),
-        )
-        event_line(
-            "contact_probe_step",
-            index=index,
-            t_delta_m=stepped["t_delta_m"],
-            pinch_gap_m=stepped.get("pinch_gap_m"),
-            tee_force_peak_n=stepped.get("tee_force_peak_n"),
-            finger_force_peak_n=stepped.get("finger_force_peak_n"),
-            contacted=int(bool(getattr(env, "_contacted", False))),
-        )
-    event_line(
-        "contact_probe_done",
-        t_delta_max_m=moved,
-        tee_force_peak_n=getattr(env, "_force_peak_n", {}).get("tee"),
-        finger_force_peak_n=getattr(env, "_force_peak_n", {}).get("fingers"),
-        force_peak_n=force_peak,
-        push_distance_m=PUSH_DISTANCE_M,
-    )
-    if force_peak < CONTACT_FORCE_N:
-        raise SystemExit("reason=contact_force_missed")
-    if moved < 1.0e-3:
-        raise SystemExit("reason=contact_missed")
-
-
 def collect(args) -> None:
     steps = 2 if args.smoke else int(args.collect_steps)
     episodes = 1
@@ -707,10 +637,7 @@ def train(args) -> None:
     model = PolicyNet(args.policy, use_second=use_second, sensors=sensors, dropout=0.0).to(device)
     mean, std = action_stats(actions)
     scaled = scale_action(actions, mean, std)
-    if args.policy == "diffusion":
-        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-4, weight_decay=1e-6)
-    else:
-        optimizer = torch.optim.Adam(model.parameters(), lr=1e-4)
+    optimizer = torch.optim.Adam(model.parameters(), lr=1e-4)
     started = time.perf_counter()
     last = 0.0
     for step in range(args.steps):
@@ -725,26 +652,10 @@ def train(args) -> None:
         batch_state = states[draw]
         batch_imu = None if imu is None else imu[draw]
         target = scaled[draw]
-        if args.policy == "act":
-            prediction = model(
-                batch_rgb, batch_state, extra=batch_second, extras=batch_extra, imu=batch_imu, event_packet=batch_events
-            )
-            loss = torch.mean(torch.abs(prediction - target))
-        else:
-            draw_t = torch.randint(1, 9, (target.shape[0],), device=target.device)
-            scale = draw_t.float().view(-1, 1, 1) / 8.0
-            noise = torch.randn_like(target)
-            prediction = model(
-                batch_rgb,
-                batch_state,
-                extra=batch_second,
-                noisy=target + scale * noise,
-                time=scale.view(-1),
-                extras=batch_extra,
-                imu=batch_imu,
-                event_packet=batch_events,
-            )
-            loss = torch.mean((prediction - noise) ** 2)
+        prediction = model(
+            batch_rgb, batch_state, extra=batch_second, extras=batch_extra, imu=batch_imu, event_packet=batch_events
+        )
+        loss = torch.mean(torch.abs(prediction - target))
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         optimizer.step()
@@ -1140,7 +1051,7 @@ def sensor_check(args) -> None:
 
 RQ_CONDITIONS = ("s0_rgb", "stokes", "stereo", "imu", "itof", "events", "stereo_imu", "all")
 RQ1_SENSORS = ("polarization", "stereo", "itof", "events", "imu")
-POLICIES = ("act", "diffusion")
+POLICIES = ("act",)
 
 
 def _mean_gap(rows: list[dict], key: str) -> float | None:
@@ -1423,174 +1334,6 @@ def write_charts(rq: Path, rq1: dict, rq2: dict, rq3: dict) -> None:
     event_line("rq_charts", path=str(folder))
 
 
-def run_grid(args) -> None:
-    """One process per GPU. Collect, then train, then eval. The kitchen1 gate must already have passed."""
-    gate = json.loads((OUT / "smoke" / "kitchen1" / "deliverables.json").read_text(encoding="utf-8"))
-    if int(gate.get("deliverables_ready", 0)) != 1:
-        raise SystemExit("reason=smoke_failed")
-    from sensor_sim.policy.gpu_wait import choose_gpu, query_gpus
-
-    scenes = tuple(part for part in args.scenes.split(",") if part)
-    conditions = tuple(part for part in args.conditions.split(",") if part)
-    policies = tuple(part for part in args.policies.split(",") if part)
-    unknown = [name for name in conditions if name not in RQ_CONDITIONS]
-    if unknown:
-        raise SystemExit(f"reason=unknown_condition names={','.join(unknown)}")
-    for scene in scenes:
-        fit_path = ROOT / "reports/rss_place_t/closed_loop/arm_fit" / f"{scene}.json"
-        if not fit_path.is_file():
-            raise SystemExit(f"reason=arm_fit_missing path={fit_path}")
-        fit = json.loads(fit_path.read_text(encoding="utf-8"))
-        if int(fit.get("passed", 0)) != 1:
-            raise SystemExit(f"reason=arm_fit_rejected scene={scene} gripper_fit_m={fit.get('gripper_fit_m')}")
-    event_line(
-        "grid_scope",
-        scenes=",".join(scenes),
-        conditions=",".join(conditions),
-        policies=",".join(policies),
-        seed=args.seed,
-    )
-    jobs = []
-    for scene in scenes:
-        for policy in policies:
-            jobs.append(("collect", scene, "physical", "s0_rgb", policy, args.collect_steps))
-    for scene in scenes:
-        for version in ("physical", "fast"):
-            for condition in conditions:
-                for policy in policies:
-                    jobs.append(
-                        ("train", scene, version, condition, policy, 2000 if args.steps == 12500 else args.steps)
-                    )
-    for scene in scenes:
-        for version in ("physical", "fast"):
-            for condition in conditions:
-                for policy in policies:
-                    jobs.append(("eval", scene, version, condition, policy, args.eval_steps))
-
-    def finished_output(job: tuple) -> Path:
-        command, scene, version, condition, policy, _steps = job
-        if command == "collect":
-            return OUT / "collect" / "isaac" / scene / "paired" / policy / "transitions.json"
-        if command == "train":
-            return OUT / "train" / "isaac" / scene / version / condition / policy / "seed0" / f"{policy}.pt"
-        return OUT / "eval" / "isaac" / scene / version / condition / policy / "seed0.json"
-
-    pending = [job for job in jobs if not finished_output(job).is_file()]
-    for job in jobs:
-        if finished_output(job).is_file():
-            event_line("grid_skip", command=job[0], scene=job[1], version=job[2], condition=job[3], policy=job[4])
-    running: dict[int, tuple[subprocess.Popen, tuple]] = {}
-    log_dir = OUT / "grid"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    script = str(Path(__file__).resolve())
-
-    def deps_ready(job: tuple) -> bool:
-        """Train waits on collect; eval waits on that train checkpoint."""
-        command, scene, version, condition, policy, _steps = job
-        if command == "collect":
-            return True
-        collect_out = OUT / "collect" / "isaac" / scene / "paired" / policy / "transitions.json"
-        if not collect_out.is_file():
-            return False
-        if command == "eval":
-            ckpt = OUT / "train" / "isaac" / scene / version / condition / policy / "seed0" / f"{policy}.pt"
-            return ckpt.is_file()
-        return True
-
-    def launch(job: tuple) -> bool:
-        rows = []
-        try:
-            rows = query_gpus()
-        except Exception as exc:
-            event_line("gpu_query_failed", detail=str(exc).replace(" ", "_")[:160])
-            return False
-        occupied = set(running)
-        choice = choose_gpu([row for row in rows if int(row["index"]) not in occupied], 8192)
-        if choice is None:
-            return False
-        command, scene, version, condition, policy, steps = job
-        argv = [
-            sys.executable,
-            script,
-            command,
-            "--scenes",
-            scene,
-            "--policy",
-            policy,
-            "--seed",
-            "0",
-            "--spp",
-            str(args.spp),
-            "--backend",
-            "isaac",
-        ]
-        if command == "collect":
-            argv.extend(["--collect-steps", str(steps)])
-        elif command == "train":
-            argv.extend(["--version", version, "--condition", condition, "--steps", str(steps)])
-        else:
-            argv.extend(["--version", version, "--condition", condition, "--eval-steps", str(steps), "--episodes", "1"])
-        env = os.environ.copy()
-        env["CUDA_VISIBLE_DEVICES"] = str(choice["index"])
-        env.setdefault("OMNI_KIT_ACCEPT_EULA", "YES")
-        log_path = log_dir / f"{command}-{scene}-{version}-{condition}-{policy}.log"
-        handle = log_path.open("w", encoding="utf-8")
-        process = subprocess.Popen(argv, env=env, stdout=handle, stderr=subprocess.STDOUT)
-        running[int(choice["index"])] = (process, job)
-        event_line(
-            "grid_start",
-            gpu=choice["index"],
-            command=command,
-            scene=scene,
-            version=version,
-            condition=condition,
-            policy=policy,
-            pid=process.pid,
-        )
-        return True
-
-    while pending or running:
-        finished = []
-        for index, (process, job) in running.items():
-            code = process.poll()
-            if code is None:
-                continue
-            finished.append(index)
-            event_line(
-                "grid_done",
-                gpu=index,
-                command=job[0],
-                scene=job[1],
-                version=job[2],
-                condition=job[3],
-                policy=job[4],
-                exit=code,
-            )
-            if code != 0 or not finished_output(job).is_file():
-                event_line(
-                    "grid_abort",
-                    command=job[0],
-                    scene=job[1],
-                    version=job[2],
-                    condition=job[3],
-                    policy=job[4],
-                    exit=code,
-                    output=str(finished_output(job)),
-                )
-                pending.clear()
-        for index in finished:
-            del running[index]
-        while pending and len(running) < 2:
-            ready_i = next((i for i, job in enumerate(pending) if deps_ready(job)), None)
-            if ready_i is None or not launch(pending[ready_i]):
-                break
-            pending.pop(ready_i)
-        if pending or running:
-            time.sleep(5)
-    write_rq()
-    event_line("grid_complete", jobs=len(jobs))
-
-
 def write_rq() -> None:
     """RQ1–RQ3 from Isaac collects and evals. A missing run stays null. Policies are not pooled."""
     rq = OUT / "rq"
@@ -1610,20 +1353,12 @@ def write_rq() -> None:
             "policy_budget_s": policy_budget_s(),
             "net_forwards_per_chunk": net_forwards_per_chunk("act"),
         },
-        "diffusion": {
-            "n_action_steps": action_steps_for_policy("diffusion"),
-            "model_call_hz": model_call_hz("diffusion"),
-            "observation_budget_s": observation_budget_s("diffusion"),
-            "chunk_budget_s": chunk_budget_s("diffusion"),
-            "policy_budget_s": policy_budget_s(),
-            "net_forwards_per_chunk": net_forwards_per_chunk("diffusion"),
-        },
         "definition": (
             "RQ1: per-sensor medians from continuous same-snapshot stream. "
             "realtime_chunk = age_s <= chunk_budget_s (Ta/CONTROL_HZ). "
             "realtime_replan = replan_stall_s <= policy_budget_s (0.05 s). "
             "Bars are sensor produce times; stall is annotated separately. "
-            "ACT Ta=8; diffusion Ta=4."
+            "ACT Ta=8."
         ),
         "image": "512^2 render, 128^2 policy image. spp 32. The spp-1 smoke is not this number.",
     }
@@ -1711,7 +1446,7 @@ def write_rq() -> None:
                 "conditions": conditions,
             }
     rq2 = {
-        "caption": "simulated robustness. No real robot was run. ACT and diffusion are not pooled.",
+        "caption": "simulated robustness. No real robot was run.",
         "definition": (
             "physical_position_error_m and fast_position_error_m are the median final "
             "||T position - goal|| in meters over view-matched eval episodes for that scene, "
@@ -1751,7 +1486,7 @@ def write_rq() -> None:
             "delta_m is median_error(s0_rgb) minus median_error(config) on the physical stack, "
             "same scene and policy. Error is final ||T-goal|| in meters (lower better). "
             "Positive delta means the config helps versus RGB alone. "
-            "A missing eval is null and is not entered as zero. ACT and diffusion are not pooled."
+            "A missing eval is null and is not entered as zero."
         ),
         "conditions": ["s0_rgb", *rq3_conditions],
         "seeds": [0],

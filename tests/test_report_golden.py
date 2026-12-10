@@ -24,6 +24,21 @@ def _runner():
     return module
 
 
+def _act_only(report: dict) -> dict:
+    """The golden predates the removal of the diffusion policy; drop its entries."""
+    report.pop("diffusion", None)
+    for scene in report.get("scenes", {}).values():
+        scene.get("policies", scene).pop("diffusion", None)
+    if "policies" in report:
+        report["policies"] = [p for p in report["policies"] if p != "diffusion"]
+    if "definition" in report:
+        report["definition"] = report["definition"].replace(" ACT Ta=8; diffusion Ta=4.", " ACT Ta=8.")
+        report["definition"] = report["definition"].replace(" ACT and diffusion are not pooled.", "")
+    if "caption" in report:
+        report["caption"] = report["caption"].replace(" ACT and diffusion are not pooled.", "")
+    return report
+
+
 def test_report_matches_the_pre_refactor_golden(tmp_path, monkeypatch):
     runner = _runner()
     out = tmp_path / "closed_loop"
@@ -33,5 +48,5 @@ def test_report_matches_the_pre_refactor_golden(tmp_path, monkeypatch):
     runner.write_rq()
     for name in ("rq1_latency.json", "rq2_physical_minus_fast.json", "rq3_marginal.json"):
         got = json.loads((out / "rq" / name).read_text(encoding="utf-8"))
-        want = json.loads((FIXTURE / "golden" / name).read_text(encoding="utf-8"))
+        want = _act_only(json.loads((FIXTURE / "golden" / name).read_text(encoding="utf-8")))
         assert got == want, name

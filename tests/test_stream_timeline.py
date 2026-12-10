@@ -13,7 +13,6 @@ from sensor_sim.policy.stream_timeline import TimelineRecorder, lane_for_sensor_
 
 def test_free_sensor_subtracts_measured_call_not_budget():
     assert free_sensor_s("act", 0.05) == pytest.approx(0.35)
-    assert free_sensor_s("diffusion", 0.05) == pytest.approx(0.15)
 
 
 def test_lane_mapping():

@@ -597,7 +597,7 @@ def test_collect_refuses_a_scripted_command():
         collect_episode(FakeFrankaEnv(), version="physical", steps=1, seed=0, session=object())
 
 
-def test_action_queue_horizons_differ_for_act_and_diffusion():
+def test_act_action_queue_and_realtime_budgets():
     from collections import deque
 
     from sensor_sim.policy.closed_loop import (
@@ -615,30 +615,24 @@ def test_action_queue_horizons_differ_for_act_and_diffusion():
     )
 
     assert action_steps_for_policy("act") == 8
-    assert action_steps_for_policy("diffusion") == 4
     assert model_call_hz("act") == 2.5
-    assert model_call_hz("diffusion") == 5.0
     assert observation_budget_s("act") == 0.4
-    assert observation_budget_s("diffusion") == 0.2
     assert chunk_budget_s("act") == 0.4
-    assert chunk_budget_s("diffusion") == 0.2
     assert policy_budget_s() == POLICY_BUDGET_S == 0.05
     assert free_sensor_s("act", 0.022) == pytest.approx(0.378)
-    assert free_sensor_s("diffusion", 0.175) == pytest.approx(0.025)
     assert free_sensor_s("act", 0.5) < 0.0
     assert realtime_chunk_ok(0.39, "act") == 1
     assert realtime_chunk_ok(0.41, "act") == 0
     assert realtime_replan_ok(0.04) == 1
     assert realtime_replan_ok(0.06) == 0
     assert net_forwards_per_chunk("act") == 1
-    assert net_forwards_per_chunk("diffusion") == 8
     sensors, use_imu = condition_spec("stereo_imu")
     assert sensors == ("stereo",) and use_imu is True
     all_sensors, all_imu = condition_spec("all")
     assert "polarization" in all_sensors and all_imu is True
 
     chunk = np.arange(40, dtype=np.float32).reshape(8, 5)
-    for kind, expected in (("act", 8), ("diffusion", 4)):
+    for kind, expected in (("act", 8),):
         queue = deque()
         for action in chunk[: action_steps_for_policy(kind)]:
             queue.append(action)
@@ -770,7 +764,7 @@ def test_rq2_rq3_use_distance_not_binary_success(tmp_path, monkeypatch):
     root = tmp_path / "closed_loop"
     monkeypatch.setattr(runner, "OUT", root)
     monkeypatch.setattr(runner, "SCENES", ("kitchen1",))
-    for policy in ("act", "diffusion"):
+    for policy in ("act",):
         collect = root / "collect" / "isaac" / "kitchen1" / "paired" / policy
         collect.mkdir(parents=True)
         collect.joinpath("transitions.json").write_text(
@@ -807,7 +801,7 @@ def test_rq2_rq3_use_distance_not_binary_success(tmp_path, monkeypatch):
         )
     for version in ("physical", "fast"):
         for condition, err in (("s0_rgb", 0.20), ("stokes", 0.10), ("stereo_imu", 0.15), ("all", 0.05)):
-            for policy in ("act", "diffusion"):
+            for policy in ("act",):
                 folder = root / "eval" / "isaac" / "kitchen1" / version / condition / policy
                 folder.mkdir(parents=True)
                 folder.joinpath("seed0.json").write_text(
@@ -815,7 +809,7 @@ def test_rq2_rq3_use_distance_not_binary_success(tmp_path, monkeypatch):
                     encoding="utf-8",
                 )
     # Eval replan rows with dual gates so RQ1 charts can annotate stall/age.
-    for policy in ("act", "diffusion"):
+    for policy in ("act",):
         folder = root / "eval" / "isaac" / "kitchen1" / "physical" / "s0_rgb" / policy
         folder.mkdir(parents=True, exist_ok=True)
         folder.joinpath("seed0.json").write_text(

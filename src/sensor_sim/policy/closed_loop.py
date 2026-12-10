@@ -42,10 +42,9 @@ HAND_TRACK_M = 0.05
 EPISODE_STEPS = 100
 CHUNK = 8
 CHUNK_BUDGET_S = CHUNK / CONTROL_HZ
-# LeRobot-style execution horizons. ACT plays the full chunk; diffusion
-# keeps T_a < T_p (paper receding horizon) so model_call_hz differs.
+# LeRobot-style execution horizon: ACT plays the full chunk before the next
+# observation.
 ACT_ACTION_STEPS = 8
-DIFFUSION_ACTION_STEPS = 4
 # After a complete ObsPacket is in hand, sample_chunk must finish in one control step.
 POLICY_BUDGET_S = STEP_BUDGET_S
 STEREO_BASELINE_M = 0.065
@@ -69,8 +68,6 @@ def action_steps_for_policy(kind: str) -> int:
     """How many predicted actions to execute before the next observation."""
     if kind == "act":
         return ACT_ACTION_STEPS
-    if kind == "diffusion":
-        return DIFFUSION_ACTION_STEPS
     raise ClosedLoopError(f"reason=unknown_policy kind={kind}")
 
 
@@ -105,11 +102,9 @@ def free_sensor_s(kind: str, policy_call_s: float) -> float:
 
 
 def net_forwards_per_chunk(kind: str) -> int:
-    """ACT: one forward. Diffusion: eight denoise_epsilon predicts."""
+    """ACT: one forward pass per chunk."""
     if kind == "act":
         return 1
-    if kind == "diffusion":
-        return 8
     raise ClosedLoopError(f"reason=unknown_policy kind={kind}")
 
 
