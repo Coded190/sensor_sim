@@ -1,4 +1,4 @@
-.PHONY: sync test rss-smoke scene-gen-smoke phase0-smoke clean-outputs
+.PHONY: sync test rss-smoke clean-outputs
 
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 
@@ -10,12 +10,6 @@ test:
 
 rss-smoke:
 	$(ROOT)/scripts/policy/with_isaac.sh $(ROOT)/scripts/policy/run_closed_loop.py smoke --scenes kitchen1
-
-scene-gen-smoke:
-	uv run scene-gen --config configs/scenes/sphere.yaml --output outputs/scene_gen_smoke
-
-phase0-smoke:
-	uv run phase0 --scene dielectric_sphere --variant llvm_ad_spectral_polarized --resolution 64 --spp 8
 
 clean-outputs:
 	rm -rf outputs
