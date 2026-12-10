@@ -48,13 +48,23 @@ def _load() -> dict:
     from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
 
     started = time.perf_counter()
+    device = "cuda" if torch.cuda.is_available() else "cpu"
     policy = SmolVLAPolicy.from_pretrained("lerobot/smolvla_base")
-    policy.to("cuda")
+    policy.to(device)
     policy.eval()
-    preprocessor, postprocessor = make_pre_post_processors(policy.config, pretrained_path="lerobot/smolvla_base")
+    # Saved processors hardcode cuda; override so CPU-only hosts still load.
+    preprocessor, postprocessor = make_pre_post_processors(
+        policy.config,
+        pretrained_path="lerobot/smolvla_base",
+        preprocessor_overrides={"device_processor": {"device": device}},
+        postprocessor_overrides={"device_processor": {"device": device}},
+    )
     for step in getattr(preprocessor, "steps", []):
         if hasattr(step, "device"):
-            step.device = "cuda"
+            step.device = device
+    for step in getattr(postprocessor, "steps", []):
+        if hasattr(step, "device"):
+            step.device = device
     global _POLICY, _PRE, _POST
     _POLICY = policy
     _PRE = preprocessor
