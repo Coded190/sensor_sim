@@ -11,19 +11,20 @@ Foundation: polarization phases / film / patched Mitsuba — see [docs/foundatio
 ```bash
 bash scripts/setup/install_forks.sh   # third_party/mitsuba3 + third_party/visionsim
 uv sync
-export SENSOR_SIM_ISAAC=/path/to/isaacsim/python.sh   # required for Isaac steps
+# optional: export SENSOR_SIM_ISAAC=/path/to/isaacsim/python.sh
+# default Isaac: scripts/setup/isaac_python.sh → ../moore/isaac_so_arm101/.venv
 # optional: export SENSOR_SIM_BLENDER=/path/to/blender
 # optional: export SENSOR_SIM_VISIONSIM=$PWD/third_party/visionsim
 make test
 make rss-smoke
 ```
 
-Isaac Lab lives under `.vendor/isaaclab` (gitignored). Blender defaults to `tools/blender-5.0.1-linux-x64/blender` (gitignored tarball). Full machine setup: [docs/rss_SETUP.md](docs/rss_SETUP.md).
+On-disk Isaac (no in-repo download). Blender defaults to `tools/blender-5.0.1-linux-x64/blender` (gitignored tarball). Full machine setup: [docs/rss_SETUP.md](docs/rss_SETUP.md).
 
 ### Call chain
 
 ```
-SENSOR_SIM_ISAAC=... scripts/policy/with_isaac.sh \
+scripts/policy/with_isaac.sh \
   scripts/policy/run_closed_loop.py smoke --scenes kitchen1
   → run_closed_loop.main
   → sensor_sim.policy.closed_loop

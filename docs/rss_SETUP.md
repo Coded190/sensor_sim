@@ -3,7 +3,7 @@
 ## Required
 
 1. **Forks:** `bash scripts/setup/install_forks.sh` then `uv sync`. Sources are editable under `third_party/mitsuba3` and `third_party/visionsim` (see `pyproject.toml`).
-2. **Isaac Sim:** set `SENSOR_SIM_ISAAC` to that install’s `python.sh`. There is no in-repo default.
+2. **Isaac Sim:** `scripts/policy/with_isaac.sh` defaults to `scripts/setup/isaac_python.sh`, which uses the on-disk Isaac venv at `../moore/isaac_so_arm101/.venv` (override with `SENSOR_SIM_ISAAC` or `SENSOR_SIM_ISAAC_VENV`). Do not download a second Isaac into this repo.
 3. **Isaac Lab:** populate `.vendor/isaaclab` (gitignored). `scripts/policy/with_isaac.sh` prepends it to `PYTHONPATH`.
 4. **Blender 5.0.1:** unpack under `tools/blender-5.0.1-linux-x64/` (gitignored), or set `SENSOR_SIM_BLENDER`.
 

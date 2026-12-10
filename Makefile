@@ -9,7 +9,6 @@ test:
 	uv run pytest -q --tb=line
 
 rss-smoke:
-	@test -n "$${SENSOR_SIM_ISAAC}" || (echo "reason=sensor_sim_isaac_unset set SENSOR_SIM_ISAAC to Isaac Sim python.sh" >&2; exit 1)
 	$(ROOT)/scripts/policy/with_isaac.sh $(ROOT)/scripts/policy/run_closed_loop.py smoke --scenes kitchen1
 
 scene-gen-smoke:

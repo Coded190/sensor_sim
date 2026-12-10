@@ -131,34 +131,60 @@ class IsaacFrankaEnv:
 
         AppLauncher(headless=True, enable_cameras=True)
         import isaaclab.sim as sim_utils
+        import omni.kit.app
+        import omni.kit.commands
+        import omni.usd
         import torch
         from isaaclab.actuators import ImplicitActuatorCfg
         from isaaclab.assets import Articulation, ArticulationCfg, RigidObject, RigidObjectCfg
         from isaaclab.sensors import ContactSensor, ContactSensorCfg
-        from isaaclab.sim.utils import enable_extension
         from pxr import Gf, PhysxSchema, UsdGeom, UsdPhysics, Vt
 
-        enable_extension("isaacsim.asset.importer.urdf")
-        from isaacsim.asset.importer.urdf import URDFImporter, URDFImporterConfig
+        # Isaac Lab 2.x exposed enable_extension on sim.utils; on-disk Lab moved it.
+        try:
+            from isaaclab.sim.utils import enable_extension as _enable_extension
+        except ImportError:
 
-        import omni.usd
-        from isaaclab.sim.utils import stage as stage_utils
+            def _enable_extension(name: str) -> None:
+                omni.kit.app.get_app().get_extension_manager().set_extension_enabled_immediate(name, True)
+
+        _enable_extension("isaacsim.asset.importer.urdf")
+        try:
+            from isaaclab.sim.utils import stage as stage_utils
+        except ImportError:
+            import isaacsim.core.utils.stage as stage_utils
 
         self._torch = torch
         FRANKA_USD.mkdir(parents=True, exist_ok=True)
-        usd_file = URDFImporter(
-            URDFImporterConfig(
-                urdf_path=str(PANDA_URDF),
-                usd_path=str(FRANKA_USD),
-                fix_base=True,
-                collision_from_visuals=False,
-                merge_fixed_joints=False,
-            )
-        ).import_urdf()
+        usd_file = str(FRANKA_USD / "panda_arm_hand.usd")
+        status, import_config = omni.kit.commands.execute("URDFCreateImportConfig")
+        if not status:
+            raise ClosedLoopError("reason=isaac_unavailable detail=urdf_import_config")
+        import_config.merge_fixed_joints = False
+        import_config.fix_base = True
+        if hasattr(import_config, "collision_from_visuals"):
+            import_config.collision_from_visuals = False
+        status, imported = omni.kit.commands.execute(
+            "URDFParseAndImportFile",
+            urdf_path=str(PANDA_URDF),
+            import_config=import_config,
+            dest_path=usd_file,
+        )
+        if not status or not imported:
+            # Fallback: some builds return the stage prim path as ``imported``.
+            if not Path(usd_file).is_file():
+                raise ClosedLoopError(f"reason=isaac_unavailable detail=urdf_import_failed path={usd_file}")
+        else:
+            # Command may return a prim path; prefer the on-disk USD when written.
+            if Path(usd_file).is_file():
+                pass
+            elif isinstance(imported, str) and imported.endswith(".usd"):
+                usd_file = imported
         kit_stage = omni.usd.get_context().get_stage()
         if kit_stage is None:
             raise ClosedLoopError("reason=isaac_unavailable detail=kit_stage_missing")
-        stage_utils._context.stage = kit_stage
+        if hasattr(stage_utils, "_context"):
+            stage_utils._context.stage = kit_stage
         self._sim = sim_utils.SimulationContext(
             sim_utils.SimulationCfg(dt=PHYSICS_DT, device="cpu", gravity=(0.0, 0.0, -9.81))
         )
@@ -166,14 +192,22 @@ class IsaacFrankaEnv:
         UsdGeom.Xform.Define(stage, "/World")
         from isaaclab.sim.spawners.from_files.from_files import spawn_from_usd
 
-        spawn_from_usd(
-            "/World/Robot",
-            sim_utils.UsdFileCfg(usd_path=str(usd_file), variants={"Physics": "physx"}),
-        )
-        stage_utils._context.stage = stage
+        # On-disk Isaac Sim 5.1 URDF exporter writes split USDs (base/physics/...)
+        # instead of a Physics variant set on one payload.
+        physics_usd = FRANKA_USD / "configuration" / "panda_arm_hand_physics.usd"
+        spawn_usd = str(physics_usd if physics_usd.is_file() else usd_file)
+        try:
+            spawn_from_usd(
+                "/World/Robot",
+                sim_utils.UsdFileCfg(usd_path=spawn_usd, variants={"Physics": "physx"}),
+            )
+        except Exception:
+            spawn_from_usd("/World/Robot", sim_utils.UsdFileCfg(usd_path=spawn_usd))
+        if hasattr(stage_utils, "_context"):
+            stage_utils._context.stage = stage
         if not stage.GetPrimAtPath("/World/Robot").IsValid():
-            raise ClosedLoopError(f"reason=isaac_unavailable detail=robot_prim_missing usd={usd_file}")
-        event_line("isaac_robot", usd=str(usd_file))
+            raise ClosedLoopError(f"reason=isaac_unavailable detail=robot_prim_missing usd={spawn_usd}")
+        event_line("isaac_robot", usd=spawn_usd)
         UsdGeom.Xform.Define(stage, "/World/Room")
         yaw = float(np.arctan2(self.base[1, 0], self.base[0, 0]))
         robot_prim = stage.GetPrimAtPath("/World/Robot")
@@ -336,19 +370,19 @@ class IsaacFrankaEnv:
                     # made a contact produce non-finite broadphase bounds.
                     "panda_shoulder": ImplicitActuatorCfg(
                         joint_names_expr=["panda_joint[1-4]"],
-                        joint_effort_limit=87.0,
+                        effort_limit_sim=87.0,
                         stiffness=400.0,
                         damping=80.0,
                     ),
                     "panda_forearm": ImplicitActuatorCfg(
                         joint_names_expr=["panda_joint[5-7]"],
-                        joint_effort_limit=12.0,
+                        effort_limit_sim=12.0,
                         stiffness=400.0,
                         damping=80.0,
                     ),
                     "panda_hand": ImplicitActuatorCfg(
                         joint_names_expr=["panda_finger_joint.*"],
-                        joint_effort_limit=200.0,
+                        effort_limit_sim=200.0,
                         stiffness=2.0e3,
                         damping=1.0e2,
                     ),

@@ -49,9 +49,12 @@ def blender_bin() -> Path:
 def isaac_python() -> Path:
     override = os.environ.get("SENSOR_SIM_ISAAC", "").strip()
     if not override:
+        default = repo_path("scripts", "setup", "isaac_python.sh")
+        if default.is_file():
+            return default.resolve()
         raise FileNotFoundError(
             "SENSOR_SIM_ISAAC is unset; set it to Isaac Sim's python.sh "
-            "(for example export SENSOR_SIM_ISAAC=/path/to/isaacsim/python.sh)"
+            "or scripts/setup/isaac_python.sh"
         )
     path = Path(override).expanduser().resolve()
     if not path.is_file():
@@ -60,8 +63,16 @@ def isaac_python() -> Path:
 
 
 def isaac_root() -> Path:
-    """Isaac Sim install root (parent of python.sh)."""
-    return isaac_python().resolve().parent
+    """Isaac Sim install root (parent of python.sh, or isaacsim package root)."""
+    python = isaac_python().resolve()
+    # Pip layout: SENSOR_SIM_PANDA_URDF points into site-packages/isaacsim/...
+    panda = os.environ.get("SENSOR_SIM_PANDA_URDF", "").strip()
+    if panda:
+        marker = Path(panda).expanduser().resolve()
+        for parent in marker.parents:
+            if parent.name == "isaacsim" and (parent / "VERSION").is_file():
+                return parent
+    return python.parent
 
 
 def panda_urdf() -> Path:
@@ -70,10 +81,32 @@ def panda_urdf() -> Path:
         return Path(override).expanduser().resolve()
     isaac = os.environ.get("SENSOR_SIM_ISAAC", "").strip()
     if not isaac:
+        default_shim = repo_path("scripts", "setup", "isaac_python.sh")
+        if default_shim.is_file():
+            # Resolve URDF via the shim's default venv without hardcoding a home path here.
+            venv = os.environ.get("SENSOR_SIM_ISAAC_VENV", "").strip()
+            if not venv:
+                venv = str((repo_root().parent / "moore" / "isaac_so_arm101" / ".venv").resolve())
+            candidate = (
+                Path(venv)
+                / "lib/python3.11/site-packages/isaacsim"
+                / PANDA_URDF_REL
+            )
+            if candidate.is_file():
+                return candidate.resolve()
         raise FileNotFoundError(
             "Set SENSOR_SIM_PANDA_URDF or SENSOR_SIM_ISAAC to resolve the Panda URDF"
         )
-    return Path(isaac).expanduser().resolve().parent / PANDA_URDF_REL
+    root = Path(isaac).expanduser().resolve().parent
+    binary_layout = root / PANDA_URDF_REL
+    if binary_layout.is_file():
+        return binary_layout
+    # Pip isaacsim: look for site-packages/isaacsim next to the venv python.
+    for parent in Path(isaac).expanduser().resolve().parents:
+        pip_layout = parent / "lib/python3.11/site-packages/isaacsim" / PANDA_URDF_REL
+        if pip_layout.is_file():
+            return pip_layout.resolve()
+    raise FileNotFoundError(f"reason=urdf_missing under SENSOR_SIM_ISAAC={isaac}")
 
 
 def mitsuba_source_root() -> Path:
