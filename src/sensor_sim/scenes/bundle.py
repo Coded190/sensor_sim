@@ -15,7 +15,7 @@ SCENES = ("kitchen1", "diningroom", "ultramodern")
 
 
 def bundle_dir(root: Path, scene: str) -> Path:
-    return Path(root) / "reports/rss_place_t/bundles" / scene
+    return Path(root) / "scenes" / scene / "bundle"
 
 
 def require_bundle(root: Path, scene: str) -> dict:

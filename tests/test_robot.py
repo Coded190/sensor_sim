@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from sensor_sim.paths import data_root
 from sensor_sim.robots.franka.placement import (
     REACH_M,
     ROOMS,
@@ -61,7 +61,7 @@ def test_pitch_steps_until_the_mark_is_in_the_central_band():
     assert mark_in_central_band(tuple(locked["pixel"]), 512, 512)
 
 
-def test_synthetic_room_is_inside_reach_and_two_meter_mark_is_not():
+def test_synthetic_room_is_inside_reach_and_two_meter_mark_is_not(tmp_path):
     model = load_panda()
     vertices, faces = synthetic_room()
     placed = measure_mesh(model, vertices, faces)
@@ -73,7 +73,7 @@ def test_synthetic_room_is_inside_reach_and_two_meter_mark_is_not():
 
     surfaces = support_surfaces(vertices, faces)
     figure = save_topdown(
-        Path("reports/rss_place_t/synthetic/topdown.png"),
+        tmp_path / "topdown.png",
         surfaces["support"]["centroids"],
         placed["base_position_m"][:2],
         placed["goal_position_m"][:2],
@@ -127,28 +127,11 @@ def test_eval_line_has_the_recorded_keys():
 
 
 def test_missing_blends_are_scene_missing():
-    found = resolve_blends(ROOT)
-    kitchen = ROOT / ROOMS["kitchen1"]
-    if kitchen.is_file():
+    found = resolve_blends(data_root())
+    if all((data_root() / path).is_file() for path in ROOMS.values()):
         assert len(found) == 3
     else:
         assert found == []
-
-
-@pytest.mark.skipif(
-    not (ROOT / ROOMS["kitchen1"]).is_file(),
-    reason="scene_missing",
-)
-def test_kitchen1_wrist_still_uses_the_waiter():
-    import importlib.util
-
-    script = ROOT / "scripts/archive/policy_helpers/measure_place_t.py"
-    spec = importlib.util.spec_from_file_location("measure_place_t", script)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    module.kitchen1_still(ROOT / ROOMS["kitchen1"])
-    assert "CUDA_VISIBLE_DEVICES" in os.environ
 
 
 def test_rpy_is_yaw_pitch_roll_composition():

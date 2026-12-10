@@ -16,7 +16,7 @@ import numpy as np
 
 from sensor_sim.envs.timing import CONTROL_TICKS, PHYSICS_DT
 from sensor_sim.errors import ClosedLoopError
-from sensor_sim.paths import rss_root
+from sensor_sim.paths import cache_root
 from sensor_sim.robots.franka.control import (
     finger_targets,
     gripper_from_finger,
@@ -36,7 +36,7 @@ from sensor_sim.tasks.place_t.expert import (
 )
 from sensor_sim.utils.events import event_line
 
-FRANKA_USD = rss_root() / "closed_loop" / "franka_usd"
+FRANKA_USD = cache_root() / "franka_usd"
 
 
 T_PRIM = "/World/PolicyT"

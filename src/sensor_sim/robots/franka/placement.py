@@ -54,11 +54,11 @@ AIM_PAST_TIP_M = 0.05
 AIM_BELOW_FINGER_M = 0.08
 
 
-# Paths are relative to the repo root.
+# Setup blends (room plus the place_t empties), relative to the data root. They are not in git.
 ROOMS = {
-    "kitchen1": Path("reports/rss_place_t/setup/kitchen1.blend"),
-    "diningroom": Path("reports/rss_place_t/setup/diningroom.blend"),
-    "ultramodern": Path("reports/rss_place_t/setup/ultramodern.blend"),
+    "kitchen1": Path("scenes/kitchen1/setup.blend"),
+    "diningroom": Path("scenes/diningroom/setup.blend"),
+    "ultramodern": Path("scenes/ultramodern/setup.blend"),
 }
 
 

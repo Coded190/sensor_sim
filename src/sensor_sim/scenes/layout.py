@@ -28,7 +28,7 @@ def load_obj(path: Path) -> tuple[np.ndarray, list[list[int]]]:
 
 def load_setup_tee(root: Path, scene: str) -> dict:
     """Centered ``tee.obj`` posed at the blend empty ``place_t_t``."""
-    folder = Path(root) / "reports/rss_place_t/setup/_mesh" / scene
+    folder = Path(root) / "scenes" / scene / "layout_mesh"
     path = folder / "tee.obj"
     if not path.is_file():
         raise ClosedLoopError(f"reason=scene_bundle_missing path={path}")

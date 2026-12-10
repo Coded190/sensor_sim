@@ -6,6 +6,7 @@ import torch
 
 from sensor_sim.errors import ClosedLoopError
 from sensor_sim.eval.stats import bootstrap_interval
+from sensor_sim.paths import data_root
 from sensor_sim.policies.act.modeling_act import PolicyNet
 from sensor_sim.robots.franka.spec import PANDA_STATE_NAMES
 from sensor_sim.scenes.bundle import abort_if_bundle_missing, bundle_meshes, write_bundle
@@ -475,13 +476,11 @@ def test_scripted_push_approaches_a_distant_t():
 
 
 def test_setup_tee_has_more_than_three_vertices_and_the_support_clears_the_base():
-    from pathlib import Path
 
     from sensor_sim.scenes.layout import load_setup_tee
     from sensor_sim.sim.isaac.backend import support_clears_base, support_under_tee
 
-    root = Path(__file__).resolve().parents[1]
-    tee = load_setup_tee(root, "kitchen1")
+    tee = load_setup_tee(data_root(), "kitchen1")
     assert tee["vertex_count"] > 3
     assert tee["face_count"] > 3
     box = support_under_tee(tee["vertices"], tee["position"], tee["yaw"])
@@ -492,12 +491,11 @@ def test_setup_tee_has_more_than_three_vertices_and_the_support_clears_the_base(
 
 def test_park_offset_is_one_mm_outside_kitchen1_hull():
     """Park uses the convex-hull support radius plus 1 mm, not a fixed 4 cm."""
-    from pathlib import Path
 
     from sensor_sim.scenes.layout import load_setup_tee
     from sensor_sim.tasks.place_t.expert import PARK_CLEARANCE_M, beside_point, park_offset_m
 
-    tee = load_setup_tee(Path(__file__).resolve().parents[1], "kitchen1")
+    tee = load_setup_tee(data_root(), "kitchen1")
     goal = np.asarray(tee["position"], dtype=np.float64) + np.array([0.0, 0.2, 0.0])
     offset = park_offset_m(tee["vertices"], tee["yaw"], tee["position"], goal)
     park = beside_point(tee["position"], goal, offset)

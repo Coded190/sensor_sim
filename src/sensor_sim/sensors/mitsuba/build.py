@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 from sensor_sim.errors import ClosedLoopError
-from sensor_sim.paths import reuse_graph_header
+from sensor_sim.paths import allow_wheel_mitsuba, reuse_graph_header
 from sensor_sim.utils.events import event_line
-
-REUSE_HEADER = reuse_graph_header()
 
 
 def require_reuse_graph() -> None:
@@ -16,9 +14,8 @@ def require_reuse_graph() -> None:
     cannot import the editable source build (for example on-disk Isaac 3.11
     with a PyPI wheel). Replay optimization is then off.
     """
-    import os
-
-    if not REUSE_HEADER.is_file() or "m_reuse_graph" not in REUSE_HEADER.read_text(encoding="utf-8"):
+    header = reuse_graph_header()
+    if not header.is_file() or "m_reuse_graph" not in header.read_text(encoding="utf-8"):
         raise ClosedLoopError("reason=reuse_graph_unavailable")
     try:
         import mitsuba as mi
@@ -28,7 +25,7 @@ def require_reuse_graph() -> None:
 
     if source_mitsuba_build(mi.__file__):
         return
-    if os.environ.get("SENSOR_SIM_ALLOW_WHEEL_MITSUBA", "").strip() in {"1", "true", "yes"}:
+    if allow_wheel_mitsuba():
         event_line("mitsuba_wheel_allowed", path=mi.__file__)
         return
     raise ClosedLoopError("reason=reuse_graph_unavailable")

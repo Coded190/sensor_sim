@@ -56,7 +56,7 @@ from sensor_sim.envs.timing import (  # noqa: E402
 )
 from sensor_sim.errors import ClosedLoopError  # noqa: E402
 from sensor_sim.eval.stats import rq1_summary  # noqa: E402
-from sensor_sim.paths import blender_bin, isaac_python, visionsim_root  # noqa: E402
+from sensor_sim.paths import blender_bin, data_root, isaac_python, output_root, scene_root, visionsim_root  # noqa: E402
 from sensor_sim.scenes.bundle import SCENES, bundle_dir, bundle_meshes, require_bundle, write_bundle  # noqa: E402
 from sensor_sim.sensors.measurements import condition_spec, release_sensors, require_policy_rgb, sensor_report  # noqa: E402
 from sensor_sim.sensors.mitsuba.build import require_reuse_graph  # noqa: E402
@@ -64,7 +64,7 @@ from sensor_sim.sensors.stream import SensorSession, SensorStream  # noqa: E402
 from sensor_sim.tasks.place_t.task import place_t_episode_success  # noqa: E402
 from sensor_sim.utils.events import event_line  # noqa: E402
 
-OUT = ROOT / "reports/rss_place_t/closed_loop"
+OUT = output_root() / "closed_loop"
 
 
 def _reexec_isaac() -> None:
@@ -142,7 +142,7 @@ def main() -> None:
 
 def export_bundles(scenes: tuple[str, ...]) -> None:
     for scene in scenes:
-        blend = ROOT / "reports/rss_place_t/setup" / f"{scene}.blend"
+        blend = scene_root(scene) / "setup.blend"
         if not blend.is_file():
             event_line("scene_bundle_missing", scene=scene, path=str(blend))
             raise SystemExit(f"reason=scene_bundle_missing path={blend}")
@@ -174,14 +174,13 @@ def export_bundles(scenes: tuple[str, ...]) -> None:
         except ClosedLoopError as exc:
             event_line("reuse_graph_unavailable", scene=scene, detail=str(exc))
             raise SystemExit("reason=reuse_graph_unavailable") from exc
-        path = write_bundle(ROOT, scene, meshes)
-        require_bundle(ROOT, scene)
+        path = write_bundle(data_root(), scene, meshes)
+        require_bundle(data_root(), scene)
         event_line("bundle_ready", scene=scene, path=str(path), meshes=len(meshes))
 
 
 def _room(scene: str) -> dict:
-    payload = json.loads((ROOT / "reports/rss_place_t/placement.json").read_text(encoding="utf-8"))
-    room = payload["rooms"][scene]
+    room = json.loads((scene_root(scene) / "placement.json").read_text(encoding="utf-8"))
     if not room.get("goal_position_m") or room.get("reason") == "unreachable":
         event_line("goal_unset", scene=scene)
         raise SystemExit(f"reason=goal_unset scene={scene}")
@@ -211,14 +210,14 @@ def _env(args):
     from sensor_sim.scenes.layout import load_setup_tee
     from sensor_sim.sim.isaac.backend import IsaacFrankaEnv
 
-    tee = load_setup_tee(ROOT, scene)
+    tee = load_setup_tee(data_root(), scene)
     env = IsaacFrankaEnv(
         goal,
         base=base,
         joints=joints,
         t_position=t_position,
         goal_yaw=goal_yaw,
-        meshes=bundle_meshes(ROOT, scene),
+        meshes=bundle_meshes(data_root(), scene),
         tee=tee,
         gripper=float(room.get("gripper_m", 0.0)) / 0.04,
     )
@@ -250,10 +249,10 @@ class MitsubaWrist:
             render_wrist_products,
         )
 
-        bundle = bundle_dir(ROOT, scene)
+        bundle = bundle_dir(data_root(), scene)
         self.scene = load_kitchen_scene(bundle, bundle / "geometry", [])
         enable_distance_aov(self.scene)
-        tee = load_setup_tee(ROOT, scene)
+        tee = load_setup_tee(data_root(), scene)
         obj = write_centered_obj(tee, OUT / "tee" / f"{scene}.obj")
         install_tee_mesh(self.scene, obj)
         self.rgb_scene = load_kitchen_scene(bundle, bundle / "geometry", [])
@@ -357,7 +356,7 @@ def _session(args) -> SensorSession:
     """One wrist renderer. Fast and physical are both read from its film."""
     scene = args.scenes.split(",")[0]
     try:
-        require_bundle(ROOT, scene)
+        require_bundle(data_root(), scene)
         require_reuse_graph()
     except ClosedLoopError as exc:
         raise SystemExit(str(exc)) from exc
