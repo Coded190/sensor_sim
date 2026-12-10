@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+
 from sensor_sim.policy.sensor_questions import (
     diminishing_at,
     goal_is_measured,
@@ -19,8 +20,12 @@ def test_scene_scores_leave_a_missing_room_out_and_block_rq():
     rows = []
     for seed, base, stokes, stereo in ((0, 0.2, 0.5, 0.3), (1, 0.4, 0.4, 0.6)):
         rows.append({"scene": "ultramodern", "condition": "s0_rgb", "seed": seed, "steps": 12500, "success_rate": base})
-        rows.append({"scene": "ultramodern", "condition": "stokes", "seed": seed, "steps": 12500, "success_rate": stokes})
-        rows.append({"scene": "ultramodern", "condition": "stereo", "seed": seed, "steps": 12500, "success_rate": stereo})
+        rows.append(
+            {"scene": "ultramodern", "condition": "stokes", "seed": seed, "steps": 12500, "success_rate": stokes}
+        )
+        rows.append(
+            {"scene": "ultramodern", "condition": "stereo", "seed": seed, "steps": 12500, "success_rate": stereo}
+        )
     rows.append({"scene": "ultramodern", "condition": "imu", "seed": 0, "steps": 100, "success_rate": 1.0})
     table = scene_sensor_table(rows)
     assert "kitchen1" not in table["scenes"]

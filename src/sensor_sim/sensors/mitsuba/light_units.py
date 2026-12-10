@@ -108,7 +108,9 @@ def classify_point_emitter(power_w: float, radius_m: float, position: list[float
         record["radiance_unit"] = "W/sr/m^2"
         record["conversion"] = "soft_sphere_lambertian_power_over_area_pi"
         record["reason"] = ""
-        record["note"] = "Blender shadow_soft_size is nonzero. The emitter is a Lambertian sphere, not an isotropic point. intensity = power/(4 pi) is not used."
+        record["note"] = (
+            "Blender shadow_soft_size is nonzero. The emitter is a Lambertian sphere, not an isotropic point. intensity = power/(4 pi) is not used."
+        )
         return record
     record["included"] = True
     record["intensity"] = point_intensity_from_watts(power_w)
@@ -166,7 +168,9 @@ def classify_area_emitter(
         record["included"] = True
         record["radiance"] = float(power_w) / (2.0 * area * HEMISPHERE_LAMBERT)
         record["conversion"] = "two_sided_lambertian_power_over_two_area_pi"
-        record["difference_from_one_sided"] = "Power is split across two faces. One-sided radiance would be twice this value."
+        record["difference_from_one_sided"] = (
+            "Power is split across two faces. One-sided radiance would be twice this value."
+        )
         record["reason"] = ""
         return record
     record["included"] = True

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+
 from sensor_sim.policy.sensor_methods import (
     disparity_from_depth,
     homodyne_phase,
@@ -55,7 +56,9 @@ def test_v2e_fires_only_after_the_contrast_threshold():
 
 
 def test_imu_acceleration_matches_a_constant_speedup():
-    positions = np.stack([np.array([0.0, 0.0, 0.0]), np.array([0.0, 0.0, 0.0]), np.array([1.0, 0.0, 0.0]), np.array([3.0, 0.0, 0.0])])
+    positions = np.stack(
+        [np.array([0.0, 0.0, 0.0]), np.array([0.0, 0.0, 0.0]), np.array([1.0, 0.0, 0.0]), np.array([3.0, 0.0, 0.0])]
+    )
     yaw = np.zeros(4)
     signal = imu_from_positions(positions, yaw, dt_s=1.0)
     assert signal[0] == pytest.approx(1.0)

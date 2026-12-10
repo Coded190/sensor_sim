@@ -14,7 +14,6 @@ from pathlib import Path
 import bpy
 import numpy as np
 
-
 MARKERS = {"place_t_base", "place_t_t", "place_t_goal", "place_t_goal_pose"}
 
 
@@ -66,7 +65,9 @@ def main() -> None:
         if len(vertices) == 0 or not faces:
             continue
         vertices, faces = _sample(vertices, np.asarray(faces, dtype=np.int32), limit=2000)
-        meshes.append({"name": obj.name, "role": role, "vertices": vertices, "faces": faces, "faces_n": int(len(faces))})
+        meshes.append(
+            {"name": obj.name, "role": role, "vertices": vertices, "faces": faces, "faces_n": int(len(faces))}
+        )
     ranked = sorted(meshes, key=lambda item: (item["role"] == "room", -item["faces_n"]))
     kept = [item for item in ranked if item["role"] != "room"]
     kept.extend(item for item in ranked if item["role"] == "room")
@@ -95,7 +96,9 @@ def main() -> None:
         np.save(out / f"{stem}_vertices.npy", item["vertices"])
         np.save(out / f"{stem}_faces.npy", item["faces"])
         payload.append({"id": stem, "name": item["name"], "role": item["role"]})
-    (out / "extracted.json").write_text(json.dumps({"blend": blend, "meshes": payload}, indent=2) + "\n", encoding="utf-8")
+    (out / "extracted.json").write_text(
+        json.dumps({"blend": blend, "meshes": payload}, indent=2) + "\n", encoding="utf-8"
+    )
     print(f"event=blend_extracted path={out} meshes={len(payload)}", flush=True)
 
 

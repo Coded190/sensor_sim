@@ -37,20 +37,19 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
+from sensor_sim.paths import blender_bin, isaac_python, visionsim_root  # noqa: E402
 from sensor_sim.policy.closed_loop import (  # noqa: E402
     CHUNK_BUDGET_S,
     CONTROL_HZ,
     CONTROL_TICKS,
     PHYSICS_DT,
     POLICY_BUDGET_S,
-    POLICY_SENSORS,
     SCENES,
     STEP_BUDGET_S,
     ClosedLoopError,
     SensorSession,
     SensorStream,
     action_steps_for_policy,
-    bootstrap_interval,
     bundle_dir,
     bundle_meshes,
     chunk_budget_s,
@@ -64,14 +63,13 @@ from sensor_sim.policy.closed_loop import (  # noqa: E402
     realtime_chunk_ok,
     realtime_replan_ok,
     release_sensors,
-    sensor_report,
     require_bundle,
     require_policy_rgb,
     require_reuse_graph,
     rq1_summary,
+    sensor_report,
     write_bundle,
 )
-from sensor_sim.paths import blender_bin, isaac_python, visionsim_root  # noqa: E402
 from sensor_sim.policy.place_t_log import event_line  # noqa: E402
 from sensor_sim.tasks.place_t.task import place_t_episode_success  # noqa: E402
 
@@ -113,7 +111,10 @@ def _reexec_isaac() -> None:
 def main() -> None:
     _reexec_isaac()
     parser = argparse.ArgumentParser(description="Closed-loop Franka place_t.")
-    parser.add_argument("command", choices=("export-bundles", "sensors", "smoke", "collect", "train", "eval", "rq", "grid", "contact-probe"))
+    parser.add_argument(
+        "command",
+        choices=("export-bundles", "sensors", "smoke", "collect", "train", "eval", "rq", "grid", "contact-probe"),
+    )
     parser.add_argument("--scenes", default="kitchen1")
     parser.add_argument("--backend", choices=("isaac", "fake"), default="isaac")
     parser.add_argument("--smoke", action="store_true")
@@ -166,7 +167,15 @@ def export_bundles(scenes: tuple[str, ...]) -> None:
         extracted = OUT / "extract" / scene
         extracted.mkdir(parents=True, exist_ok=True)
         completed = subprocess.run(
-            [str(blender_bin()), "--background", "--python", str(ROOT / "scripts/policy/export_place_bundle_blender.py"), "--", str(blend), str(extracted)],
+            [
+                str(blender_bin()),
+                "--background",
+                "--python",
+                str(ROOT / "scripts/policy/export_place_bundle_blender.py"),
+                "--",
+                str(blend),
+                str(extracted),
+            ],
             check=False,
         )
         if completed.returncode != 0 or not (extracted / "extracted.json").is_file():
@@ -217,9 +226,7 @@ def _env(args):
     if args.backend != "isaac":
         event_line("fake_rejected", backend=args.backend)
         raise SystemExit("reason=fake_rejected")
-    from sensor_sim.policy.franka_isaac import IsaacFrankaEnv
-
-    from sensor_sim.policy.franka_isaac import load_setup_tee
+    from sensor_sim.policy.franka_isaac import IsaacFrankaEnv, load_setup_tee
 
     tee = load_setup_tee(ROOT, scene)
     env = IsaacFrankaEnv(
@@ -237,7 +244,11 @@ def _env(args):
     except ClosedLoopError:
         raise
     except Exception as exc:
-        event_line("isaac_unavailable", python=sys.executable, detail=type(exc).__name__ + ":" + str(exc).replace(" ", "_")[:240])
+        event_line(
+            "isaac_unavailable",
+            python=sys.executable,
+            detail=type(exc).__name__ + ":" + str(exc).replace(" ", "_")[:240],
+        )
         raise SystemExit("reason=isaac_unavailable") from exc
     return env
 
@@ -319,7 +330,11 @@ class MitsubaWrist:
                 "origin_m": (np.asarray(camera_pose["origin_m"], dtype=np.float64) + shift).tolist(),
                 "target_m": (np.asarray(camera_pose["target_m"], dtype=np.float64) + shift).tolist(),
             }
-        if camera != "polarization" and os.environ.get("SENSOR_SIM_STEREO_POLICY_RES", "").strip() in {"1", "true", "yes"}:
+        if camera != "polarization" and os.environ.get("SENSOR_SIM_STEREO_POLICY_RES", "").strip() in {
+            "1",
+            "true",
+            "yes",
+        }:
             from sensor_sim.policy.closed_loop import POLICY_IMAGE
 
             wrist = dict(payload["wrist_camera"])
@@ -473,7 +488,9 @@ def collect(args) -> None:
             env, version=args.version, steps=steps, seed=args.seed + episode, session=session, policy=actor
         )
         all_rows.extend(rows)
-        stored = images if stored is None else {key: np.concatenate([stored[key], value]) for key, value in images.items()}
+        stored = (
+            images if stored is None else {key: np.concatenate([stored[key], value]) for key, value in images.items()}
+        )
         event_line("collect_episode", scene=scene, episode=episode, steps=len(rows), backend="isaac", view_matched=1)
     for label in ("fast", "physical"):
         require_policy_rgb(stored[f"{label}_rgb"])
@@ -588,7 +605,16 @@ def smoke(args) -> None:
         and report["policy_in_clock"] == 0
         and max(report["hand_delta_m"]) <= 1.2
         and max(report["t_delta_m"]) > 0.0
-        and tuple(report["joint_names"])[:7] == ("panda_joint1", "panda_joint2", "panda_joint3", "panda_joint4", "panda_joint5", "panda_joint6", "panda_joint7")
+        and tuple(report["joint_names"])[:7]
+        == (
+            "panda_joint1",
+            "panda_joint2",
+            "panda_joint3",
+            "panda_joint4",
+            "panda_joint5",
+            "panda_joint6",
+            "panda_joint7",
+        )
         and physical_defs["imu"] == "visionsim_emulate_imu"
         and physical_defs["itof"] == "visionsim_simulate_measurements"
         and physical_defs["events"] == "visionsim_generate_events"
@@ -610,7 +636,17 @@ def smoke(args) -> None:
 
 def _checkpoint(args) -> Path:
     scene = args.scenes.split(",")[0]
-    return OUT / "train" / "isaac" / scene / args.version / args.condition / args.policy / f"seed{args.seed}" / f"{args.policy}.pt"
+    return (
+        OUT
+        / "train"
+        / "isaac"
+        / scene
+        / args.version
+        / args.condition
+        / args.policy
+        / f"seed{args.seed}"
+        / f"{args.policy}.pt"
+    )
 
 
 def train(args) -> None:
@@ -619,8 +655,8 @@ def train(args) -> None:
         raise SystemExit("reason=fake_rejected")
     import torch
 
-    from sensor_sim.policy.nets import PolicyNet
     from sensor_sim.policies.processors import action_stats, scale_action
+    from sensor_sim.policy.nets import PolicyNet
 
     scene = args.scenes.split(",")[0]
     folder_in = _paired_dir(args)
@@ -650,7 +686,11 @@ def train(args) -> None:
         if name != "events"
     }
     extra = torch.tensor(observations[f"{prefix}_stereo_right"][:count], dtype=torch.float32) if use_second else None
-    event_packet = torch.tensor(observations[f"{prefix}_events_packet"][:count], dtype=torch.float32) if "events" in sensors else None
+    event_packet = (
+        torch.tensor(observations[f"{prefix}_events_packet"][:count], dtype=torch.float32)
+        if "events" in sensors
+        else None
+    )
     imu = torch.tensor(observations[f"{prefix}_imu"][:count], dtype=torch.float32) if use_imu else None
     states = torch.tensor(np.stack([sample["state"] for sample in samples]), dtype=torch.float32)
     actions = torch.tensor(np.stack([sample["action"] for sample in samples]), dtype=torch.float32)
@@ -742,7 +782,17 @@ def train(args) -> None:
         "card_scale": bool(args.steps == 12500 and len(rows) >= 50 * 100),
     }
     (folder / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
-    event_line("train", scene=scene, steps=args.steps, loss=last, backend="isaac", version=args.version, condition=args.condition, loop="closed", rgb_max=metrics["rgb_max"])
+    event_line(
+        "train",
+        scene=scene,
+        steps=args.steps,
+        loss=last,
+        backend="isaac",
+        version=args.version,
+        condition=args.condition,
+        loop="closed",
+        rgb_max=metrics["rgb_max"],
+    )
 
 
 def _load_policy(args):
@@ -757,7 +807,12 @@ def _load_policy(args):
     blob = torch.load(checkpoint, map_location="cpu", weights_only=False)
     sensors, use_imu = condition_spec(args.condition)
     if list(blob.get("sensors", [])) != list(sensors) or bool(blob.get("use_imu")) != use_imu:
-        event_line("checkpoint_sensors", path=str(checkpoint), sensors=",".join(blob.get("sensors", [])), condition=args.condition)
+        event_line(
+            "checkpoint_sensors",
+            path=str(checkpoint),
+            sensors=",".join(blob.get("sensors", [])),
+            condition=args.condition,
+        )
         raise SystemExit("reason=checkpoint_sensors")
     model = PolicyNet(blob["kind"], use_second=bool(blob.get("use_second")), sensors=sensors, dropout=0.0)
     model.load_state_dict(blob["state"])
@@ -886,11 +941,11 @@ def evaluate(args) -> None:
                     age_s = float(time.perf_counter() - obs.kick_wall_s)
                     produce_s = float(obs.produce_s)
                     policy_started = time.perf_counter()
-                    chunk = _policy_chunk(
-                        model, blob, obs.packet, measurements, allow_dark=args.version == "fast"
-                    )
+                    chunk = _policy_chunk(model, blob, obs.packet, measurements, allow_dark=args.version == "fast")
                     policy_s = float(time.perf_counter() - policy_started)
-                    timeline.add("policy", f"sample_chunk_{step_i}", policy_started, policy_started + policy_s, kind=kind)
+                    timeline.add(
+                        "policy", f"sample_chunk_{step_i}", policy_started, policy_started + policy_s, kind=kind
+                    )
                     policy_seconds.append(policy_s)
                     chunk_start = time.perf_counter()
                     for action in chunk[:ta]:
@@ -970,7 +1025,9 @@ def evaluate(args) -> None:
                 "observation_budget_s": budget_chunk,
                 "chunk_budget_s": budget_chunk,
                 "policy_budget_s": budget_policy,
-                "free_sensor_s_median": float(np.median([free_sensor_s(kind, s) for s in policy_seconds])) if policy_seconds else None,
+                "free_sensor_s_median": float(np.median([free_sensor_s(kind, s) for s in policy_seconds]))
+                if policy_seconds
+                else None,
                 "net_forwards_per_chunk": net_forwards_per_chunk(kind),
                 "view_matched": view_matched,
                 "policy_in_clock": 0,
@@ -1144,7 +1201,11 @@ def _eval_replan_dual_gates(eval_path: Path) -> dict | None:
         return None
     rows = replans[1:] if len(replans) > 1 else replans
     ages = [float(row["age_s"]) for row in rows if row.get("age_s") is not None]
-    stalls = [float(row.get("replan_stall_s", row.get("obs_need_to_consume_s"))) for row in rows if row.get("replan_stall_s", row.get("obs_need_to_consume_s")) is not None]
+    stalls = [
+        float(row.get("replan_stall_s", row.get("obs_need_to_consume_s")))
+        for row in rows
+        if row.get("replan_stall_s", row.get("obs_need_to_consume_s")) is not None
+    ]
     produces = [float(row["produce_s"]) for row in rows if row.get("produce_s") is not None]
     if not ages and not stalls:
         return None
@@ -1214,7 +1275,11 @@ def write_charts(rq: Path, rq1: dict, rq2: dict, rq3: dict) -> None:
     folder = rq / "charts"
     folder.mkdir(parents=True, exist_ok=True)
     sensors = list(RQ1_SENSORS)
-    policies = [policy for policy in POLICIES if any(policy in (block.get("policies") or {}) for block in rq1["scenes"].values())]
+    policies = [
+        policy
+        for policy in POLICIES
+        if any(policy in (block.get("policies") or {}) for block in rq1["scenes"].values())
+    ]
     if not policies:
         policies = list(POLICIES)
     figure, axes = plt.subplots(1, len(policies), figsize=(6 * len(policies), 4.5), squeeze=False)
@@ -1259,7 +1324,13 @@ def write_charts(rq: Path, rq1: dict, rq2: dict, rq3: dict) -> None:
         axis.set_yscale("log")
         if budget is not None and budget > 0:
             axis.axhline(budget, color="black", linewidth=1.0, linestyle="--", label=f"chunk_budget {budget:.2f}s")
-        axis.axhline(POLICY_BUDGET_S, color="tab:orange", linewidth=1.0, linestyle=":", label=f"policy_budget {POLICY_BUDGET_S:.2f}s")
+        axis.axhline(
+            POLICY_BUDGET_S,
+            color="tab:orange",
+            linewidth=1.0,
+            linestyle=":",
+            label=f"policy_budget {POLICY_BUDGET_S:.2f}s",
+        )
         axis.set_xticks(x)
         axis.set_xticklabels(labels, fontsize=7)
         axis.set_ylabel("median sensor seconds (log)")
@@ -1372,7 +1443,13 @@ def run_grid(args) -> None:
         fit = json.loads(fit_path.read_text(encoding="utf-8"))
         if int(fit.get("passed", 0)) != 1:
             raise SystemExit(f"reason=arm_fit_rejected scene={scene} gripper_fit_m={fit.get('gripper_fit_m')}")
-    event_line("grid_scope", scenes=",".join(scenes), conditions=",".join(conditions), policies=",".join(policies), seed=args.seed)
+    event_line(
+        "grid_scope",
+        scenes=",".join(scenes),
+        conditions=",".join(conditions),
+        policies=",".join(policies),
+        seed=args.seed,
+    )
     jobs = []
     for scene in scenes:
         for policy in policies:
@@ -1381,12 +1458,15 @@ def run_grid(args) -> None:
         for version in ("physical", "fast"):
             for condition in conditions:
                 for policy in policies:
-                    jobs.append(("train", scene, version, condition, policy, 2000 if args.steps == 12500 else args.steps))
+                    jobs.append(
+                        ("train", scene, version, condition, policy, 2000 if args.steps == 12500 else args.steps)
+                    )
     for scene in scenes:
         for version in ("physical", "fast"):
             for condition in conditions:
                 for policy in policies:
                     jobs.append(("eval", scene, version, condition, policy, args.eval_steps))
+
     def finished_output(job: tuple) -> Path:
         command, scene, version, condition, policy, _steps = job
         if command == "collect":
@@ -1457,7 +1537,16 @@ def run_grid(args) -> None:
         handle = log_path.open("w", encoding="utf-8")
         process = subprocess.Popen(argv, env=env, stdout=handle, stderr=subprocess.STDOUT)
         running[int(choice["index"])] = (process, job)
-        event_line("grid_start", gpu=choice["index"], command=command, scene=scene, version=version, condition=condition, policy=policy, pid=process.pid)
+        event_line(
+            "grid_start",
+            gpu=choice["index"],
+            command=command,
+            scene=scene,
+            version=version,
+            condition=condition,
+            policy=policy,
+            pid=process.pid,
+        )
         return True
 
     while pending or running:
@@ -1467,7 +1556,16 @@ def run_grid(args) -> None:
             if code is None:
                 continue
             finished.append(index)
-            event_line("grid_done", gpu=index, command=job[0], scene=job[1], version=job[2], condition=job[3], policy=job[4], exit=code)
+            event_line(
+                "grid_done",
+                gpu=index,
+                command=job[0],
+                scene=job[1],
+                version=job[2],
+                condition=job[3],
+                policy=job[4],
+                exit=code,
+            )
             if code != 0 or not finished_output(job).is_file():
                 event_line(
                     "grid_abort",
@@ -1559,7 +1657,9 @@ def write_rq() -> None:
                 "physical": rq1_summary([float(row["physical_seconds"]) for row in rows]),
                 "per_sensor": per_sensor,
                 "dual_gates": dual_gates,
-                "policy_forward": rq1_summary([float(row["policy_seconds"]) for row in rows if "policy_seconds" in row]),
+                "policy_forward": rq1_summary(
+                    [float(row["policy_seconds"]) for row in rows if "policy_seconds" in row]
+                ),
             }
             if not matched:
                 block["reason"] = "view_mismatch"

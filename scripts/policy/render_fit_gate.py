@@ -20,11 +20,11 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
+from sensor_sim.paths import blender_bin  # noqa: E402
 from sensor_sim.policy.franka_control import panda_model
 from sensor_sim.policy.franka_placement import base_matrix
 from sensor_sim.policy.rollout_scene import arm_triangles
 
-from sensor_sim.paths import blender_bin  # noqa: E402
 BLENDER = blender_bin()
 OUT = ROOT / "reports/rss_place_t/closed_loop/debug_view/setup_kitchen1"
 OBJ = OUT / "fitted_arm.obj"
@@ -81,8 +81,13 @@ print("event=fit_gate_render", flush=True)
 """,
         encoding="utf-8",
     )
-    subprocess.run([str(BLENDER), "-b", str(ROOT / "reports/rss_place_t/setup/kitchen1.blend"), "--python", str(script)], check=True)
-    print(f"event=fit_gate_png path={OUT / 'fitted_from_neg_x.png'} gripper_fit_m={room.get('gripper_fit_m')}", flush=True)
+    subprocess.run(
+        [str(BLENDER), "-b", str(ROOT / "reports/rss_place_t/setup/kitchen1.blend"), "--python", str(script)],
+        check=True,
+    )
+    print(
+        f"event=fit_gate_png path={OUT / 'fitted_from_neg_x.png'} gripper_fit_m={room.get('gripper_fit_m')}", flush=True
+    )
 
 
 if __name__ == "__main__":

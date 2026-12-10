@@ -12,11 +12,11 @@ from pathlib import Path
 
 import numpy as np
 
-from sensor_sim.utils.mesh_io import load_stl, write_obj
-from sensor_sim.robots.kinematics import MeshElement, RobotModel, visual_world
 from sensor_sim.paths import repo_path
 from sensor_sim.policy.franka_placement import PANDA_URDF
+from sensor_sim.robots.kinematics import MeshElement, RobotModel, visual_world
 from sensor_sim.sensors.mitsuba.scene_dict import sanitize_id as _sanitize
+from sensor_sim.utils.mesh_io import load_stl, write_obj
 
 MESH_DIR = repo_path("reports/policy/robot_meshes")
 MATERIAL_RGB = {

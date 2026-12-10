@@ -17,8 +17,8 @@ from sensor_sim.policy.closed_loop import (
     imu_signal,
     itof_taps,
     measure_packet,
-    pinch_world,
     measurements_from_products,
+    pinch_world,
     release_sensors,
     stereo_eyes,
     stokes_from_film,
@@ -91,7 +91,10 @@ def test_step_changes_the_next_packet():
     ticks = nxt["physics_step"] - first["physics_step"]
     assert ticks > 0 and ticks % 25 == 0
     assert nxt["snapshot_id"] != first["snapshot_id"]
-    assert np.linalg.norm(pinch_world(nxt["hand_pose"]) - (pinch_world(first["hand_pose"]) + np.array([0.02, 0.0, 0.0]))) < 5e-3
+    assert (
+        np.linalg.norm(pinch_world(nxt["hand_pose"]) - (pinch_world(first["hand_pose"]) + np.array([0.02, 0.0, 0.0])))
+        < 5e-3
+    )
     assert not np.allclose(nxt["t_position"], first["t_position"])
 
 
@@ -151,12 +154,16 @@ def test_physical_measurements_come_from_the_wrist_film():
     assert measured["imu"]["definition"] == "visionsim_emulate_imu"
     assert measured["itof"]["taps"].shape[0] == 4
     assert measured["events"]["packet"].shape[1] == 4
-    assert np.linalg.norm(measured["stereo"]["right_origin"] - measured["stereo"]["left_origin"]) == pytest.approx(0.065)
+    assert np.linalg.norm(measured["stereo"]["right_origin"] - measured["stereo"]["left_origin"]) == pytest.approx(
+        0.065
+    )
     assert float(np.max(measured["policy"]["images"]["rgb"])) > 0.0
     zeros = np.zeros((4, 4, 15), dtype=np.float32)
     itof, events, imu = _calls()
     with pytest.raises(ClosedLoopError, match="zero_image"):
-        measurements_from_products(packet, _bundle(zeros, np.ones((4, 4))), itof=itof, events=events, imu_emulate=imu, luma_history=[])
+        measurements_from_products(
+            packet, _bundle(zeros, np.ones((4, 4))), itof=itof, events=events, imu_emulate=imu, luma_history=[]
+        )
 
 
 def test_panda_mesh_and_depth_aov_are_the_physical_arm():
@@ -194,7 +201,11 @@ def test_counter_collision_keeps_the_island_and_drops_the_base_footprint():
     assert split
     centroids = [split_points[face][:, :2].mean(axis=0) for face in split]
     assert all(float(np.linalg.norm(centroid)) >= BASE_CLEARANCE_M for centroid in centroids)
-    assert any(float(np.linalg.norm(split_points[index, :2] - np.array([0.0, 1.2])).min()) < 0.2 for face in split for index in face)
+    assert any(
+        float(np.linalg.norm(split_points[index, :2] - np.array([0.0, 1.2])).min()) < 0.2
+        for face in split
+        for index in face
+    )
 
 
 def test_bundle_meshes_keep_the_room_and_skip_the_arm_and_t(tmp_path):
@@ -324,18 +335,29 @@ def _gradient_film() -> tuple[np.ndarray, np.ndarray]:
 
 
 def test_fast_and_physical_are_one_wrist_view():
-    from sensor_sim.policy.closed_loop import CONTROL_TICKS, SensorSession, collect_episode, paired_from_products, require_same_view, rq1_summary
+    from sensor_sim.policy.closed_loop import (
+        CONTROL_TICKS,
+        SensorSession,
+        collect_episode,
+        paired_from_products,
+        require_same_view,
+        rq1_summary,
+    )
     from sensor_sim.policy.sensor_methods import FAST, PHYSICAL
 
     packet = FakeFrankaEnv().packet()
     film, distance = _gradient_film()
     itof, events, imu = _calls()
-    pair = paired_from_products(packet, _bundle(film, distance), itof=itof, events=events, imu_emulate=imu, luma_history=[])
+    pair = paired_from_products(
+        packet, _bundle(film, distance), itof=itof, events=events, imu_emulate=imu, luma_history=[]
+    )
     assert pair["view"]["snapshot_id"] == packet["snapshot_id"]
     assert pair["fast"]["view"]["camera_origin_m"] == pair["physical"]["view"]["camera_origin_m"]
     assert pair["fast"]["polarization"]["definition"] == FAST["polarization"]
     assert pair["physical"]["polarization"]["definition"] == PHYSICAL["polarization"]
-    difference = np.max(np.abs(pair["fast"]["policy"]["images"]["polarization"] - pair["physical"]["policy"]["images"]["polarization"]))
+    difference = np.max(
+        np.abs(pair["fast"]["policy"]["images"]["polarization"] - pair["physical"]["policy"]["images"]["polarization"])
+    )
     assert difference > 0.0
     moved = {"view": dict(pair["fast"]["view"])}
     moved["view"]["camera_origin_m"] = [value + 1.0 for value in pair["fast"]["view"]["camera_origin_m"]]
@@ -350,7 +372,12 @@ def test_fast_and_physical_are_one_wrist_view():
             rgb = np.roll(rgb, 1, axis=1)
         if camera == "polarization":
             return {"stokes": film, "distance_m": distance}
-        return {"rgb": rgb, "distance_m": distance, "albedo": np.full(distance.shape, 0.5), "intensity": rgb.mean(axis=-1)}
+        return {
+            "rgb": rgb,
+            "distance_m": distance,
+            "albedo": np.full(distance.shape, 0.5),
+            "intensity": rgb.mean(axis=-1),
+        }
 
     session = SensorSession(render, itof=itof, events=events, imu=imu, spp=1)
     rows, images = collect_episode(
@@ -391,7 +418,9 @@ def test_each_condition_selects_one_sensor_and_the_report_is_finite():
     packet = FakeFrankaEnv().packet()
     film, distance = _gradient_film()
     itof, events, imu = _calls()
-    pair = paired_from_products(packet, _bundle(film, distance), itof=itof, events=events, imu_emulate=imu, luma_history=[])
+    pair = paired_from_products(
+        packet, _bundle(film, distance), itof=itof, events=events, imu_emulate=imu, luma_history=[]
+    )
     physical = sensor_report(pair["physical"])
     fast = sensor_report(pair["fast"])
     assert physical["polarization"]["definition"] == PHYSICAL["polarization"]
@@ -502,7 +531,9 @@ def test_scripted_push_commands_through_centroid_after_contact_force():
     packet["goal"] = packet["t_position"] + np.array([0.10, 0.0, 0.0])
     packet["park_offset_m"] = 0.026
     packet["hand_pose"] = packet["hand_pose"].copy()
-    packet["hand_pose"][:3, 3] = packet["t_position"] - np.array([0.026, 0.0, 0.0]) - packet["hand_pose"][:3, 2] * 0.1123
+    packet["hand_pose"][:3, 3] = (
+        packet["t_position"] - np.array([0.026, 0.0, 0.0]) - packet["hand_pose"][:3, 2] * 0.1123
+    )
     # Without force, stay in the overlap phase (command toward the face).
     cold = scripted_push(packet)
     assert float(cold[0]) > 0.0
@@ -726,10 +757,9 @@ def test_sensor_stream_no_cross_snapshot_fuse_on_partial_pumps():
 
 def test_rq2_rq3_use_distance_not_binary_success(tmp_path, monkeypatch):
     """write_rq metrics are median ||T-goal|| and RGB-baseline deltas."""
+    import importlib.util
     import json
     from pathlib import Path
-
-    import importlib.util
 
     # Temporary until the runner moves into the package with the CLI.
     script = Path(__file__).resolve().parents[1] / "scripts/policy/run_closed_loop.py"

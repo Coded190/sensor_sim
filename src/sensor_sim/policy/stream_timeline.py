@@ -34,7 +34,7 @@ class TimelineRecorder:
         self._lock = threading.Lock()
         self.intervals: list[Interval] = []
 
-    def span(self, lane: str, name: str, **meta) -> "_Span":
+    def span(self, lane: str, name: str, **meta) -> _Span:
         return _Span(self, lane, name, meta)
 
     def add(self, lane: str, name: str, t0: float, t1: float, **meta) -> None:
@@ -64,7 +64,7 @@ class _Span:
         self.meta = meta
         self._start = 0.0
 
-    def __enter__(self) -> "_Span":
+    def __enter__(self) -> _Span:
         self._start = time.perf_counter()
         return self
 

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+
 from sensor_sim.paths import mitsuba_source_root, repo_path
 from sensor_sim.policy.franka_placement import PANDA_URDF
 from sensor_sim.policy.mitsuba_step import (
@@ -133,7 +134,9 @@ def test_instance_move_changes_the_image_and_the_copper_t_has_s1():
     before = np.array(mi.render(loaded, spp=8, seed=1))
     assert before.shape[2] == 15
     assert float(np.max(np.abs(before[:, :, 6:9]))) > 0.0
-    params["dyn_t_stem.to_world"] = mi.Transform4f(np.array([[0.15, 0, 0, 6], [0, 0.04, 0, 0], [0, 0, 0.08, 0.2], [0, 0, 0, 1]], dtype=np.float32))
+    params["dyn_t_stem.to_world"] = mi.Transform4f(
+        np.array([[0.15, 0, 0, 6], [0, 0.04, 0, 0], [0, 0, 0.08, 0.2], [0, 0, 0, 1]], dtype=np.float32)
+    )
     params.update()
     after = np.array(mi.render(loaded, spp=8, seed=1))
     assert float(np.mean(np.abs(before - after))) > 0.0

@@ -113,7 +113,9 @@ class PolicyNet(nn.Module):
     The IMU branch is a zero-init map from a 6-vector onto the state token.
     """
 
-    def __init__(self, kind: str, use_second: bool, chunk: int = 8, sensors: tuple[str, ...] = (), dropout: float = 0.1) -> None:
+    def __init__(
+        self, kind: str, use_second: bool, chunk: int = 8, sensors: tuple[str, ...] = (), dropout: float = 0.1
+    ) -> None:
         super().__init__()
         if kind not in ("act", "diffusion"):
             raise ValueError(f"kind must be act or diffusion, got {kind}")
@@ -127,11 +129,7 @@ class PolicyNet(nn.Module):
         self.extra = ResNet18Encoder() if use_second else None
         self.fuse = _zero_linear(128, 128)
         self.sensor_vit = nn.ModuleDict(
-            {
-                name: SensorViT(sensor_channels=4 if name == "itof" else 3)
-                for name in sensors
-                if name != "events"
-            }
+            {name: SensorViT(sensor_channels=4 if name == "itof" else 3) for name in sensors if name != "events"}
         )
         self.events = EventPacketEncoder() if "events" in self.sensor_names else None
         self.imu = _zero_linear(6, 128)

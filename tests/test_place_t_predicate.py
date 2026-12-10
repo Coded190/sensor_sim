@@ -1,6 +1,7 @@
 """The place_t predicate is the last control step, with the gripper open."""
 
 import numpy as np
+
 from sensor_sim.tasks.place_t.task import place_t_episode_success
 
 

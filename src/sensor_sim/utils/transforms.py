@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import numpy as np
 
-
 _ROTATION_TOLERANCE = 1e-6
 
 

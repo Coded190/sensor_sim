@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+
 from sensor_sim.policy.franka_placement import (
     PANDA_JOINTS,
     PANDA_URDF,

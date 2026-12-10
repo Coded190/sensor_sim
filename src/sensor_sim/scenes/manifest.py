@@ -16,7 +16,17 @@ def validate(manifest: dict) -> dict:
         raise RoomManifestError(f"reason=schema value={manifest.get('schema')}")
     if manifest.get("matrix_convention") != MATRIX_CONVENTION:
         raise RoomManifestError("reason=matrix_convention")
-    for key in ("scene", "stage", "geometry_prototypes", "instances", "materials", "textures", "cameras", "lights", "environment"):
+    for key in (
+        "scene",
+        "stage",
+        "geometry_prototypes",
+        "instances",
+        "materials",
+        "textures",
+        "cameras",
+        "lights",
+        "environment",
+    ):
         if key not in manifest:
             raise RoomManifestError(f"reason=missing_field field={key}")
     stage = manifest["stage"]
@@ -25,14 +35,32 @@ def validate(manifest: dict) -> dict:
     if "up_axis" not in stage or "meters_per_unit" not in stage:
         raise RoomManifestError("reason=stage_units")
     for prototype in manifest["geometry_prototypes"]:
-        for key in ("id", "usd_path", "prototype_local_transform", "local_bounds", "mesh_hash", "material_subsets", "uv_primvar", "source_object"):
+        for key in (
+            "id",
+            "usd_path",
+            "prototype_local_transform",
+            "local_bounds",
+            "mesh_hash",
+            "material_subsets",
+            "uv_primvar",
+            "source_object",
+        ):
             if key not in prototype:
                 raise RoomManifestError(f"reason=prototype_field field={key}")
         _matrix(prototype["prototype_local_transform"])
     for instance in manifest["instances"]:
         kind = instance.get("kind")
         if kind == "point_instancer":
-            for key in ("prim_path", "prototypes", "proto_indices", "matrices", "inactive_ids", "invisible_ids", "time_code", "prototype_transform_included"):
+            for key in (
+                "prim_path",
+                "prototypes",
+                "proto_indices",
+                "matrices",
+                "inactive_ids",
+                "invisible_ids",
+                "time_code",
+                "prototype_transform_included",
+            ):
                 if key not in instance:
                     raise RoomManifestError(f"reason=point_instancer_field field={key}")
             continue

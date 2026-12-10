@@ -43,7 +43,9 @@ def stokes_policy_image(stokes: dict[str, np.ndarray]) -> np.ndarray:
     return np.stack(channels, axis=-1).astype(np.float32)
 
 
-def disparity_from_depth(distance_m: np.ndarray, focal_px: float = STEREO_FOCAL_PX, baseline_m: float = STEREO_BASELINE_M) -> np.ndarray:
+def disparity_from_depth(
+    distance_m: np.ndarray, focal_px: float = STEREO_FOCAL_PX, baseline_m: float = STEREO_BASELINE_M
+) -> np.ndarray:
     """Perpendicular-depth approximation: disparity = baseline * focal / Z.
 
     ``distance_m`` is the Mitsuba ray distance. Nonpositive distances stay 0.

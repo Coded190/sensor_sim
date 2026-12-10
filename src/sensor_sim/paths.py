@@ -53,8 +53,7 @@ def isaac_python() -> Path:
         if default.is_file():
             return default.resolve()
         raise FileNotFoundError(
-            "SENSOR_SIM_ISAAC is unset; set it to Isaac Sim's python.sh "
-            "or scripts/setup/isaac_python.sh"
+            "SENSOR_SIM_ISAAC is unset; set it to Isaac Sim's python.sh or scripts/setup/isaac_python.sh"
         )
     path = Path(override).expanduser().resolve()
     if not path.is_file():
@@ -87,16 +86,10 @@ def panda_urdf() -> Path:
             venv = os.environ.get("SENSOR_SIM_ISAAC_VENV", "").strip()
             if not venv:
                 venv = str((repo_root().parent / "moore" / "isaac_so_arm101" / ".venv").resolve())
-            candidate = (
-                Path(venv)
-                / "lib/python3.11/site-packages/isaacsim"
-                / PANDA_URDF_REL
-            )
+            candidate = Path(venv) / "lib/python3.11/site-packages/isaacsim" / PANDA_URDF_REL
             if candidate.is_file():
                 return candidate.resolve()
-        raise FileNotFoundError(
-            "Set SENSOR_SIM_PANDA_URDF or SENSOR_SIM_ISAAC to resolve the Panda URDF"
-        )
+        raise FileNotFoundError("Set SENSOR_SIM_PANDA_URDF or SENSOR_SIM_ISAAC to resolve the Panda URDF")
     root = Path(isaac).expanduser().resolve().parent
     binary_layout = root / PANDA_URDF_REL
     if binary_layout.is_file():

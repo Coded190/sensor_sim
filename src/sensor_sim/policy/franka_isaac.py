@@ -16,6 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
+from sensor_sim.paths import rss_root
 from sensor_sim.policy.closed_loop import (
     APPROACH_CLEARANCE_M,
     CONTACT_FORCE_N,
@@ -38,7 +39,6 @@ from sensor_sim.policy.franka_control import (
     mitsuba_snapshot,
     panda_model,
 )
-from sensor_sim.paths import rss_root
 from sensor_sim.policy.franka_placement import PANDA_JOINTS, PANDA_URDF
 
 FRANKA_USD = rss_root() / "closed_loop" / "franka_usd"
@@ -265,9 +265,7 @@ class IsaacFrankaEnv:
         box = support_under_tee(vertices, self.t_position, self.t_yaw)
         base_xy = self.base[:2, 3]
         if not support_clears_base(box, base_xy):
-            raise ClosedLoopError(
-                f"reason=support_hits_base center={box['center'].tolist()} base={base_xy.tolist()}"
-            )
+            raise ClosedLoopError(f"reason=support_hits_base center={box['center'].tolist()} base={base_xy.tolist()}")
         box_vertices, box_faces = _box_triangles(box["center"], box["size"])
         _spawn_mesh(
             stage,
@@ -433,9 +431,7 @@ class IsaacFrankaEnv:
             tee_m=",".join(f"{value:.4f}" for value in self.t_position),
         )
         if float(np.linalg.norm(root[:2] - self.base[:2, 3])) > 0.05:
-            raise ClosedLoopError(
-                f"reason=robot_base_mismatch root={root.tolist()} base={self.base[:3, 3].tolist()}"
-            )
+            raise ClosedLoopError(f"reason=robot_base_mismatch root={root.tolist()} base={self.base[:3, 3].tolist()}")
 
     def _seat_robot_base(self) -> None:
         """Write the kitchen base pose into PhysX.
@@ -746,7 +742,9 @@ class IsaacFrankaEnv:
         measured = self._last_measured
         joint_err = float(np.max(np.abs(self.joints - target)))
         pinch_err = float(np.linalg.norm(pinch_world(hand_pose(self.model, self._commanded, self.base)) - desired))
-        measured_gap = float(np.linalg.norm(pinch_world(hand_pose(self.model, self.joints, self.base)) - self.t_position))
+        measured_gap = float(
+            np.linalg.norm(pinch_world(hand_pose(self.model, self.joints, self.base)) - self.t_position)
+        )
         event_line(
             "action_track",
             slices=slices,
@@ -755,7 +753,9 @@ class IsaacFrankaEnv:
             pinch_err_m=pinch_err,
             pinch_gap_m=measured_gap,
         )
-        self.gripper = gripper_from_finger(float(measured[7])) if measured.shape[0] > 7 else float(np.clip(command[4], 0.0, 1.0))
+        self.gripper = (
+            gripper_from_finger(float(measured[7])) if measured.shape[0] > 7 else float(np.clip(command[4], 0.0, 1.0))
+        )
         self.hand = self.poses[-1]
         self._read_t()
         packet = self.packet()
@@ -800,7 +800,9 @@ def _yaw_of_quat(rotation) -> float:
     return float(np.arctan2(axis_y, axis_x))
 
 
-def _spawn_mesh(stage, path: str, vertices, faces, *, dynamic: bool, collide: bool, gf, usd_geom, usd_physics, physx, vt) -> None:
+def _spawn_mesh(
+    stage, path: str, vertices, faces, *, dynamic: bool, collide: bool, gf, usd_geom, usd_physics, physx, vt
+) -> None:
     """One UsdGeom mesh. Room meshes are kinematic. The T is dynamic."""
     mesh = usd_geom.Mesh.Define(stage, path)
     points = vt.Vec3fArray([gf.Vec3f(float(row[0]), float(row[1]), float(row[2])) for row in np.asarray(vertices)])
@@ -1148,7 +1150,13 @@ def write_centered_obj(tee: dict, path: Path) -> Path:
     return destination
 
 
-def support_under_tee(vertices: np.ndarray, position: np.ndarray, yaw: float, margin: float = SUPPORT_MARGIN_M, thickness: float = SUPPORT_THICKNESS_M) -> dict:
+def support_under_tee(
+    vertices: np.ndarray,
+    position: np.ndarray,
+    yaw: float,
+    margin: float = SUPPORT_MARGIN_M,
+    thickness: float = SUPPORT_THICKNESS_M,
+) -> dict:
     """Kinematic box. The top face is the posed tee's minimum z."""
     cosine, sine = float(np.cos(yaw)), float(np.sin(yaw))
     rotation = np.array([[cosine, -sine], [sine, cosine]], dtype=np.float64)
@@ -1190,7 +1198,9 @@ def _xy_point_triangle_distance(point: np.ndarray, triangle: np.ndarray) -> floa
     )
 
 
-def faces_clear_of_base(vertices: np.ndarray, faces, base_xy: np.ndarray, radius: float = BASE_CLEARANCE_M) -> tuple[np.ndarray, list]:
+def faces_clear_of_base(
+    vertices: np.ndarray, faces, base_xy: np.ndarray, radius: float = BASE_CLEARANCE_M
+) -> tuple[np.ndarray, list]:
     """Vertices and faces outside the base footprint.
 
     A counter triangle can be a meter wide and still cover the bolted base, so
@@ -1253,11 +1263,17 @@ def _box_triangles(center: np.ndarray, size: np.ndarray) -> tuple[np.ndarray, li
             for x_sign in (-1.0, 1.0):
                 vertices.append(origin + half * np.array([x_sign, y_sign, z_sign]))
     faces = [
-        [0, 2, 3], [0, 3, 1],
-        [4, 5, 7], [4, 7, 6],
-        [0, 1, 5], [0, 5, 4],
-        [2, 6, 7], [2, 7, 3],
-        [0, 4, 6], [0, 6, 2],
-        [1, 3, 7], [1, 7, 5],
+        [0, 2, 3],
+        [0, 3, 1],
+        [4, 5, 7],
+        [4, 7, 6],
+        [0, 1, 5],
+        [0, 5, 4],
+        [2, 6, 7],
+        [2, 7, 3],
+        [0, 4, 6],
+        [0, 6, 2],
+        [1, 3, 7],
+        [1, 7, 5],
     ]
     return np.asarray(vertices, dtype=np.float64), faces

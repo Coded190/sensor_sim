@@ -64,7 +64,10 @@ def add_ceiling_panel(scene: dict) -> dict:
     scene["ceiling_panel"] = {
         "type": "rectangle",
         "to_world": to_world,
-        "emitter": {"type": "area", "radiance": {"type": "rgb", "value": [PANEL_RADIANCE, PANEL_RADIANCE, PANEL_RADIANCE]}},
+        "emitter": {
+            "type": "area",
+            "radiance": {"type": "rgb", "value": [PANEL_RADIANCE, PANEL_RADIANCE, PANEL_RADIANCE]},
+        },
     }
     info = panel_record()
     print(

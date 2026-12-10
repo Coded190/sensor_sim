@@ -15,9 +15,8 @@ from pathlib import Path
 
 import numpy as np
 
-from sensor_sim.sensors.mitsuba.variant import VARIANT
-from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES
 from sensor_sim.sensors.mitsuba.scene_dict import sanitize_id as _sanitize
+from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES, VARIANT
 
 WRIST_WIDTH = 512
 WRIST_HEIGHT = 288
@@ -143,7 +142,9 @@ def apply_snapshot(scene: dict, snapshot: dict) -> dict:
             "type": "perspective",
             "fov": float(wrist["fov_deg"]),
             "fov_axis": "x",
-            "to_world": mi.ScalarTransform4f.look_at(origin=list(wrist["origin_m"]), target=list(wrist["target_m"]), up=list(wrist["up"])),
+            "to_world": mi.ScalarTransform4f.look_at(
+                origin=list(wrist["origin_m"]), target=list(wrist["target_m"]), up=list(wrist["up"])
+            ),
             "sampler": {"type": "independent"},
             "film": {
                 "type": "hdrfilm",
@@ -249,7 +250,9 @@ def film_channel_names(loaded) -> list[str]:
     return ["R", "G", "B"] + [str(name) for name in loaded.integrator().aov_names()]
 
 
-def split_stokes_and_guides(image: np.ndarray, names: list[str]) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
+def split_stokes_and_guides(
+    image: np.ndarray, names: list[str]
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
     """Return the 15 Stokes channels, plus albedo and world normals when present."""
     if image.ndim != 3 or image.shape[2] != len(names):
         raise MitsubaStepError(f"reason=stokes_channel_count shape={getattr(image, 'shape', None)} names={len(names)}")
@@ -292,7 +295,6 @@ def fill_dark_albedo(albedo: np.ndarray, threshold: float = ALBEDO_DARK) -> tupl
 
 def denoise_wrist_render(loaded, image: np.ndarray) -> np.ndarray:
     """Denoise RGB and S0. The returned array is the 15 linear Stokes channels."""
-    import mitsuba as mi
 
     names = film_channel_names(loaded)
     stokes, albedo, normals = split_stokes_and_guides(image, names)
@@ -359,8 +361,8 @@ def arm_visuals(scene: dict) -> list:
 def _install_visuals(scene: dict, model, urdf_path=None) -> None:
     import mitsuba as mi
 
-    from sensor_sim.policy.robot_meshes import arm_visuals as build_visuals
     from sensor_sim.policy.franka_placement import PANDA_URDF
+    from sensor_sim.policy.robot_meshes import arm_visuals as build_visuals
 
     records = build_visuals(model, urdf_path=PANDA_URDF if urdf_path is None else Path(urdf_path))
     groups: dict[str, dict] = {}
@@ -393,7 +395,9 @@ def _obj_for(record) -> Path:
     return MESH_DIR / f"{Path(record.element.filename).stem}.obj"
 
 
-def _write_arm(scene: dict, snapshot: dict, origin: np.ndarray, forward: np.ndarray, *, bound: bool, params=None) -> None:
+def _write_arm(
+    scene: dict, snapshot: dict, origin: np.ndarray, forward: np.ndarray, *, bound: bool, params=None
+) -> None:
     """Write every arm instance. Visuals use ``visual_world``. Cubes stay the fixture path."""
     import mitsuba as mi
 

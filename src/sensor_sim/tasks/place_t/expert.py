@@ -5,7 +5,7 @@ from __future__ import annotations
 import torch
 
 
-def expert_chunk(goal: list[float], base: list[float], yaw: float) -> "torch.Tensor":
+def expert_chunk(goal: list[float], base: list[float], yaw: float) -> torch.Tensor:
     """Eight deltas that cover the last 4 cm to the mark, then open the gripper.
 
     The summed translation is the 4 cm approach. The last gripper value is 1,

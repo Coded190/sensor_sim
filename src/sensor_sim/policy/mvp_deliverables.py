@@ -98,7 +98,10 @@ def stokes_from_beauty(rgb: np.ndarray) -> dict[str, np.ndarray]:
     grad_x[:, 1:-1] = luma[:, 2:] - luma[:, :-2]
     grad_y[1:-1, :] = luma[2:, :] - luma[:-2, :]
     angle = np.arctan2(grad_y, grad_x)
-    analyzers = [luma * (0.5 + 0.5 * np.cos(2.0 * (angle - theta))) for theta in (0.0, np.pi / 4.0, np.pi / 2.0, 3.0 * np.pi / 4.0)]
+    analyzers = [
+        luma * (0.5 + 0.5 * np.cos(2.0 * (angle - theta)))
+        for theta in (0.0, np.pi / 4.0, np.pi / 2.0, 3.0 * np.pi / 4.0)
+    ]
     s0 = 0.5 * (analyzers[0] + analyzers[2])
     s1 = analyzers[0] - analyzers[2]
     s2 = analyzers[1] - analyzers[3]

@@ -1,6 +1,6 @@
 """RQ1, RQ2, and RQ3 figures. A missing cell is omitted, not drawn as zero.
 
-    PYTHONPATH=src python scripts/policy/chart_rq.py
+PYTHONPATH=src python scripts/policy/chart_rq.py
 """
 
 from __future__ import annotations
@@ -54,7 +54,10 @@ def _rq1(scene: str, record: dict) -> None:
         fidelity = [_bar(record.get(sensor, {}).get(version, {}), "mae") for sensor in SENSORS]
         _masked_bar(axes[0], x + offset, times, width, version)
         _masked_bar(axes[1], x + offset, fidelity, width, version)
-    for policy, budget in (("act", record.get("budget_s", {}).get("act")), ("diffusion", record.get("budget_s", {}).get("diffusion"))):
+    for policy, budget in (
+        ("act", record.get("budget_s", {}).get("act")),
+        ("diffusion", record.get("budget_s", {}).get("diffusion")),
+    ):
         if isinstance(budget, (int, float)):
             axes[0].axhline(budget, linestyle="--", linewidth=1.0, label=f"{policy} budget")
     axes[0].set_ylabel("Arrival (s)")
@@ -89,9 +92,21 @@ def _rq3(scene: str, policy: str) -> None:
             increments.append(errors[index] - errors[index - 1])
     mark = diminishing_at(increments)
     figure, axes = plt.subplots(2, 1, figsize=(10.0, 6.0), sharex=True)
-    _one_axis(axes[0], STACK, [None if item is None else item["position_mm"] for item in stats], [None if item is None else item["position_std"] for item in stats], "Position error (mm)")
+    _one_axis(
+        axes[0],
+        STACK,
+        [None if item is None else item["position_mm"] for item in stats],
+        [None if item is None else item["position_std"] for item in stats],
+        "Position error (mm)",
+    )
     axes[0].axhline(5.0, color="0.3", linewidth=1.0)
-    _one_axis(axes[1], STACK, [None if item is None else item["success"] for item in stats], [None if item is None else item["success_std"] for item in stats], "Success (percent)")
+    _one_axis(
+        axes[1],
+        STACK,
+        [None if item is None else item["success"] for item in stats],
+        [None if item is None else item["success_std"] for item in stats],
+        "Success (percent)",
+    )
     if mark is not None:
         axes[0].axvline(mark, color="0.4", linestyle=":", label="diminishing")
         axes[0].legend(frameon=False)
@@ -126,7 +141,12 @@ def _paired(name: str, title: str, labels: tuple[str, ...], left: list, right: l
 
 def _one_axis(axis, labels, heights, errors, ylabel: str) -> None:
     x = np.arange(len(labels))
-    axis.bar(x, [np.nan if value is None else value for value in heights], yerr=[0.0 if value is None else value for value in errors], capsize=2)
+    axis.bar(
+        x,
+        [np.nan if value is None else value for value in heights],
+        yerr=[0.0 if value is None else value for value in errors],
+        capsize=2,
+    )
     axis.set_ylabel(ylabel)
     axis.set_xticks(x, labels, rotation=20)
 

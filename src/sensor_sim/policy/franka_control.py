@@ -101,7 +101,9 @@ def integrate_action(model: RobotModel, joints: np.ndarray, base: np.ndarray, ac
     return current
 
 
-def kinematic_contact(hand: np.ndarray, t_position: np.ndarray, t_yaw: float, action: np.ndarray) -> tuple[np.ndarray, float]:
+def kinematic_contact(
+    hand: np.ndarray, t_position: np.ndarray, t_yaw: float, action: np.ndarray
+) -> tuple[np.ndarray, float]:
     """Fake-env contact. Isaac does not call this. The rigid body moves there.
 
     The T translates and yaws when the hand is within 8 cm in xy. The delta
@@ -130,7 +132,9 @@ def _wrist() -> dict:
     return _WRIST
 
 
-def mitsuba_snapshot(model: RobotModel, joints: np.ndarray, base: np.ndarray, t_position: np.ndarray, t_yaw: float) -> dict:
+def mitsuba_snapshot(
+    model: RobotModel, joints: np.ndarray, base: np.ndarray, t_position: np.ndarray, t_yaw: float
+) -> dict:
     """Wrist camera on ``panda_hand`` and the link matrices ``apply_snapshot`` writes."""
     links = link_poses(model, joints, base)
     hand = links["panda_hand"]

@@ -362,7 +362,21 @@ def _parse_joint(element: ET.Element) -> Joint:
         mimic_name = mimic.get("joint")
         multiplier = float(mimic.get("multiplier") or 1.0)
         offset = float(mimic.get("offset") or 0.0)
-    return Joint(name, joint_type, parent.get("link") or "", child.get("link") or "", origin_matrix(xyz, rpy), axis, lower, upper, effort, velocity, mimic_name, multiplier, offset)
+    return Joint(
+        name,
+        joint_type,
+        parent.get("link") or "",
+        child.get("link") or "",
+        origin_matrix(xyz, rpy),
+        axis,
+        lower,
+        upper,
+        effort,
+        velocity,
+        mimic_name,
+        multiplier,
+        offset,
+    )
 
 
 def _parse_mesh(element: ET.Element, kind: str, link: str, index: int) -> MeshElement:

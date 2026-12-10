@@ -13,8 +13,8 @@ from pathlib import Path
 import numpy as np
 
 from sensor_sim.policy.franka_placement import PANDA_JOINTS, package_path, solve_hand
-from sensor_sim.tasks.place_t.expert import expert_chunk
 from sensor_sim.robots.kinematics import RobotModel, visual_world
+from sensor_sim.tasks.place_t.expert import expert_chunk
 
 
 def approach_start(goal: np.ndarray, base: np.ndarray) -> np.ndarray:
@@ -46,7 +46,9 @@ def t_triangles(center: np.ndarray, yaw: float, scale: float = 1.0) -> np.ndarra
     return local @ rotation.T + np.asarray(center, dtype=np.float64)
 
 
-def arm_triangles(model: RobotModel, joints: np.ndarray, base: np.ndarray, finger: float, scale: float = 1.0) -> np.ndarray:
+def arm_triangles(
+    model: RobotModel, joints: np.ndarray, base: np.ndarray, finger: float, scale: float = 1.0
+) -> np.ndarray:
     """Panda visual meshes posed in the world. ``finger`` is the gripper opening in meters."""
     positions = {name: float(value) for name, value in zip(PANDA_JOINTS, joints, strict=True)}
     for joint in model.joints:
@@ -96,6 +98,7 @@ def _read_collada(path: Path) -> np.ndarray:
     """
     root = ET.parse(path).getroot()
     namespace = root.tag.split("}")[0].strip("{") if root.tag.startswith("{") else ""
+
     def tag(name: str) -> str:
         return f"{{{namespace}}}{name}" if namespace else name
 

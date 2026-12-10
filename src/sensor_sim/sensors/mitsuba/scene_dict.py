@@ -13,7 +13,6 @@ import numpy as np
 
 from sensor_sim.scenes.manifest import validate
 
-
 POLARIZATION_DIELECTRIC = "polarization_aware_dielectric"
 
 
@@ -49,7 +48,9 @@ def usd_matrix_to_mitsuba(rows: list[list[float]]) -> list[list[float]]:
     return np.transpose(matrix).tolist()
 
 
-def write_triangle_ply(path: Path, vertices: np.ndarray, faces: np.ndarray, uvs: np.ndarray, normals: np.ndarray) -> None:
+def write_triangle_ply(
+    path: Path, vertices: np.ndarray, faces: np.ndarray, uvs: np.ndarray, normals: np.ndarray
+) -> None:
     """Binary little-endian triangle PLY. UV channels are ``u`` and ``v``."""
     path.parent.mkdir(parents=True, exist_ok=True)
     header = (
@@ -63,7 +64,17 @@ def write_triangle_ply(path: Path, vertices: np.ndarray, faces: np.ndarray, uvs:
     )
     blob = bytearray(header.encode("ascii"))
     for vertex, normal, uv in zip(vertices, normals, uvs, strict=True):
-        blob += struct.pack("<8f", float(vertex[0]), float(vertex[1]), float(vertex[2]), float(normal[0]), float(normal[1]), float(normal[2]), float(uv[0]), float(uv[1]))
+        blob += struct.pack(
+            "<8f",
+            float(vertex[0]),
+            float(vertex[1]),
+            float(vertex[2]),
+            float(normal[0]),
+            float(normal[1]),
+            float(normal[2]),
+            float(uv[0]),
+            float(uv[1]),
+        )
     for face in faces:
         blob += struct.pack("<B3i", 3, int(face[0]), int(face[1]), int(face[2]))
     path.write_bytes(blob)
@@ -140,10 +151,17 @@ def bsdf_dict(material: dict, bundle: Path) -> dict:
         roughness=float(material.get("roughness") or 0.5),
         transmission=float(material.get("transmission") or 0.0),
     )
-    albedo = _bitmap_or_rgb(material.get("albedo_texture"), material.get("albedo") or [0.6, 0.6, 0.6], bundle, raw=False)
+    albedo = _bitmap_or_rgb(
+        material.get("albedo_texture"), material.get("albedo") or [0.6, 0.6, 0.6], bundle, raw=False
+    )
     roughness = float(material.get("roughness") or 0.5)
     if kind == POLARIZATION_CONDUCTOR:
-        bsdf = {"type": "roughconductor", "material": "Al", "distribution": "beckmann", "alpha": max(roughness, 1e-3) ** 2}
+        bsdf = {
+            "type": "roughconductor",
+            "material": "Al",
+            "distribution": "beckmann",
+            "alpha": max(roughness, 1e-3) ** 2,
+        }
     elif kind == POLARIZATION_DIELECTRIC:
         bsdf = {"type": "dielectric", "int_ior": float(material.get("ior") or 1.5), "ext_ior": 1.0}
     elif kind == POLARIZATION_PLASTIC:
@@ -152,7 +170,11 @@ def bsdf_dict(material: dict, bundle: Path) -> dict:
         bsdf = {"type": "diffuse", "reflectance": albedo}
     normal = material.get("normal")
     if normal:
-        bsdf = {"type": "normalmap", "normalmap": {"type": "bitmap", "filename": str((bundle / normal).resolve()), "raw": True}, "bsdf": bsdf}
+        bsdf = {
+            "type": "normalmap",
+            "normalmap": {"type": "bitmap", "filename": str((bundle / normal).resolve()), "raw": True},
+            "bsdf": bsdf,
+        }
     return bsdf
 
 
@@ -168,7 +190,14 @@ def _bitmap_or_rgb(relative: str | None, rgb: list[float], bundle: Path, *, raw:
     return record
 
 
-def build_scene_dict(manifest: dict, bundle: Path, geometry_dir: Path, *, variant: str = "scalar_spectral_polarized", recorded_unbound: set[str] | None = None) -> dict:
+def build_scene_dict(
+    manifest: dict,
+    bundle: Path,
+    geometry_dir: Path,
+    *,
+    variant: str = "scalar_spectral_polarized",
+    recorded_unbound: set[str] | None = None,
+) -> dict:
     """Mitsuba dictionary. Keys have no periods. Emitters stay outside shape groups."""
     import mitsuba as mi
 
@@ -181,7 +210,11 @@ def build_scene_dict(manifest: dict, bundle: Path, geometry_dir: Path, *, varian
     if environment.get("type") == "constant":
         scene["environment"] = {"type": "constant", "radiance": {"type": "rgb", "value": environment["radiance"]}}
     elif environment.get("type") == "envmap" and environment.get("filename"):
-        emitter = {"type": "envmap", "filename": str((bundle / environment["filename"]).resolve()), "scale": float(environment.get("scale") or 1.0)}
+        emitter = {
+            "type": "envmap",
+            "filename": str((bundle / environment["filename"]).resolve()),
+            "scale": float(environment.get("scale") or 1.0),
+        }
         if environment.get("mitsuba_to_world"):
             emitter["to_world"] = mi.ScalarTransform4f(np.asarray(environment["mitsuba_to_world"], dtype=np.float64))
         scene["environment"] = emitter
@@ -196,7 +229,9 @@ def build_scene_dict(manifest: dict, bundle: Path, geometry_dir: Path, *, varian
         mesh_path = geometry_dir / f"proto_{prototype['id']}.ply"
         if not mesh_path.is_file():
             raise UsdMitsubaError(f"reason=missing_ply path={mesh_path.name}")
-        material_id = prototype.get("material_id") or (manifest["materials"][0]["id"] if manifest["materials"] else None)
+        material_id = prototype.get("material_id") or (
+            manifest["materials"][0]["id"] if manifest["materials"] else None
+        )
         material = materials.get(material_id)
         allowed_unbound = recorded_unbound or set()
         reason = "" if material is None else str(material.get("fallback_reason") or "")
@@ -207,7 +242,10 @@ def build_scene_dict(manifest: dict, bundle: Path, geometry_dir: Path, *, varian
             mesh = {"type": "ply", "filename": str(mesh_path.resolve()), "bsdf": bsdf_dict(material, bundle)}
             emission = material.get("emissive_color") if material else None
             if emission and any(abs(float(channel)) > 0.0 for channel in emission):
-                mesh["emitter"] = {"type": "area", "radiance": {"type": "rgb", "value": [float(channel) for channel in emission]}}
+                mesh["emitter"] = {
+                    "type": "area",
+                    "radiance": {"type": "rgb", "value": [float(channel) for channel in emission]},
+                }
             scene[group] = {"type": "shapegroup", "mesh": mesh}
             written[group] = material_id
         prototype["shape_group"] = group
@@ -220,12 +258,24 @@ def build_scene_dict(manifest: dict, bundle: Path, geometry_dir: Path, *, varian
                     continue
                 prototype_id = instance["prototypes"][int(proto_index)]
                 key = sanitize_id(f"{instance['id']}_{index}")
-                scene[key] = {"type": "instance", "to_world": mi.ScalarTransform4f(np.asarray(usd_matrix_to_mitsuba(instance["matrices"][index]), dtype=np.float64)), "shapegroup": {"type": "ref", "id": groups[prototype_id]}}
+                scene[key] = {
+                    "type": "instance",
+                    "to_world": mi.ScalarTransform4f(
+                        np.asarray(usd_matrix_to_mitsuba(instance["matrices"][index]), dtype=np.float64)
+                    ),
+                    "shapegroup": {"type": "ref", "id": groups[prototype_id]},
+                }
             continue
         if instance.get("visible") is False:
             continue
         key = sanitize_id(instance["id"])
-        scene[key] = {"type": "instance", "to_world": mi.ScalarTransform4f(np.asarray(usd_matrix_to_mitsuba(instance["world_transform"]), dtype=np.float64)), "shapegroup": {"type": "ref", "id": groups[instance["prototype_id"]]}}
+        scene[key] = {
+            "type": "instance",
+            "to_world": mi.ScalarTransform4f(
+                np.asarray(usd_matrix_to_mitsuba(instance["world_transform"]), dtype=np.float64)
+            ),
+            "shapegroup": {"type": "ref", "id": groups[instance["prototype_id"]]},
+        }
     if any("." in key for key in scene):
         raise UsdMitsubaError("reason=period_in_key")
     return scene
@@ -249,18 +299,40 @@ def _sensor(camera: dict) -> dict:
         "fov_axis": report["fov_axis"],
         "to_world": mi.ScalarTransform4f.look_at(origin=origin, target=target, up=camera.get("up", [0.0, 0.0, 1.0])),
         "sampler": {"type": "independent"},
-        "film": {"type": "hdrfilm", "width": width, "height": height, "pixel_format": "rgb", "rfilter": {"type": "box"}},
+        "film": {
+            "type": "hdrfilm",
+            "width": width,
+            "height": height,
+            "pixel_format": "rgb",
+            "rfilter": {"type": "box"},
+        },
     }
 
 
 def _emitter(light: dict) -> dict:
     color = light.get("color") or [1.0, 1.0, 1.0]
     if light["type"] == "point":
-        return {"type": "point", "position": light["position"], "intensity": {"type": "rgb", "value": [float(channel) * float(light["intensity"]) for channel in color]}}
+        return {
+            "type": "point",
+            "position": light["position"],
+            "intensity": {"type": "rgb", "value": [float(channel) * float(light["intensity"]) for channel in color]},
+        }
     if light["type"] == "sphere":
-        return {"type": "sphere", "center": light["position"], "radius": float(light["radius_m"]), "emitter": {"type": "area", "radiance": {"type": "rgb", "value": [float(channel) * float(light["radiance"]) for channel in color]}}}
+        return {
+            "type": "sphere",
+            "center": light["position"],
+            "radius": float(light["radius_m"]),
+            "emitter": {
+                "type": "area",
+                "radiance": {"type": "rgb", "value": [float(channel) * float(light["radiance"]) for channel in color]},
+            },
+        }
     if light["type"] == "directional":
-        return {"type": "directional", "direction": light["direction"], "irradiance": {"type": "rgb", "value": [float(channel) * float(light["irradiance"]) for channel in color]}}
+        return {
+            "type": "directional",
+            "direction": light["direction"],
+            "irradiance": {"type": "rgb", "value": [float(channel) * float(light["irradiance"]) for channel in color]},
+        }
     import mitsuba as mi
 
     return {

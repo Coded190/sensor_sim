@@ -7,7 +7,6 @@ from pathlib import Path
 
 import numpy as np
 
-
 OBJ_DECIMALS = 9
 
 
@@ -55,7 +54,9 @@ def read_ply_mesh(path: Path) -> dict:
     points = np.stack([values[:, index["x"]], values[:, index["y"]], values[:, index["z"]]], axis=1).astype(np.float64)
     normals = None
     if {"nx", "ny", "nz"} <= set(index):
-        normals = np.stack([values[:, index["nx"]], values[:, index["ny"]], values[:, index["nz"]]], axis=1).astype(np.float64)
+        normals = np.stack([values[:, index["nx"]], values[:, index["ny"]], values[:, index["nz"]]], axis=1).astype(
+            np.float64
+        )
     texcoords = None
     if {"s", "t"} <= set(index):
         texcoords = np.stack([values[:, index["s"]], values[:, index["t"]]], axis=1).astype(np.float64)
@@ -71,7 +72,12 @@ def read_ply_mesh(path: Path) -> dict:
         faces.append([int(item) for item in indices])
     corners = []
     for face in faces:
-        corners.append([(vertex, vertex if texcoords is not None else None, vertex if normals is not None else None) for vertex in face])
+        corners.append(
+            [
+                (vertex, vertex if texcoords is not None else None, vertex if normals is not None else None)
+                for vertex in face
+            ]
+        )
     mesh = {"vertices": points, "corners": corners, "face_materials": ["default"] * len(corners)}
     if texcoords is not None:
         mesh["texcoords"] = texcoords

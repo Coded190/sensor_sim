@@ -319,9 +319,7 @@ def support_surfaces(vertices: np.ndarray, faces: np.ndarray) -> dict:
         raise ValueError("reason=floor_missing")
     floor = min(bins, key=lambda item: item["z_m"])
     supports = [
-        item
-        for item in bins
-        if SUPPORT_MIN_M <= item["z_m"] - floor["z_m"] <= SUPPORT_MAX_M and item is not floor
+        item for item in bins if SUPPORT_MIN_M <= item["z_m"] - floor["z_m"] <= SUPPORT_MAX_M and item is not floor
     ]
     if not supports:
         raise ValueError("reason=support_missing")
@@ -407,7 +405,9 @@ def inset_mark(centroids: np.ndarray) -> np.ndarray:
     return mark
 
 
-def _remember(candidates: list, base_xy: np.ndarray, mark_xy: np.ndarray, hull: np.ndarray, floor_z: float, mark_z: float) -> None:
+def _remember(
+    candidates: list, base_xy: np.ndarray, mark_xy: np.ndarray, hull: np.ndarray, floor_z: float, mark_z: float
+) -> None:
     if hull is not None and len(hull) >= 3 and (_inside(base_xy, hull) or not _inside(mark_xy, hull)):
         return
     base = np.array([base_xy[0], base_xy[1], floor_z])
@@ -799,9 +799,7 @@ def surfaces_from_bins(bins: list[dict]) -> dict:
         raise ValueError("reason=floor_missing")
     floor = min(large, key=lambda item: item["z_m"])
     supports = [
-        item
-        for item in large
-        if item is not floor and SUPPORT_MIN_M <= item["z_m"] - floor["z_m"] <= SUPPORT_MAX_M
+        item for item in large if item is not floor and SUPPORT_MIN_M <= item["z_m"] - floor["z_m"] <= SUPPORT_MAX_M
     ]
     if not supports:
         raise ValueError("reason=support_missing")
@@ -846,7 +844,9 @@ def save_topdown(path: Path, support_xy: np.ndarray, base_xy: np.ndarray, mark_x
     """Write a top-down PNG. Black is the support, blue is the base, red is the mark."""
     path = Path(path).with_suffix(".png")
     path.parent.mkdir(parents=True, exist_ok=True)
-    points = np.vstack([np.asarray(support_xy, dtype=np.float64), np.asarray(base_xy)[None, :], np.asarray(mark_xy)[None, :]])
+    points = np.vstack(
+        [np.asarray(support_xy, dtype=np.float64), np.asarray(base_xy)[None, :], np.asarray(mark_xy)[None, :]]
+    )
     low = points.min(axis=0) - REACH_M
     high = points.max(axis=0) + REACH_M
     span = np.maximum(high - low, 1e-6)

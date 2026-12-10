@@ -367,7 +367,9 @@ def fast_depth(depth: np.ndarray) -> dict:
     return {"depth_m": np.asarray(depth, dtype=np.float64), "taps": None}
 
 
-def imu_signal(poses: np.ndarray, dt: float, *, physical: bool, emulate, expert: np.ndarray | None = None) -> np.ndarray:
+def imu_signal(
+    poses: np.ndarray, dt: float, *, physical: bool, emulate, expert: np.ndarray | None = None
+) -> np.ndarray:
     """Specific force and angular velocity from live poses. ``expert`` is ignored."""
     del expert
     poses = np.asarray(poses, dtype=np.float64)
@@ -463,7 +465,9 @@ class FakeFrankaEnv:
         self.goal = np.zeros(3, dtype=np.float64) if goal is None else np.asarray(goal, dtype=np.float64)
         self.goal_yaw = float(goal_yaw)
         self.base = np.eye(4, dtype=np.float64) if base is None else np.asarray(base, dtype=np.float64)
-        self._joints0 = DEFAULT_JOINTS.copy() if joints is None else np.asarray(joints, dtype=np.float64).reshape(7).copy()
+        self._joints0 = (
+            DEFAULT_JOINTS.copy() if joints is None else np.asarray(joints, dtype=np.float64).reshape(7).copy()
+        )
         self._t0 = None if t_position is None else np.asarray(t_position, dtype=np.float64).reshape(3).copy()
         self.model = panda_model()
         self.reset(0)
@@ -552,7 +556,10 @@ class FakeFrankaEnv:
         if float(np.linalg.norm(pinch_before - before)) <= park + 0.01:
             self.t_position, self.t_yaw = kinematic_contact(pinch_before, self.t_position, self.t_yaw, command)
             # Fake contact force so scripted_push advances into the push phase.
-            self._force_peak_n = {"tee": max(self._force_peak_n.get("tee", 0.0), CONTACT_FORCE_N), "fingers": max(self._force_peak_n.get("fingers", 0.0), CONTACT_FORCE_N)}
+            self._force_peak_n = {
+                "tee": max(self._force_peak_n.get("tee", 0.0), CONTACT_FORCE_N),
+                "fingers": max(self._force_peak_n.get("fingers", 0.0), CONTACT_FORCE_N),
+            }
         self.control_step += 1
         packet = self.packet()
         packet["t_delta_m"] = float(np.linalg.norm(self.t_position - before))
@@ -1036,18 +1043,33 @@ def measurement_gaps(fast: dict, physical: dict) -> dict:
     from sensor_sim.policy.mvp_deliverables import polarization_mae
 
     stokes_mae, stokes_count = polarization_mae(fast["polarization"]["stokes"], physical["polarization"]["stokes"])
-    physical_pair = np.abs(np.asarray(physical["stereo"]["left_rgb"], dtype=np.float64) - np.asarray(physical["stereo"]["right_rgb"], dtype=np.float64))
-    fast_pair = np.abs(np.asarray(fast["stereo"]["left_rgb"], dtype=np.float64) - np.asarray(fast["stereo"]["right_rgb"], dtype=np.float64))
-    phase = np.asarray(physical["itof"]["phase"], dtype=np.float64) - np.asarray(fast["itof"]["phase"], dtype=np.float64)
+    physical_pair = np.abs(
+        np.asarray(physical["stereo"]["left_rgb"], dtype=np.float64)
+        - np.asarray(physical["stereo"]["right_rgb"], dtype=np.float64)
+    )
+    fast_pair = np.abs(
+        np.asarray(fast["stereo"]["left_rgb"], dtype=np.float64)
+        - np.asarray(fast["stereo"]["right_rgb"], dtype=np.float64)
+    )
+    phase = np.asarray(physical["itof"]["phase"], dtype=np.float64) - np.asarray(
+        fast["itof"]["phase"], dtype=np.float64
+    )
     event_count = np.abs(np.asarray(physical["events"]["positive"]) - np.asarray(fast["events"]["positive"]))
-    event_count = event_count + np.abs(np.asarray(physical["events"]["negative"]) - np.asarray(fast["events"]["negative"]))
+    event_count = event_count + np.abs(
+        np.asarray(physical["events"]["negative"]) - np.asarray(fast["events"]["negative"])
+    )
     imu = np.asarray(physical["imu"]["imu"], dtype=np.float64) - np.asarray(fast["imu"]["imu"], dtype=np.float64)
     return {
         "stokes_mae": None if stokes_count == 0 else float(stokes_mae),
         "disparity_mae": float(np.mean(np.abs(physical_pair - fast_pair))),
         "phase_mae": float(np.mean(np.abs(phase))),
         "event_count_l1": float(np.sum(event_count)),
-        "event_packet_l1": float(abs(int(np.asarray(physical["events"]["packet"]).shape[0]) - int(np.asarray(fast["events"]["packet"]).shape[0]))),
+        "event_packet_l1": float(
+            abs(
+                int(np.asarray(physical["events"]["packet"]).shape[0])
+                - int(np.asarray(fast["events"]["packet"]).shape[0])
+            )
+        ),
         "imu_l2": float(np.linalg.norm(imu)),
     }
 
@@ -1224,7 +1246,7 @@ def products_from_rendered(
 
 
 def finalize_pair(
-    session: "SensorSession",
+    session: SensorSession,
     packet: dict,
     rendered: dict,
     seconds: dict[str, float],
@@ -1232,9 +1254,7 @@ def finalize_pair(
     versions: tuple[str, ...],
 ) -> dict:
     """Encode VisionSIM products and attach per-sensor clocks for one snapshot."""
-    products, session._event_prev = products_from_rendered(
-        rendered, versions=versions, event_prev=session._event_prev
-    )
+    products, session._event_prev = products_from_rendered(rendered, versions=versions, event_prev=session._event_prev)
     pair = paired_from_products(
         packet,
         products,
@@ -1300,7 +1320,7 @@ class SensorStream:
     Policy always consumes ``latest_complete`` only — never mixed snapshot_ids.
     """
 
-    def __init__(self, session: "SensorSession", versions: tuple[str, ...] = ("fast", "physical")) -> None:
+    def __init__(self, session: SensorSession, versions: tuple[str, ...] = ("fast", "physical")) -> None:
         self.session = session
         self.versions = tuple(versions)
         self._in_flight: _InFlightSnapshot | None = None
@@ -1512,7 +1532,6 @@ class SensorStream:
             snapshot_id=packet.get("snapshot_id"),
         )
 
-
     def _publish(self) -> ObsPacket:
         assert self._in_flight is not None
         flight = self._in_flight
@@ -1685,7 +1704,9 @@ def bundle_meshes(root: Path, scene: str) -> list[dict]:
         homogeneous = np.concatenate([vertices, np.ones((len(vertices), 1))], axis=1)
         world = (transform @ homogeneous.T).T[:, :3]
         records.append({"id": instance["id"], "role": role, "vertices": world, "faces": faces})
-    event_line("bundle_meshes", scene=scene, count=len(records), roles=",".join(sorted({item["role"] for item in records})))
+    event_line(
+        "bundle_meshes", scene=scene, count=len(records), roles=",".join(sorted({item["role"] for item in records}))
+    )
     return records
 
 
@@ -1722,7 +1743,9 @@ def visionsim_itof(depth: np.ndarray, albedo: np.ndarray) -> np.ndarray:
     return itof_taps(depth, albedo, simulate_measurements)
 
 
-def bootstrap_interval(paired: np.ndarray, *, seed: int, n_boot: int = 1000, alpha: float = 0.05) -> tuple[float, float]:
+def bootstrap_interval(
+    paired: np.ndarray, *, seed: int, n_boot: int = 1000, alpha: float = 0.05
+) -> tuple[float, float]:
     """95% percentile interval of the mean of paired episode differences."""
     values = np.asarray(paired, dtype=np.float64).reshape(-1)
     if values.size == 0:

@@ -60,7 +60,9 @@ CARD_SEEDS = (0, 1, 2)
 
 def finished_pairs(rows: list[dict]) -> list[dict]:
     """Rows that finished 12,500 steps. A plateau stop is left out."""
-    return [row for row in rows if int(row.get("steps", 0)) == 12500 and row.get("success_rate") == row.get("success_rate")]
+    return [
+        row for row in rows if int(row.get("steps", 0)) == 12500 and row.get("success_rate") == row.get("success_rate")
+    ]
 
 
 def scene_sensor_table(rows: list[dict]) -> dict:
@@ -76,9 +78,7 @@ def scene_sensor_table(rows: list[dict]) -> dict:
         if not scene_rows:
             continue
         baseline = {
-            int(row["seed"]): float(row["success_rate"])
-            for row in scene_rows
-            if row.get("condition") == "s0_rgb"
+            int(row["seed"]): float(row["success_rate"]) for row in scene_rows if row.get("condition") == "s0_rgb"
         }
         sensors = {}
         for condition in ("stokes",) + EXTRA_SENSORS:
