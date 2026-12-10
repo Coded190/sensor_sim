@@ -574,6 +574,7 @@ def test_action_queue_horizons_differ_for_act_and_diffusion():
         action_steps_for_policy,
         chunk_budget_s,
         condition_spec,
+        free_sensor_s,
         model_call_hz,
         net_forwards_per_chunk,
         observation_budget_s,
@@ -591,6 +592,9 @@ def test_action_queue_horizons_differ_for_act_and_diffusion():
     assert chunk_budget_s("act") == 0.4
     assert chunk_budget_s("diffusion") == 0.2
     assert policy_budget_s() == POLICY_BUDGET_S == 0.05
+    assert free_sensor_s("act", 0.022) == pytest.approx(0.378)
+    assert free_sensor_s("diffusion", 0.175) == pytest.approx(0.025)
+    assert free_sensor_s("act", 0.5) < 0.0
     assert realtime_chunk_ok(0.39, "act") == 1
     assert realtime_chunk_ok(0.41, "act") == 0
     assert realtime_replan_ok(0.04) == 1

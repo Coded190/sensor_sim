@@ -94,6 +94,16 @@ def policy_budget_s() -> float:
     return float(POLICY_BUDGET_S)
 
 
+def free_sensor_s(kind: str, policy_call_s: float) -> float:
+    """Time left in the chunk window after a measured policy forward.
+
+    ``chunk_budget_s(kind) - policy_call_s``. Positive means sensors still have
+    wall time before the next replan; negative means the model call alone overran
+    the embodiment window. Uses the measured call, not ``policy_budget_s``.
+    """
+    return float(chunk_budget_s(kind)) - float(policy_call_s)
+
+
 def net_forwards_per_chunk(kind: str) -> int:
     """ACT: one forward. Diffusion: eight denoise_epsilon predicts."""
     if kind == "act":
@@ -139,7 +149,14 @@ def bundle_dir(root: Path, scene: str) -> Path:
 
 
 def require_reuse_graph() -> None:
-    """The physical Mitsuba path needs the local source tree and the replay flag."""
+    """The physical Mitsuba path needs the local source tree and the replay flag.
+
+    Set ``SENSOR_SIM_ALLOW_WHEEL_MITSUBA=1`` only when the Isaac interpreter
+    cannot import the editable source build (for example on-disk Isaac 3.11
+    with a PyPI wheel). Replay optimization is then off.
+    """
+    import os
+
     if not REUSE_HEADER.is_file() or "m_reuse_graph" not in REUSE_HEADER.read_text(encoding="utf-8"):
         raise ClosedLoopError("reason=reuse_graph_unavailable")
     try:
@@ -148,8 +165,12 @@ def require_reuse_graph() -> None:
         raise ClosedLoopError("reason=reuse_graph_unavailable") from exc
     from sensor_sim.policy.mitsuba_step import source_mitsuba_build
 
-    if not source_mitsuba_build(mi.__file__):
-        raise ClosedLoopError("reason=reuse_graph_unavailable")
+    if source_mitsuba_build(mi.__file__):
+        return
+    if os.environ.get("SENSOR_SIM_ALLOW_WHEEL_MITSUBA", "").strip() in {"1", "true", "yes"}:
+        event_line("mitsuba_wheel_allowed", path=mi.__file__)
+        return
+    raise ClosedLoopError("reason=reuse_graph_unavailable")
 
 
 def require_bundle(root: Path, scene: str) -> dict:
@@ -1368,12 +1389,32 @@ class SensorStream:
 
     def _grab_one(self) -> None:
         assert self._in_flight is not None
+        from sensor_sim.policy.stream_timeline import lane_for_sensor_job, timeline
+
+        # Optional stereo speed-up: render left+right of the same version together.
+        if (
+            _stereo_parallel_enabled()
+            and not getattr(self, "_parallel_disabled", False)
+            and self._can_parallel_stereo()
+        ):
+            self._grab_stereo_pair_parallel()
+            return
         name, camera, spp, offset = self._in_flight.jobs.pop(0)
         started = time.perf_counter()
         self._in_flight.rendered[name] = self.session.render(
             self._in_flight.packet, camera=camera, spp=int(spp), offset=offset
         )
         self._in_flight.seconds[name] = time.perf_counter() - started
+        recorder = timeline()
+        if recorder is not None:
+            recorder.add(
+                lane_for_sensor_job(name),
+                name,
+                started,
+                started + self._in_flight.seconds[name],
+                snapshot_id=self._in_flight.packet.get("snapshot_id"),
+                spp=int(spp),
+            )
         event_line(
             "sensor_render",
             camera=camera,
@@ -1382,6 +1423,95 @@ class SensorStream:
             name=name,
             snapshot_id=self._in_flight.packet.get("snapshot_id"),
         )
+
+    def _can_parallel_stereo(self) -> bool:
+        assert self._in_flight is not None
+        if len(self._in_flight.jobs) < 2:
+            return False
+        left = self._in_flight.jobs[0][0]
+        right = self._in_flight.jobs[1][0]
+        pairs = {
+            ("stereo_left", "stereo_right"),
+            ("fast_stereo_left", "fast_stereo_right"),
+        }
+        return (left, right) in pairs
+
+    def _grab_stereo_pair_parallel(self) -> None:
+        """Prototype: thread both eyes when Mitsuba calls are independent."""
+        assert self._in_flight is not None
+        from concurrent.futures import ThreadPoolExecutor
+
+        from sensor_sim.policy.stream_timeline import lane_for_sensor_job, timeline
+
+        left_job = self._in_flight.jobs.pop(0)
+        right_job = self._in_flight.jobs.pop(0)
+        packet = self._in_flight.packet
+        wrist = self.session.render  # MitsubaWrist callable; may expose _force_eye
+
+        def _one(job_and_eye):
+            job, eye = job_and_eye
+            name, camera, spp, offset = job
+            if hasattr(wrist, "_force_eye"):
+                wrist._force_eye.value = eye
+            started = time.perf_counter()
+            try:
+                rendered = self.session.render(packet, camera=camera, spp=int(spp), offset=offset)
+            finally:
+                if hasattr(wrist, "_force_eye"):
+                    wrist._force_eye.value = "left"
+            return name, rendered, time.perf_counter() - started, started, int(spp)
+
+        started_pair = time.perf_counter()
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(_one, ((left_job, "left"), (right_job, "right"))))
+        except Exception as exc:
+            # OptiX/Dr.Jit is not thread-safe even with twin scene dicts; fall back.
+            event_line(
+                "stereo_parallel_failed",
+                detail=str(exc)[:200],
+                left=left_job[0],
+                right=right_job[0],
+                snapshot_id=packet.get("snapshot_id"),
+            )
+            self._in_flight.jobs.insert(0, right_job)
+            self._in_flight.jobs.insert(0, left_job)
+            self._parallel_disabled = True
+            self._grab_one()
+            if self._in_flight.jobs and self._in_flight.jobs[0][0] == right_job[0]:
+                self._grab_one()
+            return
+        recorder = timeline()
+        for name, rendered, seconds, started, spp in results:
+            self._in_flight.rendered[name] = rendered
+            self._in_flight.seconds[name] = seconds
+            if recorder is not None:
+                recorder.add(
+                    lane_for_sensor_job(name),
+                    name,
+                    started,
+                    started + seconds,
+                    snapshot_id=packet.get("snapshot_id"),
+                    spp=spp,
+                    parallel=1,
+                )
+            event_line(
+                "sensor_render",
+                camera="rgb",
+                spp=spp,
+                seconds=seconds,
+                name=name,
+                snapshot_id=packet.get("snapshot_id"),
+                parallel=1,
+            )
+        event_line(
+            "stereo_parallel",
+            seconds=time.perf_counter() - started_pair,
+            left=left_job[0],
+            right=right_job[0],
+            snapshot_id=packet.get("snapshot_id"),
+        )
+
 
     def _publish(self) -> ObsPacket:
         assert self._in_flight is not None
@@ -1439,6 +1569,12 @@ class SensorStream:
         pending = self._pending
         self._pending = None
         self._start(pending)
+
+
+def _stereo_parallel_enabled() -> bool:
+    import os
+
+    return os.environ.get("SENSOR_SIM_STEREO_PARALLEL", "").strip() in {"1", "true", "yes"}
 
 
 class SensorSession:

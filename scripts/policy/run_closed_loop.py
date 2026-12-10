@@ -264,18 +264,49 @@ class MitsubaWrist:
         install_tee_mesh(self.scene, obj)
         self.rgb_scene = load_kitchen_scene(bundle, bundle / "geometry", [])
         install_tee_mesh(self.rgb_scene, obj)
+        # Second RGB scene so SENSOR_SIM_STEREO_PARALLEL can bind L/R without sharing Mitsuba state.
+        self.rgb_scene_right = load_kitchen_scene(bundle, bundle / "geometry", [])
+        install_tee_mesh(self.rgb_scene_right, obj)
         path_integrator = {"type": "path"}
         integrator = {"type": "aov", "aovs": "depth:depth,albedo:albedo", "integrator": path_integrator}
         if self.scene.get("integrator", {}).get("reuse_graph"):
             integrator["reuse_graph"] = True
         self.rgb_scene["integrator"] = integrator
+        self.rgb_scene_right["integrator"] = dict(integrator)
+        self._maybe_policy_res_film(self.rgb_scene)
+        self._maybe_policy_res_film(self.rgb_scene_right)
         self.apply = apply_snapshot
         self.render_stokes = render_wrist_products
         self.render_rgb = render_rgb_products
         self.spp = int(spp)
         self.folder = OUT / "frames" / scene
         self.folder.mkdir(parents=True, exist_ok=True)
+        self._last_rgb_snapshot = None
+        self._last_rgb_snapshot_right = None
+        import threading
+
+        self._force_eye = threading.local()
         event_line("mitsuba_wrist", scene=scene, spp=self.spp, bundle=str(bundle), urdf="panda_arm_hand", tee=str(obj))
+
+    @staticmethod
+    def _maybe_policy_res_film(scene: dict) -> None:
+        """Prototype: render RGB/stereo closer to the 128 policy stamp."""
+        if os.environ.get("SENSOR_SIM_STEREO_POLICY_RES", "").strip() not in {"1", "true", "yes"}:
+            return
+        from sensor_sim.policy.closed_loop import POLICY_IMAGE
+
+        camera = scene.get("wrist_camera") or scene.get("sensor")
+        if not isinstance(camera, dict):
+            for key, value in scene.items():
+                if isinstance(value, dict) and value.get("type") in {"perspective", "thinlens"}:
+                    camera = value
+                    break
+        if not isinstance(camera, dict):
+            return
+        film = camera.setdefault("film", {"type": "hdrfilm"})
+        film["width"] = int(POLICY_IMAGE)
+        film["height"] = int(POLICY_IMAGE)
+        event_line("stereo_policy_res", width=POLICY_IMAGE, height=POLICY_IMAGE)
 
     def __call__(self, packet: dict, camera: str = "polarization", spp: int | None = None, offset=None) -> dict:
         snapshot = packet["mitsuba_snapshot"]
@@ -288,13 +319,40 @@ class MitsubaWrist:
                 "origin_m": (np.asarray(camera_pose["origin_m"], dtype=np.float64) + shift).tolist(),
                 "target_m": (np.asarray(camera_pose["target_m"], dtype=np.float64) + shift).tolist(),
             }
+        if camera != "polarization" and os.environ.get("SENSOR_SIM_STEREO_POLICY_RES", "").strip() in {"1", "true", "yes"}:
+            from sensor_sim.policy.closed_loop import POLICY_IMAGE
+
+            wrist = dict(payload["wrist_camera"])
+            wrist["width"] = int(POLICY_IMAGE)
+            wrist["height"] = int(POLICY_IMAGE)
+            payload["wrist_camera"] = wrist
         samples = self.spp if spp is None else int(spp)
         if camera == "polarization":
             self.apply(self.scene, payload)
             path = self.folder / f"{packet['snapshot_id']}-stokes.exr"
             return self.render_stokes(self.scene, path, samples, int(packet["physics_step"]))
-        self.apply(self.rgb_scene, payload)
-        return self.render_rgb(self.rgb_scene, samples, int(packet["physics_step"]))
+        # Twin RGB scene for the right eye when SENSOR_SIM_STEREO_PARALLEL sets _force_eye.
+        eye = getattr(self._force_eye, "value", "left")
+        use_right = eye == "right"
+        rgb_scene = self.rgb_scene_right if use_right else self.rgb_scene
+        last_attr = "_last_rgb_snapshot_right" if use_right else "_last_rgb_snapshot"
+        # Prototype shared-film: skip full mesh rebind when only the eye offset changes.
+        shared = os.environ.get("SENSOR_SIM_STEREO_SHARED_FILM", "").strip() in {"1", "true", "yes"}
+        snap_id = packet.get("snapshot_id")
+        if shared and getattr(self, last_attr) == snap_id and offset is not None:
+            self.apply(
+                rgb_scene,
+                {
+                    "wrist_camera": payload["wrist_camera"],
+                    "link_matrices": payload["link_matrices"],
+                    "t_matrix": payload["t_matrix"],
+                },
+            )
+            event_line("stereo_shared_film", snapshot_id=snap_id, eye=eye)
+        else:
+            self.apply(rgb_scene, payload)
+            setattr(self, last_attr, snap_id)
+        return self.render_rgb(rgb_scene, samples, int(packet["physics_step"]))
 
 
 def _session(args) -> SensorSession:
@@ -769,6 +827,9 @@ def evaluate(args) -> None:
     """Continuous sensor stream + empty-queue replan on latest same-snapshot ObsPacket."""
     from collections import deque
 
+    from sensor_sim.policy.closed_loop import free_sensor_s
+    from sensor_sim.policy.stream_timeline import TimelineRecorder, set_timeline
+
     scene = args.scenes.split(",")[0]
     env = _env(args)
     session = _session(args)
@@ -780,6 +841,8 @@ def evaluate(args) -> None:
     episodes = 2 if args.smoke else int(args.episodes)
     steps = 20 if args.smoke else int(args.eval_steps)
     scores = []
+    timeline = TimelineRecorder()
+    set_timeline(timeline)
     for episode in range(episodes):
         env.reset(args.seed + episode)
         session.begin_episode()
@@ -790,91 +853,106 @@ def evaluate(args) -> None:
         replan_rows = []
         view_matched = 1
         for step_i in range(steps):
-            live = env.packet()
-            stream.submit(live)
-            stream.pump(max_grabs=1)
-            if not queue:
-                t_need = time.perf_counter()
-                obs = stream.latest_complete()
-                used_finish = 0
-                if obs is None:
-                    obs = stream.finish_until_complete()
-                    used_finish = 1
-                pair = obs.pair
-                measurements = pair[args.version]
-                released = release_sensors(
-                    measurements,
-                    t_start=obs.time_s - CONTROL_TICKS * PHYSICS_DT,
-                    t_end=obs.time_s,
-                )
-                if released["observation"] is None:
+            with timeline.span("main_loop", f"step_{step_i}"):
+                live = env.packet()
+                stream.submit(live)
+                stream.pump(max_grabs=1)
+                if not queue:
+                    t_need = time.perf_counter()
+                    obs = stream.latest_complete()
+                    used_finish = 0
+                    if obs is None:
+                        obs = stream.finish_until_complete()
+                        used_finish = 1
+                    pair = obs.pair
+                    measurements = pair[args.version]
+                    released = release_sensors(
+                        measurements,
+                        t_start=obs.time_s - CONTROL_TICKS * PHYSICS_DT,
+                        t_end=obs.time_s,
+                    )
+                    if released["observation"] is None:
+                        event_line(
+                            "eval_isaac",
+                            scene=scene,
+                            episode=episode,
+                            reason="sync_incomplete",
+                            snapshot_id=obs.snapshot_id,
+                        )
+                        break
+                    if pair["view"]["snapshot_id"] != obs.snapshot_id:
+                        view_matched = 0
+                    # age_s: wall age of the frozen snapshot at consume time.
+                    age_s = float(time.perf_counter() - obs.kick_wall_s)
+                    produce_s = float(obs.produce_s)
+                    policy_started = time.perf_counter()
+                    chunk = _policy_chunk(
+                        model, blob, obs.packet, measurements, allow_dark=args.version == "fast"
+                    )
+                    policy_s = float(time.perf_counter() - policy_started)
+                    timeline.add("policy", f"sample_chunk_{step_i}", policy_started, policy_started + policy_s, kind=kind)
+                    policy_seconds.append(policy_s)
+                    chunk_start = time.perf_counter()
+                    for action in chunk[:ta]:
+                        queue.append(np.asarray(action, dtype=np.float32))
+                    timeline.add(
+                        "action_chunk",
+                        f"enqueue_{step_i}",
+                        chunk_start,
+                        time.perf_counter(),
+                        n_action_steps=ta,
+                        free_sensor_s=free_sensor_s(kind, policy_s),
+                    )
+                    replan_stall_s = float(time.perf_counter() - t_need)
+                    mapped = _rq1_sensor_map(pair.get("sensor_seconds") or {})
+                    rt_chunk = realtime_chunk_ok(age_s, kind)
+                    rt_replan = realtime_replan_ok(replan_stall_s)
+                    replan_rows.append(
+                        {
+                            "step": step_i,
+                            "snapshot_id": obs.snapshot_id,
+                            "obs_need_to_consume_s": replan_stall_s,
+                            "replan_stall_s": replan_stall_s,
+                            "age_s": age_s,
+                            "produce_s": produce_s,
+                            "used_finish_until_complete": used_finish,
+                            "realtime_chunk": rt_chunk,
+                            "realtime_replan": rt_replan,
+                            "chunk_budget_s": budget_chunk,
+                            "policy_budget_s": budget_policy,
+                            "free_sensor_s": free_sensor_s(kind, policy_s),
+                            "sensor_seconds": pair.get("sensor_seconds") or {},
+                            "per_sensor": mapped,
+                            "fast_seconds": float(pair.get("fast_seconds", 0.0)),
+                            "physical_seconds": float(pair.get("physical_seconds", 0.0)),
+                            "policy_seconds": policy_s,
+                        }
+                    )
+                    sensor_seconds.append(
+                        float(pair["physical_seconds"] if args.version == "physical" else pair["fast_seconds"])
+                    )
                     event_line(
-                        "eval_isaac",
+                        "eval_replan",
                         scene=scene,
                         episode=episode,
-                        reason="sync_incomplete",
+                        step=step_i,
+                        policy=kind,
+                        n_action_steps=ta,
+                        queue=len(queue),
                         snapshot_id=obs.snapshot_id,
+                        age_s=age_s,
+                        produce_s=produce_s,
+                        replan_stall_s=replan_stall_s,
+                        realtime_chunk=rt_chunk,
+                        realtime_replan=rt_replan,
+                        used_finish=used_finish,
+                        free_sensor_s=free_sensor_s(kind, policy_s),
                     )
-                    break
-                if pair["view"]["snapshot_id"] != obs.snapshot_id:
-                    view_matched = 0
-                # age_s: wall age of the frozen snapshot at consume time.
-                age_s = float(time.perf_counter() - obs.kick_wall_s)
-                produce_s = float(obs.produce_s)
-                policy_started = time.perf_counter()
-                chunk = _policy_chunk(
-                    model, blob, obs.packet, measurements, allow_dark=args.version == "fast"
-                )
-                policy_s = float(time.perf_counter() - policy_started)
-                policy_seconds.append(policy_s)
-                for action in chunk[:ta]:
-                    queue.append(np.asarray(action, dtype=np.float32))
-                replan_stall_s = float(time.perf_counter() - t_need)
-                mapped = _rq1_sensor_map(pair.get("sensor_seconds") or {})
-                rt_chunk = realtime_chunk_ok(age_s, kind)
-                rt_replan = realtime_replan_ok(replan_stall_s)
-                replan_rows.append(
-                    {
-                        "step": step_i,
-                        "snapshot_id": obs.snapshot_id,
-                        "obs_need_to_consume_s": replan_stall_s,
-                        "replan_stall_s": replan_stall_s,
-                        "age_s": age_s,
-                        "produce_s": produce_s,
-                        "used_finish_until_complete": used_finish,
-                        "realtime_chunk": rt_chunk,
-                        "realtime_replan": rt_replan,
-                        "chunk_budget_s": budget_chunk,
-                        "policy_budget_s": budget_policy,
-                        "sensor_seconds": pair.get("sensor_seconds") or {},
-                        "per_sensor": mapped,
-                        "fast_seconds": float(pair.get("fast_seconds", 0.0)),
-                        "physical_seconds": float(pair.get("physical_seconds", 0.0)),
-                        "policy_seconds": policy_s,
-                    }
-                )
-                sensor_seconds.append(
-                    float(pair["physical_seconds"] if args.version == "physical" else pair["fast_seconds"])
-                )
-                event_line(
-                    "eval_replan",
-                    scene=scene,
-                    episode=episode,
-                    step=step_i,
-                    policy=kind,
-                    n_action_steps=ta,
-                    queue=len(queue),
-                    snapshot_id=obs.snapshot_id,
-                    age_s=age_s,
-                    produce_s=produce_s,
-                    replan_stall_s=replan_stall_s,
-                    realtime_chunk=rt_chunk,
-                    realtime_replan=rt_replan,
-                    used_finish=used_finish,
-                )
-            action = queue.popleft()
-            env.step(action)
-            stream.pump(max_grabs=1)
+                action = queue.popleft()
+                action_t0 = time.perf_counter()
+                env.step(action)
+                timeline.add("action_chunk", f"step_{step_i}", action_t0, time.perf_counter())
+                stream.pump(max_grabs=1)
         pose = env.predicate_pose()
         success = place_t_episode_success(pose)
         position_error = float(np.linalg.norm(pose["position"] - pose["goal"]))
@@ -892,6 +970,7 @@ def evaluate(args) -> None:
                 "observation_budget_s": budget_chunk,
                 "chunk_budget_s": budget_chunk,
                 "policy_budget_s": budget_policy,
+                "free_sensor_s_median": float(np.median([free_sensor_s(kind, s) for s in policy_seconds])) if policy_seconds else None,
                 "net_forwards_per_chunk": net_forwards_per_chunk(kind),
                 "view_matched": view_matched,
                 "policy_in_clock": 0,
@@ -913,6 +992,10 @@ def evaluate(args) -> None:
             stream_completed=stream.completed,
             stream_dropped_pending=stream.dropped_pending,
         )
+    set_timeline(None)
+    timeline_path = OUT / "timing_remeasure" / "latest" / f"timeline_{scene}_{args.policy}_{args.version}.json"
+    timeline.write(timeline_path)
+    event_line("timeline_write", path=str(timeline_path), intervals=len(timeline.intervals))
     destination = OUT / "eval" / "isaac" / scene / args.version / args.condition / args.policy / f"seed{args.seed}.json"
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(
