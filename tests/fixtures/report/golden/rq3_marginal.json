@@ -1,0 +1,208 @@
+{
+  "definition": "delta_m is median_error(s0_rgb) minus median_error(config) on the physical stack, same scene and policy. Error is final ||T-goal|| in meters (lower better). Positive delta means the config helps versus RGB alone. A missing eval is null and is not entered as zero. ACT and diffusion are not pooled.",
+  "conditions": [
+    "s0_rgb",
+    "stokes",
+    "stereo",
+    "imu",
+    "itof",
+    "events",
+    "stereo_imu",
+    "all"
+  ],
+  "seeds": [
+    0
+  ],
+  "policies": [
+    "act",
+    "diffusion"
+  ],
+  "scenes": {
+    "kitchen1": {
+      "act": {
+        "stokes": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "stereo": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "imu": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "itof": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "events": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "stereo_imu": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "all": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        }
+      },
+      "diffusion": {
+        "stokes": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "stereo": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "imu": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "itof": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "events": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "stereo_imu": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "all": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        }
+      }
+    },
+    "diningroom": {
+      "act": {
+        "stokes": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "stereo": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "imu": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "itof": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "events": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "stereo_imu": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "all": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        }
+      },
+      "diffusion": {
+        "stokes": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "stereo": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "imu": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "itof": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "events": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "stereo_imu": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "all": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        }
+      }
+    },
+    "ultramodern": {
+      "act": {
+        "stokes": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "stereo": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "imu": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "itof": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "events": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "stereo_imu": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "all": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        }
+      },
+      "diffusion": {
+        "stokes": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "stereo": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "imu": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "itof": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "events": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "stereo_imu": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        },
+        "all": {
+          "delta_m": null,
+          "reason": "baseline_missing"
+        }
+      }
+    }
+  }
+}

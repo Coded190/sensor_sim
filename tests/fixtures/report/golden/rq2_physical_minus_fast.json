@@ -1,0 +1,100 @@
+{
+  "caption": "simulated robustness. No real robot was run. ACT and diffusion are not pooled.",
+  "definition": "physical_position_error_m and fast_position_error_m are the median final ||T position - goal|| in meters over view-matched eval episodes for that scene, policy, and condition. Lower is better. Binary success is not the RQ2 metric. Gaps are same-view measurement differences from the paired collect.",
+  "bootstrap_95": null,
+  "scenes": {
+    "kitchen1": {
+      "policies": {
+        "act": {
+          "view_matched": 1,
+          "gaps": {
+            "stokes_mae": 0.10606086147739921,
+            "disparity_mae": 0.0,
+            "phase_mae": 0.146489262288965,
+            "event_count_l1": 418857.65,
+            "event_packet_l1": 510564.775,
+            "imu_l2": 9.820705884237777
+          },
+          "conditions": {
+            "s0_rgb": {
+              "reason": "eval_missing",
+              "physical_position_error_m": null,
+              "fast_position_error_m": null,
+              "n": 1
+            },
+            "stokes": {
+              "reason": "eval_missing",
+              "physical_position_error_m": null,
+              "fast_position_error_m": null,
+              "n": 1
+            },
+            "stereo": {
+              "reason": "eval_missing",
+              "physical_position_error_m": null,
+              "fast_position_error_m": null,
+              "n": 1
+            },
+            "imu": {
+              "reason": "eval_missing",
+              "physical_position_error_m": null,
+              "fast_position_error_m": null,
+              "n": 1
+            },
+            "itof": {
+              "reason": "eval_missing",
+              "physical_position_error_m": null,
+              "fast_position_error_m": null,
+              "n": 1
+            },
+            "events": {
+              "reason": "eval_missing",
+              "physical_position_error_m": null,
+              "fast_position_error_m": null,
+              "n": 1
+            },
+            "stereo_imu": {
+              "reason": "eval_missing",
+              "physical_position_error_m": null,
+              "fast_position_error_m": null,
+              "n": 1
+            },
+            "all": {
+              "reason": "ok",
+              "physical_position_error_m": null,
+              "fast_position_error_m": 313.53993047246337,
+              "n": 1
+            }
+          }
+        },
+        "diffusion": {
+          "reason": "sensor_missing",
+          "conditions": {}
+        }
+      }
+    },
+    "diningroom": {
+      "policies": {
+        "act": {
+          "reason": "sensor_missing",
+          "conditions": {}
+        },
+        "diffusion": {
+          "reason": "sensor_missing",
+          "conditions": {}
+        }
+      }
+    },
+    "ultramodern": {
+      "policies": {
+        "act": {
+          "reason": "sensor_missing",
+          "conditions": {}
+        },
+        "diffusion": {
+          "reason": "sensor_missing",
+          "conditions": {}
+        }
+      }
+    }
+  }
+}

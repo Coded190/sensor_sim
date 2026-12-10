@@ -25,8 +25,8 @@ from sensor_sim.policy.closed_loop import (
     write_bundle,
 )
 from sensor_sim.policy.nets import PolicyNet
-from sensor_sim.policy.tasks import place_t_episode_success
-from sensor_sim.scene_gen.metric_audit import CHANNEL_NAMES
+from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES
+from sensor_sim.tasks.place_t.task import place_t_episode_success
 
 
 def _measurement(snapshot: str, start: float = 0.0, end: float = 0.05) -> dict:
@@ -729,7 +729,13 @@ def test_rq2_rq3_use_distance_not_binary_success(tmp_path, monkeypatch):
     import json
     from pathlib import Path
 
-    import scripts.policy.run_closed_loop as runner
+    import importlib.util
+
+    # Temporary until the runner moves into the package with the CLI.
+    script = Path(__file__).resolve().parents[1] / "scripts/policy/run_closed_loop.py"
+    spec = importlib.util.spec_from_file_location("run_closed_loop", script)
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
 
     root = tmp_path / "closed_loop"
     monkeypatch.setattr(runner, "OUT", root)
