@@ -18,9 +18,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
 from sensor_sim.paths import blender_bin  # noqa: E402
-from sensor_sim.policy.franka_placement import PANDA_URDF, ROOMS, base_matrix, load_panda  # noqa: E402
-from sensor_sim.policy.place_t_log import event_line  # noqa: E402
-from sensor_sim.policy.rollout_scene import arm_triangles, t_triangles, write_obj  # noqa: E402
+from sensor_sim.robots.franka.placement import ROOMS, base_matrix  # noqa: E402
+from sensor_sim.robots.franka.spec import PANDA_URDF, load_panda  # noqa: E402
+from sensor_sim.scenes.preview_geometry import arm_triangles, t_triangles, write_obj  # noqa: E402
+from sensor_sim.utils.events import event_line  # noqa: E402
 
 BLENDER = blender_bin()
 SETUP = ROOT / "reports/rss_place_t/setup"

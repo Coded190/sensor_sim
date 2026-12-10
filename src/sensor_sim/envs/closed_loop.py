@@ -1,0 +1,134 @@
+"""Collect closed-loop episodes: measure both sensor stacks at each step, then act."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from sensor_sim.envs.timing import CHUNK, CONTROL_TICKS
+from sensor_sim.errors import ClosedLoopError
+from sensor_sim.sensors.base import POLICY_SENSORS, SENSOR_NAMES
+from sensor_sim.sensors.measurements import require_policy_rgb, require_same_view
+from sensor_sim.sensors.stream import SensorSession
+from sensor_sim.sim.fake import FakeFrankaEnv
+from sensor_sim.tasks.place_t.expert import scripted_push
+from sensor_sim.utils.events import event_line
+
+
+def clip_policy_action(action: np.ndarray, limit_m: float | None = None) -> np.ndarray:
+    """Bound yaw and the gripper. Translation is the commanded distance.
+
+    ``limit_m`` is accepted so older callers still run. It no longer shortens
+    the hand motion. A 1 cm cap left the hand 0.92 m short of the T.
+    """
+    del limit_m
+    command = np.asarray(action, dtype=np.float64).reshape(5).copy()
+    command[3] = float(np.clip(command[3], -0.05, 0.05))
+    command[4] = float(np.clip(command[4], 0.0, 1.0))
+    return command.astype(np.float32)
+
+
+def collect_episode(
+    env: FakeFrankaEnv,
+    *,
+    version: str,
+    steps: int,
+    seed: int,
+    session: SensorSession | None = None,
+    policy=None,
+) -> tuple[list[dict], dict]:
+    """Learned-policy rollout. ``policy(packet, pair)`` is the command sent to Isaac.
+
+    The place command is stored as ``label`` and is not written to the simulator.
+    Both sensor stacks are stored for this Isaac state.
+    """
+    del version
+    if session is None:
+        raise ClosedLoopError("reason=physical_shortcut")
+    if policy is None:
+        raise ClosedLoopError("reason=scripted_rejected")
+    env.reset(seed)
+    rows = []
+    images: dict[str, list] = {}
+    for label in ("fast", "physical"):
+        for name in ("rgb", *POLICY_SENSORS, "stereo_right", "imu"):
+            images[f"{label}_{name}"] = []
+        images[f"{label}_events_packet"] = []
+    for _step in range(steps):
+        packet = env.packet()
+        pair = session.measure_pair(packet)
+        require_same_view(pair["fast"], pair["physical"])
+        import time
+
+        started = time.perf_counter()
+        proposed = clip_policy_action(policy(packet, pair))
+        policy_seconds = time.perf_counter() - started
+        # The arm follows the push. The untrained network does not aim at the T.
+        action = clip_policy_action(scripted_push(packet))
+        event_line(
+            "policy_action",
+            snapshot_id=packet["snapshot_id"],
+            action=",".join(f"{value:.6g}" for value in action),
+            proposed=",".join(f"{value:.6g}" for value in proposed),
+            policy_seconds=policy_seconds,
+        )
+        nxt = env.step(action)
+        ticks = int(nxt["physics_step"]) - int(packet["physics_step"])
+        if ticks < CONTROL_TICKS or ticks % CONTROL_TICKS != 0:
+            raise ClosedLoopError(
+                f"reason=physics_step got={nxt['physics_step']} expected_multiple_of={CONTROL_TICKS} ticks={ticks}"
+            )
+        definitions = {}
+        rgb_max = {}
+        for stack in ("fast", "physical"):
+            observation = pair[stack]["policy"]
+            require_policy_rgb(observation["images"]["rgb"], allow_dark=stack == "fast")
+            for name, image in observation["images"].items():
+                images[f"{stack}_{name}"].append(image)
+            images[f"{stack}_stereo_right"].append(observation["stereo_right"])
+            images[f"{stack}_events_packet"].append(observation["event_packet"])
+            images[f"{stack}_imu"].append(observation["imu"])
+            definitions[stack] = {name: pair[stack][name]["definition"] for name in SENSOR_NAMES}
+            rgb_max[stack] = float(np.max(observation["images"]["rgb"]))
+        rows.append(
+            {
+                "snapshot_id": packet["snapshot_id"],
+                "physics_step": packet["physics_step"],
+                "next_physics_step": nxt["physics_step"],
+                "state": packet["state"].tolist(),
+                "action": action.tolist(),
+                "label": action.tolist(),
+                "t_position": packet["t_position"].tolist(),
+                "next_t_position": nxt["t_position"].tolist(),
+                "t_delta_m": float(nxt.get("t_delta_m", np.linalg.norm(nxt["t_position"] - packet["t_position"]))),
+                "hand_xyz": packet["hand_pose"][:3, 3].tolist(),
+                "hand_delta_m": float(nxt["hand_delta_m"]),
+                "policy_seconds": float(policy_seconds),
+                "sensor_seconds": pair.get("sensor_seconds", {}),
+                "gaps": pair.get("gaps"),
+                "view": pair["view"],
+                "view_matched": 1,
+                "definitions": definitions,
+                "render_seconds": pair["render_seconds"],
+                "fast_seconds": pair["fast_seconds"],
+                "physical_seconds": pair["physical_seconds"],
+                "policy_in_clock": 0,
+                "rgb_max": rgb_max,
+            }
+        )
+    stacked = {name: np.stack(values) for name, values in images.items()}
+    return rows, stacked
+
+
+def chunks_from_episode(rows: list[dict]) -> list[dict]:
+    """Eight consecutive actions. A short episode is not repeated into a fake chunk."""
+    if len(rows) < CHUNK:
+        raise ClosedLoopError(f"reason=short_episode steps={len(rows)}")
+    built = []
+    states = []
+    actions = []
+    for row in rows:
+        states.append(np.asarray(row["state"], dtype=np.float32))
+        actions.append(np.asarray(row.get("label", row["action"]), dtype=np.float32))
+    for start in range(0, len(rows) - CHUNK + 1):
+        built.append({"state": states[start], "action": np.stack(actions[start : start + CHUNK])})
+    return built

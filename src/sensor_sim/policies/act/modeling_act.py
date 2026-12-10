@@ -2,8 +2,7 @@
 
 The second image is fused through a linear layer whose weights start at zero,
 so the first forward pass matches the RGB policy. A normal map does not use
-ImageNet statistics, so its encoder is trained from scratch.
-"""
+ImageNet statistics, so its encoder is trained from scratch."""
 
 from __future__ import annotations
 

@@ -1,8 +1,7 @@
 """Pose the Franka and the T for a place_t rollout frame.
 
 The T starts 4 cm before the mark along the base-to-goal direction. Each
-predicted chunk row is a world delta. The hand is solved 10 cm above the T.
-"""
+predicted chunk row is a world delta. The hand is solved 10 cm above the T."""
 
 from __future__ import annotations
 
@@ -12,7 +11,8 @@ from pathlib import Path
 
 import numpy as np
 
-from sensor_sim.policy.franka_placement import PANDA_JOINTS, package_path, solve_hand
+from sensor_sim.robots.franka.placement import solve_hand
+from sensor_sim.robots.franka.spec import PANDA_JOINTS, package_path
 from sensor_sim.robots.kinematics import RobotModel, visual_world
 from sensor_sim.tasks.place_t.expert import expert_chunk
 

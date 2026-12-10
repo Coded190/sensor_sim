@@ -6,8 +6,7 @@ Panda URDF, not the scaled gray-room model in ``arm.py``. ``load_urdf`` is
 exist. ``tcp_in_gripper`` is not called.
 
 A mark more than 0.80 m from ``panda_link0`` is ``reason=unreachable``. The
-published Panda reach is 0.855 m. The 0.80 m sphere leaves margin.
-"""
+published Panda reach is 0.855 m. The 0.80 m sphere leaves margin."""
 
 from __future__ import annotations
 
@@ -18,60 +17,49 @@ from pathlib import Path
 
 import numpy as np
 
-from sensor_sim.paths import panda_urdf, repo_path
-from sensor_sim.policy.place_t_log import event_line
-from sensor_sim.robots.kinematics import RobotModel, load_urdf, visual_world
+from sensor_sim.robots.franka.spec import PANDA_JOINTS, PANDA_URDF, link_transforms_ready, package_path
+from sensor_sim.robots.kinematics import RobotModel, visual_world
+from sensor_sim.utils.events import event_line
 
-PANDA_JOINTS = tuple(f"panda_joint{index}" for index in range(1, 8))
-
-
-def _panda_urdf_default() -> Path:
-    try:
-        return panda_urdf()
-    except FileNotFoundError:
-        # Stay under the repo so Path.resolve() never walks into a machine home.
-        return repo_path(".missing_external", "panda_arm_hand.urdf")
-
-
-PANDA_URDF = _panda_urdf_default()
 REACH_M = 0.80
+
+
 PUBLISHED_REACH_M = 0.855
+
+
 SUPPORT_MIN_M = 0.65
+
+
 SUPPORT_MAX_M = 1.20
+
+
 MIN_SUPPORT_AREA_M2 = 0.05
+
+
 NORMAL_Z_MIN = 0.9
+
+
 INSET_M = 0.05
+
+
 BASE_CLEARANCE_M = 0.05
+
+
 HAND_ABOVE_MARK_M = 0.10
+
+
 AIM_PAST_TIP_M = 0.05
+
+
 AIM_BELOW_FINGER_M = 0.08
+
+
 # Paths are relative to the repo root.
 ROOMS = {
     "kitchen1": Path("reports/rss_place_t/setup/kitchen1.blend"),
     "diningroom": Path("reports/rss_place_t/setup/diningroom.blend"),
     "ultramodern": Path("reports/rss_place_t/setup/ultramodern.blend"),
 }
-
-
-def link_transforms_ready(model: RobotModel, positions: dict[str, float], base: np.ndarray) -> dict[str, np.ndarray]:
-    """``link_transforms`` with an explicit base. Named so the call chain is greppable."""
-    return model.link_transforms(positions, base)
-
-
-def load_panda(path: Path | None = None) -> RobotModel:
-    urdf = Path(path) if path is not None else panda_urdf()
-    if not urdf.is_file():
-        raise FileNotFoundError(f"reason=urdf_missing path={urdf}")
-    return load_urdf(urdf)
-
-
-def package_path(filename: str, urdf_path: Path) -> Path:
-    """Resolve ``package://franka_description/...`` next to the URDF's description root."""
-    marker = "franka_description/"
-    if marker in filename:
-        relative = filename.split(marker, 1)[1]
-        return urdf_path.resolve().parents[1] / relative
-    return Path(filename)
 
 
 def load_stl_vertices(path: Path) -> np.ndarray:
@@ -504,7 +492,7 @@ def fit_arm_to_cloud(model: RobotModel, cloud: np.ndarray, base: np.ndarray, *, 
     from scipy.optimize import differential_evolution
     from scipy.spatial import cKDTree
 
-    from sensor_sim.policy.rollout_scene import _read_mesh
+    from sensor_sim.scenes.preview_geometry import _read_mesh
 
     samples = []
     for element in model.visuals:
@@ -552,7 +540,7 @@ def fit_arm_to_cloud(model: RobotModel, cloud: np.ndarray, base: np.ndarray, *, 
 
     result = differential_evolution(
         lambda q: sum(scores(q)[:2]),
-        bounds=list(zip(lower8, upper8)),
+        bounds=list(zip(lower8, upper8, strict=True)),
         seed=seed,
         popsize=6,
         maxiter=16,
@@ -861,7 +849,7 @@ def save_topdown(path: Path, support_xy: np.ndarray, base_xy: np.ndarray, mark_x
 
     if len(hull) >= 2:
         closed = np.vstack([hull, hull[:1]])
-        for start, end in zip(closed[:-1], closed[1:]):
+        for start, end in zip(closed[:-1], closed[1:], strict=True):
             row0, col0 = pix(start)
             row1, col1 = pix(end)
             steps = max(abs(row1 - row0), abs(col1 - col0), 1)

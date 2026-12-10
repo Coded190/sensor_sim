@@ -1,8 +1,7 @@
 """Wall-interval recorder for closed-loop Gantt charts.
 
 Intervals use ``time.perf_counter()`` seconds relative to ``t0``. One baseline
-episode is enough to compare sensor lanes; speed-up A/B needs a second capture.
-"""
+episode is enough to compare sensor lanes; speed-up A/B needs a second capture."""
 
 from __future__ import annotations
 

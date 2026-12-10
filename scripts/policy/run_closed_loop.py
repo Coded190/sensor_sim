@@ -37,41 +37,32 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
-from sensor_sim.paths import blender_bin, isaac_python, visionsim_root  # noqa: E402
-from sensor_sim.policy.closed_loop import (  # noqa: E402
+from sensor_sim.envs.closed_loop import chunks_from_episode, collect_episode  # noqa: E402
+from sensor_sim.envs.timing import (  # noqa: E402
     CHUNK_BUDGET_S,
     CONTROL_HZ,
     CONTROL_TICKS,
     PHYSICS_DT,
     POLICY_BUDGET_S,
-    SCENES,
     STEP_BUDGET_S,
-    ClosedLoopError,
-    SensorSession,
-    SensorStream,
     action_steps_for_policy,
-    bundle_dir,
-    bundle_meshes,
     chunk_budget_s,
-    chunks_from_episode,
-    collect_episode,
-    condition_spec,
     model_call_hz,
     net_forwards_per_chunk,
     observation_budget_s,
     policy_budget_s,
     realtime_chunk_ok,
     realtime_replan_ok,
-    release_sensors,
-    require_bundle,
-    require_policy_rgb,
-    require_reuse_graph,
-    rq1_summary,
-    sensor_report,
-    write_bundle,
 )
-from sensor_sim.policy.place_t_log import event_line  # noqa: E402
+from sensor_sim.errors import ClosedLoopError  # noqa: E402
+from sensor_sim.eval.stats import rq1_summary  # noqa: E402
+from sensor_sim.paths import blender_bin, isaac_python, visionsim_root  # noqa: E402
+from sensor_sim.scenes.bundle import SCENES, bundle_dir, bundle_meshes, require_bundle, write_bundle  # noqa: E402
+from sensor_sim.sensors.measurements import condition_spec, release_sensors, require_policy_rgb, sensor_report  # noqa: E402
+from sensor_sim.sensors.mitsuba.build import require_reuse_graph  # noqa: E402
+from sensor_sim.sensors.stream import SensorSession, SensorStream  # noqa: E402
 from sensor_sim.tasks.place_t.task import place_t_episode_success  # noqa: E402
+from sensor_sim.utils.events import event_line  # noqa: E402
 
 OUT = ROOT / "reports/rss_place_t/closed_loop"
 
@@ -200,7 +191,7 @@ def _room(scene: str) -> dict:
 def _env(args):
     scene = args.scenes.split(",")[0]
     room = _room(scene)
-    from sensor_sim.policy.franka_placement import base_matrix
+    from sensor_sim.robots.franka.placement import base_matrix
 
     goal = np.asarray(room["goal_position_m"], dtype=np.float64)
     base = base_matrix(room["base_position_m"], float(room["base_yaw_rad"]))
@@ -217,7 +208,8 @@ def _env(args):
     if args.backend != "isaac":
         event_line("fake_rejected", backend=args.backend)
         raise SystemExit("reason=fake_rejected")
-    from sensor_sim.policy.franka_isaac import IsaacFrankaEnv, load_setup_tee
+    from sensor_sim.scenes.layout import load_setup_tee
+    from sensor_sim.sim.isaac.backend import IsaacFrankaEnv
 
     tee = load_setup_tee(ROOT, scene)
     env = IsaacFrankaEnv(
@@ -248,8 +240,8 @@ class MitsubaWrist:
     """Stokes scene plus a path-traced copy. Each camera is a separate render."""
 
     def __init__(self, scene: str, spp: int) -> None:
-        from sensor_sim.policy.franka_isaac import load_setup_tee, write_centered_obj
-        from sensor_sim.policy.mitsuba_step import (
+        from sensor_sim.scenes.layout import load_setup_tee, write_centered_obj
+        from sensor_sim.sensors.mitsuba.backend import (
             apply_snapshot,
             enable_distance_aov,
             install_tee_mesh,
@@ -295,7 +287,7 @@ class MitsubaWrist:
         """Prototype: render RGB/stereo closer to the 128 policy stamp."""
         if os.environ.get("SENSOR_SIM_STEREO_POLICY_RES", "").strip() not in {"1", "true", "yes"}:
             return
-        from sensor_sim.policy.closed_loop import POLICY_IMAGE
+        from sensor_sim.sensors.base import POLICY_IMAGE
 
         camera = scene.get("wrist_camera") or scene.get("sensor")
         if not isinstance(camera, dict):
@@ -326,7 +318,7 @@ class MitsubaWrist:
             "true",
             "yes",
         }:
-            from sensor_sim.policy.closed_loop import POLICY_IMAGE
+            from sensor_sim.sensors.base import POLICY_IMAGE
 
             wrist = dict(payload["wrist_camera"])
             wrist["width"] = int(POLICY_IMAGE)
@@ -382,7 +374,7 @@ def _actor(kind: str):
     """A fresh policy. Sensor branches are zero-init. The command is ``sample_chunk``."""
     import torch
 
-    from sensor_sim.policy.nets import PolicyNet
+    from sensor_sim.policies.act.modeling_act import PolicyNet
 
     sensors = ("polarization", "stereo", "itof", "events")
     torch.manual_seed(0)
@@ -448,7 +440,7 @@ def smoke(args) -> None:
     contact; an untrained ACT for two steps left ``t_delta_m`` at zero and
     failed ``deliverables_ready``.
     """
-    from sensor_sim.policy.closed_loop import scripted_push
+    from sensor_sim.tasks.place_t.expert import scripted_push
 
     args.smoke = True
     args.spp = 1
@@ -585,8 +577,8 @@ def train(args) -> None:
         raise SystemExit("reason=fake_rejected")
     import torch
 
+    from sensor_sim.policies.act.modeling_act import PolicyNet
     from sensor_sim.policies.processors import action_stats, scale_action
-    from sensor_sim.policy.nets import PolicyNet
 
     scene = args.scenes.split(",")[0]
     folder_in = _paired_dir(args)
@@ -709,7 +701,7 @@ def train(args) -> None:
 def _load_policy(args):
     import torch
 
-    from sensor_sim.policy.nets import PolicyNet
+    from sensor_sim.policies.act.modeling_act import PolicyNet
 
     checkpoint = _checkpoint(args)
     if not checkpoint.is_file():
@@ -793,8 +785,8 @@ def evaluate(args) -> None:
     """Continuous sensor stream + empty-queue replan on latest same-snapshot ObsPacket."""
     from collections import deque
 
-    from sensor_sim.policy.closed_loop import free_sensor_s
-    from sensor_sim.policy.stream_timeline import TimelineRecorder, set_timeline
+    from sensor_sim.envs.timing import free_sensor_s
+    from sensor_sim.utils.timeline import TimelineRecorder, set_timeline
 
     scene = args.scenes.split(",")[0]
     env = _env(args)
@@ -1001,9 +993,9 @@ def _eval_position_error_median(path: Path) -> float | None:
 
 def sensor_check(args) -> None:
     """One wrist film at 1 sample per pixel. Reports every sensor. This does not step Isaac."""
-    from sensor_sim.policy.closed_loop import FakeFrankaEnv
-    from sensor_sim.policy.franka_placement import base_matrix
-    from sensor_sim.policy.sensor_methods import FAST, PHYSICAL
+    from sensor_sim.robots.franka.placement import base_matrix
+    from sensor_sim.sensors.methods import FAST, PHYSICAL
+    from sensor_sim.sim.fake import FakeFrankaEnv
 
     args.spp = 1
     scene = args.scenes.split(",")[0]

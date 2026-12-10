@@ -8,16 +8,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sensor_sim.policy.franka_placement import (
-    PANDA_JOINTS,
-    PANDA_URDF,
+from sensor_sim.robots.franka.placement import (
     REACH_M,
     ROOMS,
     base_matrix,
     fingertip_z,
     forced_unreachable,
-    link_transforms_ready,
-    load_panda,
     lock_wrist_pitch,
     mark_in_central_band,
     measure_mesh,
@@ -29,13 +25,14 @@ from sensor_sim.policy.franka_placement import (
     wrist_camera_world,
     wrist_offset,
 )
-from sensor_sim.policy.place_t_log import EVAL_KEYS, event_line, missing_keys
+from sensor_sim.robots.franka.spec import PANDA_JOINTS, PANDA_URDF, link_transforms_ready, load_panda
 from sensor_sim.robots.kinematics import (
     RobotKinematicsError,
     deterministic_configurations,
     parse_urdf,
     rpy_matrix,
 )
+from sensor_sim.utils.events import EVAL_KEYS, event_line, missing_keys
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -89,7 +86,7 @@ def test_synthetic_room_is_inside_reach_and_two_meter_mark_is_not():
 
 
 def _hand_error(model, placed) -> float:
-    from sensor_sim.policy.franka_placement import PANDA_JOINTS
+    from sensor_sim.robots.franka.spec import PANDA_JOINTS
 
     joints = {name: value for name, value in zip(PANDA_JOINTS, placed["joints_rad"], strict=True)}
     base = base_matrix(placed["base_position_m"], placed["base_yaw_rad"])

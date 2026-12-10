@@ -1,8 +1,7 @@
 """Ceiling panel and T shared by Mitsuba and Isaac.
 
 The numbers live here so the two simulators do not drift. Nothing in this
-module writes ``export_scene.usdc`` or ``rgb_baseline.png``.
-"""
+module writes ``export_scene.usdc`` or ``rgb_baseline.png``."""
 
 from __future__ import annotations
 
@@ -11,29 +10,71 @@ import math
 import numpy as np
 
 PANEL_CENTER_M = (14.369, 5.952, 2.20)
+
+
 PANEL_SIZE_M = (0.8, 0.8)
+
+
 PANEL_NORMAL = (0.0, 0.0, -1.0)
+
+
 PANEL_RADIANCE = 200.0
+
+
 PANEL_AREA_M2 = PANEL_SIZE_M[0] * PANEL_SIZE_M[1]
+
+
 PANEL_POWER_W = float(math.pi * PANEL_RADIANCE * PANEL_AREA_M2)
+
+
 # UsdLux intensity is not Mitsuba radiance. This is the number written on the prim.
 USD_INTENSITY = 200.0
+
+
 T_STEM_HALF_M = (0.02, 0.006, 0.004)
+
+
 T_BAR_HALF_M = (0.006, 0.018, 0.004)
+
+
 T_STEM_LOCAL_M = (0.0, 0.0, 0.004)
+
+
 T_BAR_LOCAL_M = (0.018, 0.0, 0.004)
+
+
 T_MASS_KG = 0.05
+
+
 T_FRICTION = 0.8
+
+
 # Copper, so the T is colored in RGB and still a conductor in Mitsuba.
 # A red diffuse lobe is unpolarized, which is why the red plastic dropped out of DoLP.
 T_RGB = (0.72, 0.45, 0.20)
+
+
 TASK = "Move the T."
+
+
 GPU_LIMIT_MIB = 15 * 1024
+
+
 LIVE_SPP = 16
+
+
 CONTROL_HZ = 30.0
+
+
 CONTROL_TICKS = 4
+
+
 CONTROL_WINDOW_S = 30.0
+
+
 CONTROL_CEILING_S = 45.0
+
+
 REFERENCE_BUDGET_S = 50.0 / 30.0
 
 
@@ -79,7 +120,7 @@ def add_ceiling_panel(scene: dict) -> dict:
 
 
 def _tilt() -> np.ndarray:
-    from sensor_sim.policy.mitsuba_step import _plate_tilt
+    from sensor_sim.sensors.mitsuba.backend import _plate_tilt
 
     return _plate_tilt()
 

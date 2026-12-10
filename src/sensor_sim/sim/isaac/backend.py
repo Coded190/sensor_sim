@@ -6,32 +6,18 @@ env uses. The stage is the room bundle plus the Panda URDF. The T is
 ``panda_hand`` comes from forward kinematics of the measured joints.
 
 Tests use ``FakeFrankaEnv`` and do not import this module's Isaac symbols
-until ``IsaacFrankaEnv.launch``.
-"""
+until ``IsaacFrankaEnv.launch``."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import numpy as np
 
+from sensor_sim.envs.timing import CONTROL_TICKS, PHYSICS_DT
+from sensor_sim.errors import ClosedLoopError
 from sensor_sim.paths import rss_root
-from sensor_sim.policy.closed_loop import (
-    APPROACH_CLEARANCE_M,
-    CONTACT_FORCE_N,
-    CONTROL_TICKS,
-    HAND_TRACK_M,
-    PANDA_STATE_NAMES,
-    PARK_CLEARANCE_M,
-    PHYSICS_DT,
-    ClosedLoopError,
-    event_line,
-    park_offset_m,
-    pinch_world,
-    require_panda_state,
-)
-from sensor_sim.policy.franka_control import (
+from sensor_sim.robots.franka.control import (
     finger_targets,
     gripper_from_finger,
     hand_pose,
@@ -39,21 +25,48 @@ from sensor_sim.policy.franka_control import (
     mitsuba_snapshot,
     panda_model,
 )
-from sensor_sim.policy.franka_placement import PANDA_JOINTS, PANDA_URDF
+from sensor_sim.robots.franka.spec import PANDA_JOINTS, PANDA_STATE_NAMES, PANDA_URDF, require_panda_state
+from sensor_sim.sim.fake import HAND_TRACK_M
+from sensor_sim.tasks.place_t.expert import (
+    APPROACH_CLEARANCE_M,
+    CONTACT_FORCE_N,
+    PARK_CLEARANCE_M,
+    park_offset_m,
+    pinch_world,
+)
+from sensor_sim.utils.events import event_line
 
 FRANKA_USD = rss_root() / "closed_loop" / "franka_usd"
+
+
 T_PRIM = "/World/PolicyT"
+
+
 SUPPORT_PRIM = "/World/TeeSupport"
+
+
 SUPPORT_MARGIN_M = 0.03
+
+
 # The push is a 1 cm drive. A 5 cm drive from the start pose threw the hand
 # down by 0.35 m in 50 ms and the bounds went non-finite at physics step 65.
 PUSH_TRACK_M = 0.01
+
+
 DRIVE_ERR_RAD = 0.25
+
+
 SUPPORT_THICKNESS_M = 0.02
+
+
 BASE_CLEARANCE_M = 0.28
+
+
 # Keep the T just above the support at spawn so the first PhysX tick does not
 # depenetrate two overlapping colliders and throw the body.
 START_CONTACT_GAP_M = 0.001
+
+
 SETTLE_TICKS = 15
 
 
@@ -351,7 +364,7 @@ class IsaacFrankaEnv:
             raise ClosedLoopError(f"reason=t_mass_invalid mass={physics['mass_kg']}")
         if physics["disable_gravity"] not in (False, 0, None):
             raise ClosedLoopError(f"reason=t_gravity_off disable_gravity={physics['disable_gravity']}")
-        joint_pos = {name: float(value) for name, value in zip(PANDA_JOINTS, self._joints0)}
+        joint_pos = {name: float(value) for name, value in zip(PANDA_JOINTS, self._joints0, strict=True)}
         base_yaw = float(np.arctan2(self.base[1, 0], self.base[0, 0]))
         half_base = 0.5 * base_yaw
         self._robot = Articulation(
@@ -1100,54 +1113,6 @@ def _attach_contact_sensors(stage, *, finger_bodies: list[str], physx, ContactSe
         finger0=finger_bodies[0] if finger_bodies else "",
     )
     return tee_sensor, finger_sensors
-
-
-def load_obj(path: Path) -> tuple[np.ndarray, list[list[int]]]:
-    """Wavefront vertices and faces. Face indices are zero-based."""
-    vertices = []
-    faces = []
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
-        if line.startswith("v "):
-            vertices.append([float(value) for value in line.split()[1:4]])
-        elif line.startswith("f "):
-            corners = [int(token.split("/")[0]) - 1 for token in line.split()[1:]]
-            if len(corners) >= 3:
-                faces.append(corners)
-    if len(vertices) < 4 or len(faces) < 2:
-        raise ClosedLoopError(f"reason=tee_mesh path={path} vertices={len(vertices)} faces={len(faces)}")
-    return np.asarray(vertices, dtype=np.float64), faces
-
-
-def load_setup_tee(root: Path, scene: str) -> dict:
-    """Centered ``tee.obj`` posed at the blend empty ``place_t_t``."""
-    folder = Path(root) / "reports/rss_place_t/setup/_mesh" / scene
-    path = folder / "tee.obj"
-    if not path.is_file():
-        raise ClosedLoopError(f"reason=scene_bundle_missing path={path}")
-    vertices, faces = load_obj(path)
-    centroid = vertices.mean(axis=0)
-    empties = json.loads((folder / "empties.json").read_text(encoding="utf-8"))
-    place = empties["place_t_t"]
-    return {
-        "vertices": vertices - centroid,
-        "faces": faces,
-        "file_centroid": centroid,
-        "position": np.asarray(place["location"], dtype=np.float64),
-        "yaw": float(place["yaw"]),
-        "path": path,
-        "vertex_count": int(len(vertices)),
-        "face_count": int(len(faces)),
-    }
-
-
-def write_centered_obj(tee: dict, path: Path) -> Path:
-    """Write the centered mesh so Mitsuba loads the same vertices Isaac spawns."""
-    lines = [f"v {row[0]:.8g} {row[1]:.8g} {row[2]:.8g}" for row in np.asarray(tee["vertices"])]
-    lines.extend("f " + " ".join(str(int(index) + 1) for index in face) for face in tee["faces"])
-    destination = Path(path)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return destination
 
 
 def support_under_tee(

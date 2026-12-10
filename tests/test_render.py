@@ -8,8 +8,10 @@ import numpy as np
 import pytest
 
 from sensor_sim.paths import mitsuba_source_root, repo_path
-from sensor_sim.policy.franka_placement import PANDA_URDF
-from sensor_sim.policy.mitsuba_step import (
+from sensor_sim.robots.franka.meshes import material_rgb, visual_matrix
+from sensor_sim.robots.franka.spec import PANDA_URDF
+from sensor_sim.robots.kinematics import load_urdf, visual_world
+from sensor_sim.sensors.mitsuba.backend import (
     _t_piece_matrices,
     arm_visuals,
     enable_denoise_guides,
@@ -20,8 +22,6 @@ from sensor_sim.policy.mitsuba_step import (
     source_mitsuba_build,
     split_stokes_and_guides,
 )
-from sensor_sim.policy.robot_meshes import material_rgb, visual_matrix
-from sensor_sim.robots.kinematics import load_urdf, visual_world
 from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES, require_variant
 
 

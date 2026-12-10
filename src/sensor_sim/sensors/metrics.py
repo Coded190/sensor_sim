@@ -2,8 +2,7 @@
 
 Quality is image or vector error, not task success. Frame 1 is warmup.
 FPS is ``1 / median`` of the remaining frame times. Real-time means that
-median is at most ``1/20`` s, the control period.
-"""
+median is at most ``1/20`` s, the control period."""
 
 from __future__ import annotations
 
@@ -12,9 +11,17 @@ from pathlib import Path
 import numpy as np
 
 REALTIME_S = 1.0 / 20.0
+
+
 DEPTH_NEAR_M = 0.05
+
+
 DEPTH_FAR_M = 5.0
+
+
 STOKES_S0 = 1e-4
+
+
 SENSORS = ("stereo", "polarization", "imu", "itof", "events")
 
 

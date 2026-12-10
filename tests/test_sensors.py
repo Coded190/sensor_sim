@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sensor_sim.policy.sensor_methods import (
+from sensor_sim.sensors.methods import (
     disparity_from_depth,
     homodyne_phase,
     imu_from_positions,
@@ -13,7 +13,7 @@ from sensor_sim.policy.sensor_methods import (
     stokes_policy_image,
     v2e_counts,
 )
-from sensor_sim.policy.sensor_metrics import (
+from sensor_sim.sensors.metrics import (
     depth_mae,
     event_image,
     fps_from_frames,

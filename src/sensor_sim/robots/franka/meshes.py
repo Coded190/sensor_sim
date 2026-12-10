@@ -2,8 +2,7 @@
 
 One OBJ is written per unique STL under ``reports/policy/robot_meshes``.
 The kitchen bundle and the USDC are not touched. An instance pose is
-``visual_world``: ``T_world_link @ T_link_visual @ S``.
-"""
+``visual_world``: ``T_world_link @ T_link_visual @ S``."""
 
 from __future__ import annotations
 
@@ -13,16 +12,20 @@ from pathlib import Path
 import numpy as np
 
 from sensor_sim.paths import repo_path
-from sensor_sim.policy.franka_placement import PANDA_URDF
+from sensor_sim.robots.franka.spec import PANDA_URDF
 from sensor_sim.robots.kinematics import MeshElement, RobotModel, visual_world
 from sensor_sim.sensors.mitsuba.scene_dict import sanitize_id as _sanitize
 from sensor_sim.utils.mesh_io import load_stl, write_obj
 
 MESH_DIR = repo_path("reports/policy/robot_meshes")
+
+
 MATERIAL_RGB = {
     "3d_printed": (1.0, 0.82, 0.12),
     "sts3215": (0.1, 0.1, 0.1),
 }
+
+
 FALLBACK_RGB = (0.7, 0.7, 0.7)
 
 
@@ -77,7 +80,7 @@ def mesh_file(filename: str, urdf_path: Path) -> Path:
     """
     text = str(filename)
     if text.startswith("package://"):
-        from sensor_sim.policy.franka_placement import package_path
+        from sensor_sim.robots.franka.spec import package_path
 
         path = package_path(text, Path(urdf_path))
     else:

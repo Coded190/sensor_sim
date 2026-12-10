@@ -5,8 +5,7 @@ Mesh ``to_world`` is not in ``scene.traverse()`` on Mitsuba 3.9.1. An instance's
 cube instances, tilted 60 degrees, so the oblique reflection produces S1 and S2.
 A new pose writes those instance parameters and calls ``params.update()``. The
 static kitchen instances and the ceiling panel are left alone. OptiX denoises
-RGB and S0 only.
-"""
+RGB and S0 only."""
 
 from __future__ import annotations
 
@@ -19,11 +18,23 @@ from sensor_sim.sensors.mitsuba.scene_dict import sanitize_id as _sanitize
 from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES, VARIANT
 
 WRIST_WIDTH = 512
+
+
 WRIST_HEIGHT = 288
+
+
 CUBE_HALF_M = 0.02
+
+
 T_TILT_RAD = np.deg2rad(60.0)
+
+
 _BOUND: dict[int, tuple] = {}
+
+
 _VISUALS: dict[int, list] = {}
+
+
 _TEE_MESH: set[int] = set()
 
 
@@ -48,7 +59,11 @@ def source_mitsuba_build(module_file: str) -> bool:
 
 
 GUIDE_AOV = "albedo:albedo,sh_normal:sh_normal"
+
+
 ALBEDO_NAMES = ("albedo.R", "albedo.G", "albedo.B")
+
+
 NORMAL_NAMES = ("sh_normal.X", "sh_normal.Y", "sh_normal.Z")
 
 
@@ -87,9 +102,9 @@ def load_kitchen_scene(bundle: Path, geometry_dir: Path, link_names: list[str]) 
     """Build the kitchen dict once and add the arm meshes, the ceiling panel, and the T."""
     import mitsuba as mi
 
-    from sensor_sim.policy.franka_placement import PANDA_URDF
-    from sensor_sim.policy.scene_artifacts import add_ceiling_panel
+    from sensor_sim.robots.franka.spec import PANDA_URDF
     from sensor_sim.robots.kinematics import load_urdf
+    from sensor_sim.scenes.artifacts import add_ceiling_panel
     from sensor_sim.sensors.mitsuba.scene_dict import build_scene_dict
 
     bundle = Path(bundle)
@@ -361,8 +376,8 @@ def arm_visuals(scene: dict) -> list:
 def _install_visuals(scene: dict, model, urdf_path=None) -> None:
     import mitsuba as mi
 
-    from sensor_sim.policy.franka_placement import PANDA_URDF
-    from sensor_sim.policy.robot_meshes import arm_visuals as build_visuals
+    from sensor_sim.robots.franka.meshes import arm_visuals as build_visuals
+    from sensor_sim.robots.franka.spec import PANDA_URDF
 
     records = build_visuals(model, urdf_path=PANDA_URDF if urdf_path is None else Path(urdf_path))
     groups: dict[str, dict] = {}
@@ -390,7 +405,7 @@ def _install_visuals(scene: dict, model, urdf_path=None) -> None:
 
 
 def _obj_for(record) -> Path:
-    from sensor_sim.policy.robot_meshes import MESH_DIR
+    from sensor_sim.robots.franka.meshes import MESH_DIR
 
     return MESH_DIR / f"{Path(record.element.filename).stem}.obj"
 
@@ -401,7 +416,7 @@ def _write_arm(
     """Write every arm instance. Visuals use ``visual_world``. Cubes stay the fixture path."""
     import mitsuba as mi
 
-    from sensor_sim.policy.robot_meshes import visual_matrix
+    from sensor_sim.robots.franka.meshes import visual_matrix
 
     records = _VISUALS.get(id(scene))
     if records:

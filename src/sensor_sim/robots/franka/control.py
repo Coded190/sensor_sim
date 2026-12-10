@@ -5,30 +5,35 @@ kinematic env and ``IsaacFrankaEnv`` both call it. The vector is a hand
 delta in x, y, z, a yaw delta on ``panda_joint7``, and an absolute gripper
 opening in ``[0, 1]``. ``1`` maps to the URDF finger limit, 0.04 m per finger.
 
-The wrist snapshot is the ``panda_hand`` frame, not the T pose.
-"""
+The wrist snapshot is the ``panda_hand`` frame, not the T pose."""
 
 from __future__ import annotations
 
 import numpy as np
 
-from sensor_sim.policy.franka_placement import (
-    PANDA_JOINTS,
-    PANDA_URDF,
-    fingertip_z,
-    link_transforms_ready,
-    wrist_camera_world,
-    wrist_offset,
-)
-from sensor_sim.policy.place_t_log import event_line
+from sensor_sim.robots.franka.placement import fingertip_z, wrist_camera_world, wrist_offset
+from sensor_sim.robots.franka.spec import PANDA_JOINTS, PANDA_URDF, link_transforms_ready
 from sensor_sim.robots.kinematics import RobotModel, load_urdf
+from sensor_sim.utils.events import event_line
 
 FINGER_OPEN_M = 0.04
+
+
 CONTACT_M = 0.08
+
+
 WRIST_FOV_DEG = 77.3
+
+
 WRIST_SIZE = 512
+
+
 DEFAULT_JOINTS = np.array([0.0, -0.4, 0.0, -1.7, 0.0, 1.6, 0.7], dtype=np.float64)
+
+
 _MODEL: RobotModel | None = None
+
+
 _WRIST: dict | None = None
 
 

@@ -1,8 +1,7 @@
 """Grep-friendly lines for place_t placement, training, and evaluation.
 
 A finished train or eval line is one space-separated record. Values do not
-contain spaces. Lists are comma-separated.
-"""
+contain spaces. Lists are comma-separated."""
 
 from __future__ import annotations
 
@@ -28,6 +27,7 @@ EVAL_KEYS = (
     "yaw_error_rad",
     "gripper_open",
 )
+
 
 TRAIN_KEYS = (
     "task_id",

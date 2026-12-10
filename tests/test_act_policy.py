@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import torch
 
-from sensor_sim.policy.nets import PolicyNet
+from sensor_sim.policies.act.modeling_act import PolicyNet
 
 
 def test_zero_init_sensor_and_imu_match_rgb_until_one_step():

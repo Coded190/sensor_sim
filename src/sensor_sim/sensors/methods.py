@@ -2,8 +2,7 @@
 
 Physical polarization is a Mitsuba Stokes render. Physical stereo is two
 camera renders. Physical iToF, events, and IMU are VisionSIM calls.
-``FAST`` names are the cheaper simulator of that same sensor.
-"""
+``FAST`` names are the cheaper simulator of that same sensor."""
 
 from __future__ import annotations
 
@@ -16,6 +15,8 @@ PHYSICAL = {
     "events": "visionsim_generate_events",
     "imu": "visionsim_emulate_imu",
 }
+
+
 FAST = {
     "polarization": "coarse_from_beauty",
     "stereo": "spp1_stereo_pair",
@@ -23,10 +24,20 @@ FAST = {
     "events": "two_frame_threshold",
     "imu": "quantized_kinematics",
 }
+
+
 ITOF_HZ = 20e6
+
+
 SPEED_OF_LIGHT = 299_792_458.0
+
+
 STEREO_BASELINE_M = 0.065
+
+
 STEREO_FOCAL_PX = 512.0
+
+
 EVENT_CONTRAST = 0.15
 
 

@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from sensor_sim.policy.closed_loop import free_sensor_s
-from sensor_sim.policy.stream_timeline import TimelineRecorder, lane_for_sensor_job
+from sensor_sim.envs.timing import free_sensor_s
+from sensor_sim.utils.timeline import TimelineRecorder, lane_for_sensor_job
 
 
 def test_free_sensor_subtracts_measured_call_not_budget():
