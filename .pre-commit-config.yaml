@@ -1,0 +1,28 @@
+# Install once: uv run pre-commit install
+# Run on everything: uv run pre-commit run --all-files
+exclude: ^third_party/
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+        args: [--maxkb=2048]
+        exclude: ^data/scenes/
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: check-toml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.7
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+  - repo: local
+    hooks:
+      - id: no-generated-output
+        name: no generated output, local data or Blender backups
+        entry: generated output, local data and Blender backups stay out of git (see AGENTS.md)
+        language: fail
+        files: ^(outputs|dataset|tools|local_review|\.cache)/|\.blend1$

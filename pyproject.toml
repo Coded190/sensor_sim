@@ -16,8 +16,43 @@ dependencies = [
     "visionsim",
 ]
 
+[dependency-groups]
+dev = [
+    "pre-commit>=4.0",
+    "pyright==1.1.407",
+    "pytest>=9.2.0",
+    "ruff==0.17.7",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers"]
+markers = [
+    "gpu: needs an NVIDIA GPU and the CUDA Mitsuba variants",
+    "isaac: needs Isaac Sim (SENSOR_SIM_ISAAC or the Isaac interpreter)",
+    "blender: needs a Blender binary (SENSOR_SIM_BLENDER or tools/)",
+    "data: needs local scene data that is not in git",
+]
+
+[tool.ruff]
+line-length = 120
+# The package is imported by Isaac Sim's Python 3.11 as well as the 3.12 project venv.
+target-version = "py311"
+src = ["src", "tests"]
+extend-exclude = ["third_party", "data", "outputs", "tools"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "NPY", "RUF100", "TID252"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["sensor_sim"]
+
+[tool.pyright]
+include = ["src/sensor_sim/paths.py"]
+pythonVersion = "3.11"
+typeCheckingMode = "basic"
+reportMissingImports = "warning"
+reportMissingModuleSource = "none"
 
 [tool.uv]
 environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
