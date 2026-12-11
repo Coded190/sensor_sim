@@ -265,8 +265,9 @@ SamplingIntegrator<Float, Spectrum>::graph_inputs(const Scene *scene,
 }
 
 MI_VARIANT bool SamplingIntegrator<Float, Spectrum>::replay_recorded_graph(
-    const Scene *scene, const Sensor *sensor, uint32_t width, uint32_t height,
-    uint32_t spp, uint32_t channels, TensorXf &result) {
+    const Scene *scene, const Sensor *sensor, const UInt32 &seed,
+    uint32_t width, uint32_t height, uint32_t spp, uint32_t channels,
+    TensorXf &result) {
     if (!m_graph_recording)
         return false;
     if (m_graph_scene != scene || m_graph_width != width ||
@@ -282,6 +283,22 @@ MI_VARIANT bool SamplingIntegrator<Float, Spectrum>::replay_recorded_graph(
             m_graph_input_indices.size(), m_graph_inputs, m_graph_outputs);
         clear_recorded_graph();
         return false;
+    }
+
+    // Bind this call's seed in place of the recorded one. Without this, every
+    // replay repeats the Monte Carlo noise of the call that recorded the graph.
+    if constexpr (dr::is_jit_v<Float>) {
+        uint32_t &slot = m_graph_input_indices.back();
+        if (jit_var_size(slot) != jit_var_size(seed.index())) {
+            Log(Info, "event=graph_retrace reason=seed_size");
+            clear_recorded_graph();
+            return false;
+        }
+        jit_var_inc_ref(seed.index());
+        jit_var_dec_ref(slot);
+        slot = seed.index();
+    } else {
+        DRJIT_MARK_USED(seed);
     }
 
     auto *recording = static_cast<Recording *>(m_graph_recording);
@@ -512,8 +529,12 @@ SamplingIntegrator<Float, Spectrum>::render(Scene *scene,
                     "event=reuse_graph enabled=1 passes=%u evaluate=%d develop=%d",
                     n_passes, (int) evaluate, (int) develop);
             if (m_reuse_graph && n_passes == 1 && evaluate && develop) {
+                // Evaluate the seed before the freeze window opens. The
+                // sampler would otherwise write it to memory inside the
+                // window, which fixes its value in the recording.
+                dr::make_opaque(seed);
                 TensorXf replayed;
-                if (replay_recorded_graph(scene, sensor, film_size.x(),
+                if (replay_recorded_graph(scene, sensor, seed, film_size.x(),
                                           film_size.y(), spp,
                                           (uint32_t) n_channels, replayed)) {
                     Log(Info, "Rendering finished. (took %s)",
@@ -521,6 +542,7 @@ SamplingIntegrator<Float, Spectrum>::render(Scene *scene,
                     return replayed;
                 }
                 graph_record.inputs = graph_inputs(scene, sensor);
+                graph_record.inputs.push_back(seed.index());
                 graph_record.backend = dr::backend_v<Float>;
                 jit_freeze_start(graph_record.backend,
                                  graph_record.inputs.empty() ? nullptr

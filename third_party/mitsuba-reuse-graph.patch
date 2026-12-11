@@ -128,7 +128,7 @@ index 0000000..deed6b9
 +
 +NAMESPACE_END(mitsuba)
 diff --git a/include/mitsuba/render/integrator.h b/include/mitsuba/render/integrator.h
-index bb7b779..20d93f1 100644
+index bb7b779..1123a90 100644
 --- a/include/mitsuba/render/integrator.h
 +++ b/include/mitsuba/render/integrator.h
 @@ -15,6 +15,8 @@
@@ -140,7 +140,7 @@ index bb7b779..20d93f1 100644
  NAMESPACE_BEGIN(mitsuba)
  
  /**
-@@ -486,6 +488,26 @@ protected:
+@@ -486,6 +488,28 @@ protected:
       */
      uint32_t m_samples_per_pass;
  
@@ -160,7 +160,9 @@ index bb7b779..20d93f1 100644
 +
 +    void clear_recorded_graph();
 +    std::vector<uint32_t> graph_inputs(const Scene *scene, const Sensor *sensor) const;
++    /// The last recorded input is the render seed. A replay binds \c seed there.
 +    bool replay_recorded_graph(const Scene *scene, const Sensor *sensor,
++                               const UInt32 &seed,
 +                               uint32_t width, uint32_t height, uint32_t spp,
 +                               uint32_t channels, TensorXf &result);
 +
@@ -168,7 +170,7 @@ index bb7b779..20d93f1 100644
  };
  
 diff --git a/src/render/integrator.cpp b/src/render/integrator.cpp
-index beec8fd..58a7d35 100644
+index beec8fd..1aec8f9 100644
 --- a/src/render/integrator.cpp
 +++ b/src/render/integrator.cpp
 @@ -1,5 +1,11 @@
@@ -193,7 +195,7 @@ index beec8fd..58a7d35 100644
      m_samples_per_pass = props.get<uint32_t>("samples_per_pass", (uint32_t) -1);
      if (m_samples_per_pass != (uint32_t) -1) {
          Log(Warn, "The 'samples_per_pass' is deprecated, as a poor choice of "
-@@ -146,7 +155,179 @@ MI_VARIANT SamplingIntegrator<Float, Spectrum>::SamplingIntegrator(const Propert
+@@ -146,7 +155,196 @@ MI_VARIANT SamplingIntegrator<Float, Spectrum>::SamplingIntegrator(const Propert
      }
  }
  
@@ -308,8 +310,9 @@ index beec8fd..58a7d35 100644
 +}
 +
 +MI_VARIANT bool SamplingIntegrator<Float, Spectrum>::replay_recorded_graph(
-+    const Scene *scene, const Sensor *sensor, uint32_t width, uint32_t height,
-+    uint32_t spp, uint32_t channels, TensorXf &result) {
++    const Scene *scene, const Sensor *sensor, const UInt32 &seed,
++    uint32_t width, uint32_t height, uint32_t spp, uint32_t channels,
++    TensorXf &result) {
 +    if (!m_graph_recording)
 +        return false;
 +    if (m_graph_scene != scene || m_graph_width != width ||
@@ -325,6 +328,22 @@ index beec8fd..58a7d35 100644
 +            m_graph_input_indices.size(), m_graph_inputs, m_graph_outputs);
 +        clear_recorded_graph();
 +        return false;
++    }
++
++    // Bind this call's seed in place of the recorded one. Without this, every
++    // replay repeats the Monte Carlo noise of the call that recorded the graph.
++    if constexpr (dr::is_jit_v<Float>) {
++        uint32_t &slot = m_graph_input_indices.back();
++        if (jit_var_size(slot) != jit_var_size(seed.index())) {
++            Log(Info, "event=graph_retrace reason=seed_size");
++            clear_recorded_graph();
++            return false;
++        }
++        jit_var_inc_ref(seed.index());
++        jit_var_dec_ref(slot);
++        slot = seed.index();
++    } else {
++        DRJIT_MARK_USED(seed);
 +    }
 +
 +    auto *recording = static_cast<Recording *>(m_graph_recording);
@@ -374,7 +393,7 @@ index beec8fd..58a7d35 100644
  
  MI_VARIANT typename SamplingIntegrator<Float, Spectrum>::TensorXf
  SamplingIntegrator<Float, Spectrum>::render(Scene *scene,
-@@ -305,6 +486,50 @@ SamplingIntegrator<Float, Spectrum>::render(Scene *scene,
+@@ -305,6 +503,55 @@ SamplingIntegrator<Float, Spectrum>::render(Scene *scene,
              evaluate = true;
          }
  
@@ -404,8 +423,12 @@ index beec8fd..58a7d35 100644
 +                    "event=reuse_graph enabled=1 passes=%u evaluate=%d develop=%d",
 +                    n_passes, (int) evaluate, (int) develop);
 +            if (m_reuse_graph && n_passes == 1 && evaluate && develop) {
++                // Evaluate the seed before the freeze window opens. The
++                // sampler would otherwise write it to memory inside the
++                // window, which fixes its value in the recording.
++                dr::make_opaque(seed);
 +                TensorXf replayed;
-+                if (replay_recorded_graph(scene, sensor, film_size.x(),
++                if (replay_recorded_graph(scene, sensor, seed, film_size.x(),
 +                                          film_size.y(), spp,
 +                                          (uint32_t) n_channels, replayed)) {
 +                    Log(Info, "Rendering finished. (took %s)",
@@ -413,6 +436,7 @@ index beec8fd..58a7d35 100644
 +                    return replayed;
 +                }
 +                graph_record.inputs = graph_inputs(scene, sensor);
++                graph_record.inputs.push_back(seed.index());
 +                graph_record.backend = dr::backend_v<Float>;
 +                jit_freeze_start(graph_record.backend,
 +                                 graph_record.inputs.empty() ? nullptr
@@ -425,7 +449,7 @@ index beec8fd..58a7d35 100644
          // Inform the sampler about the passes (needed in vectorized modes)
          sampler->set_samples_per_wavefront(spp_per_pass);
  
-@@ -386,6 +611,56 @@ SamplingIntegrator<Float, Spectrum>::render(Scene *scene,
+@@ -386,6 +633,56 @@ SamplingIntegrator<Float, Spectrum>::render(Scene *scene,
  
              dr::sync_thread();
          }

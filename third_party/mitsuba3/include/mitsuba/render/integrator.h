@@ -504,7 +504,9 @@ protected:
 
     void clear_recorded_graph();
     std::vector<uint32_t> graph_inputs(const Scene *scene, const Sensor *sensor) const;
+    /// The last recorded input is the render seed. A replay binds \c seed there.
     bool replay_recorded_graph(const Scene *scene, const Sensor *sensor,
+                               const UInt32 &seed,
                                uint32_t width, uint32_t height, uint32_t spp,
                                uint32_t channels, TensorXf &result);
 

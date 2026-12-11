@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import threading
 import weakref
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from sensor_sim.paths import mitsuba_source_root, repo_path
 from sensor_sim.robots.franka.meshes import material_rgb, visual_matrix
 from sensor_sim.robots.franka.spec import PANDA_URDF
 from sensor_sim.robots.kinematics import load_urdf, visual_world
+from sensor_sim.sensors.measurements import _stereo_offsets
 from sensor_sim.sensors.mitsuba import backend
 from sensor_sim.sensors.mitsuba.backend import (
     _t_piece_matrices,
@@ -23,11 +25,12 @@ from sensor_sim.sensors.mitsuba.backend import (
     fill_dark_albedo,
     load_bound_scene,
     release_scene,
+    rgb_integrator,
     source_mitsuba_build,
     split_stokes_and_guides,
 )
 from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES, require_variant
-from sensor_sim.sensors.mitsuba.wrist import MitsubaWrist
+from sensor_sim.sensors.mitsuba.wrist import MitsubaWrist, _is_right_eye, render_seed
 from sensor_sim.sensors.stream import SensorSession
 
 
@@ -183,3 +186,75 @@ def test_closing_a_session_releases_every_wrist_scene():
         assert id(getattr(wrist, name)) not in backend._TEE_MESH
     with pytest.raises(RuntimeError, match="wrist_closed"):
         session.render({}, camera="rgb")
+
+
+def test_stereo_eyes_and_snapshots_get_their_own_seed():
+    seeds = {render_seed(0, step, right_eye=eye) for step in range(4) for eye in (False, True)}
+    seeds |= {render_seed(7, step, right_eye=eye) for step in range(4) for eye in (False, True)}
+    assert len(seeds) == 16
+    assert render_seed(7, 3, right_eye=True) == render_seed(7, 3, right_eye=True)
+    packet = {"hand_pose": np.diag([-1.0, 1.0, -1.0, 1.0])}
+    left, right = _stereo_offsets(packet)
+    assert not _is_right_eye(packet, None)
+    assert not _is_right_eye(packet, left)
+    assert _is_right_eye(packet, right)
+
+
+def _noisy_scene(mi, reuse_graph: bool) -> dict:
+    """A sphere over a floor under a small light: 4 spp leaves visible Monte Carlo noise."""
+    return {
+        "type": "scene",
+        "integrator": rgb_integrator(reuse_graph),
+        "sensor": {
+            "type": "perspective",
+            "fov": 40,
+            "to_world": mi.ScalarTransform4f.look_at(origin=[0, -4, 2], target=[0, 0, 0.5], up=[0, 0, 1]),
+            "sampler": {"type": "independent"},
+            "film": {"type": "hdrfilm", "width": 32, "height": 32, "pixel_format": "rgb", "rfilter": {"type": "box"}},
+        },
+        "light": {"type": "constant", "radiance": {"type": "rgb", "value": 1.0}},
+        "floor": {"type": "rectangle", "to_world": mi.ScalarTransform4f.scale(4.0)},
+        "ball": {"type": "sphere", "center": [0, 0, 0.5], "radius": 0.5},
+    }
+
+
+@pytest.mark.gpu
+def test_a_replay_uses_the_requested_seed():
+    # The seed was once fixed inside the recorded graph, so every replay repeated the recorded noise.
+    mi = pytest.importorskip("mitsuba")
+    require_variant()
+    if not source_mitsuba_build(mi.__file__):
+        pytest.skip("graph reuse needs the patched Mitsuba build")
+    reused = mi.load_dict(_noisy_scene(mi, True))
+    traced = mi.load_dict(_noisy_scene(mi, False))
+
+    def render(scene, seed):
+        return np.array(mi.render(scene, spp=4, seed=seed), dtype=np.float64)[:, :, :3]
+
+    def difference(a, b):
+        return float(np.mean(np.abs(a - b)) / np.mean(np.abs(b)))
+
+    recorded, other, repeated = (render(reused, seed) for seed in (11, 22, 11))
+    noise = difference(render(traced, 22), render(traced, 11))
+    assert noise > 1e-3
+    assert difference(repeated, recorded) < 1e-4
+    assert difference(other, recorded) > 0.5 * noise
+    assert difference(other, render(traced, 22)) < 1e-4
+
+
+def test_event_renders_keep_one_seed_and_other_cameras_change_it():
+    wrist = object.__new__(MitsubaWrist)
+    wrist.scene, wrist.rgb_scene, wrist.rgb_scene_right, wrist.rgb_scene_fast = {}, {}, {}, {}
+    wrist.spp, wrist.seed, wrist._closed = 32, 7, False
+    wrist.stereo_policy_res = wrist.stereo_shared_film = False
+    wrist._force_eye, wrist._last_rgb_snapshot = threading.local(), {}
+    wrist.apply = lambda *_args: None
+    wrist.render_rgb = lambda _scene, _spp, seed: seed
+
+    def seeds(camera):
+        pose = {"wrist_camera": {}, "link_matrices": {}, "t_matrix": None}
+        packets = [{"mitsuba_snapshot": pose, "physics_step": step, "snapshot_id": str(step)} for step in (0, 25, 50)]
+        return {wrist(packet, camera=camera) for packet in packets}
+
+    assert len(seeds("intensity")) == 1
+    assert len(seeds("depth")) == 3

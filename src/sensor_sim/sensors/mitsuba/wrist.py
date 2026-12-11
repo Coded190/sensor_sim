@@ -22,6 +22,27 @@ from sensor_sim.utils.events import event_line
 from sensor_sim.utils.profiler import span
 
 
+def render_seed(base: int, physics_step: int, *, right_eye: bool = False) -> int:
+    """Monte Carlo seed of one render: new noise at every snapshot, and its own noise for the right eye.
+
+    With one seed for both eyes, pixel (x, y) draws the same random numbers left
+    and right. Stereo matching then sees the noise as texture at zero disparity.
+    """
+    if right_eye:
+        return int(np.random.SeedSequence([base, physics_step, 1]).generate_state(1)[0])
+    if base:
+        return int(np.random.SeedSequence([base, physics_step]).generate_state(1)[0])
+    return physics_step
+
+
+def _is_right_eye(packet: dict, offset) -> bool:
+    """Stereo shifts the camera along the hand's x axis: the right eye is the positive side."""
+    if offset is None:
+        return False
+    axis = np.asarray(packet["hand_pose"], dtype=np.float64)[:3, 0]
+    return float(np.dot(np.asarray(offset, dtype=np.float64).reshape(3), axis)) > 0.0
+
+
 class MitsubaWrist:
     """Stokes scene plus a path-traced copy. Each camera is a separate render."""
 
@@ -156,10 +177,10 @@ class MitsubaWrist:
             wrist["height"] = int(POLICY_IMAGE)
             payload["wrist_camera"] = wrist
         samples = self.spp if spp is None else int(spp)
-        physics_step = int(packet["physics_step"])
-        seed = (
-            int(np.random.SeedSequence([self.seed, physics_step]).generate_state(1)[0]) if self.seed else physics_step
-        )
+        # Events are brightness changes between two renders. New noise in each
+        # render would read as change: at 1 spp, 59% of a static frame fired.
+        seed_step = 0 if camera == "intensity" else int(packet["physics_step"])
+        seed = render_seed(self.seed, seed_step, right_eye=_is_right_eye(packet, offset))
         if camera == "polarization":
             with span("apply_snapshot"):
                 self.apply(self.scene, payload)
