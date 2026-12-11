@@ -27,6 +27,14 @@ dev = [
     "pytest>=9.2.0",
     "ruff==0.17.7",
 ]
+# Interactive analysis tools. The package does not import them. They are declared
+# so that `uv sync`, which removes undeclared packages, keeps them.
+tools = [
+    "mujoco>=4.0.1",
+    "scikit-learn>=1.9.1",
+    "snakeviz>=2.2.2",
+    "usd-core>=25.5.1",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -71,6 +79,7 @@ reportMissingImports = "warning"
 reportMissingModuleSource = "none"
 
 [tool.uv]
+default-groups = ["dev", "tools"]
 environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
 
 [tool.uv.sources]
