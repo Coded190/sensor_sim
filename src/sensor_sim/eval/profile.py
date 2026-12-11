@@ -46,7 +46,7 @@ from pathlib import Path
 import numpy as np
 
 from sensor_sim.config import ExperimentConfig
-from sensor_sim.envs.timing import CONTROL_HZ, CONTROL_TICKS, PHYSICS_DT, action_steps_for_policy
+from sensor_sim.envs.timing import CONTROL_HZ, action_steps_for_policy
 from sensor_sim.runs import RunLayout
 from sensor_sim.utils.events import event_line
 from sensor_sim.utils.profiler import Profiler, set_profiler, span
@@ -241,8 +241,15 @@ def run_isolated(config, env, session, scene, policies, options: ProfileOptions,
                 action = clip_policy_action(queue.popleft())
                 started = time.perf_counter()
                 with span("act", "env.step"):
-                    env.step(action)
-                act_rows.append({"step": step, "env_step_s": time.perf_counter() - started, "packet_s": packet_s})
+                    after = env.step(action)
+                act_rows.append(
+                    {
+                        "step": step,
+                        "env_step_s": time.perf_counter() - started,
+                        "packet_s": packet_s,
+                        "sim_s": float(after["time_s"]) - float(packet["time_s"]),
+                    }
+                )
     finally:
         set_profiler(None)
     written = profiler.write(out / "isolated")
@@ -325,10 +332,11 @@ def run_closed_loop(config, env, session, policy, version: str, steps: int, out:
                 action = clip_policy_action(queue.popleft())
                 action_started = time.perf_counter()
                 with span("act", "env.step"):
-                    env.step(action)
+                    after = env.step(action)
+                sim_s = float(after["time_s"]) - float(live["time_s"])
                 timeline.add("action_chunk", f"step_{step}", action_started, time.perf_counter())
                 stream.pump(max_grabs=1)
-            step_rows.append({"step": step, "wall_s": time.perf_counter() - step_started})
+            step_rows.append({"step": step, "wall_s": time.perf_counter() - step_started, "sim_s": sim_s})
     finally:
         set_profiler(None)
         set_timeline(None)
@@ -336,7 +344,8 @@ def run_closed_loop(config, env, session, policy, version: str, steps: int, out:
     folder = out / f"closed_loop_{policy.name}_{version}"
     written = profiler.write(folder)
     timeline.write(folder / "timeline.json")
-    sim_time = int(steps) * CONTROL_TICKS * PHYSICS_DT
+    # Read from the simulator's clock, not from the nominal 50 ms per action.
+    sim_time = float(sum(row["sim_s"] for row in step_rows))
     record = {
         "phase": "closed_loop",
         "policy": policy.name,

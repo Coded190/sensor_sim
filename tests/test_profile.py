@@ -206,6 +206,7 @@ def test_profile_phases_and_report_on_the_fake_backend(tmp_path):
     assert len(isolated["actions"]) == 4
     closed = run_closed_loop(config, env, _session(), policies[0], "fast", 3, out)
     assert closed["replans"] and closed["realtime_factor"] > 0
+    assert closed["sim_time_s"] == pytest.approx(closed["steps"] * 0.05)
     report = write_profile_report(config, run, "kitchen1", options)
     summary = json.loads((report / "profile_summary.json").read_text())
     assert summary["gaps"]["act"]["physical"]["T_chunk_s"] == pytest.approx(0.4)

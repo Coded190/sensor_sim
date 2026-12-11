@@ -233,6 +233,7 @@ def closed_loop_table(profile_dir: Path) -> dict:
             "sim_time_s": record["sim_time_s"],
             "realtime_factor": record["realtime_factor"],
             "control_step_wall": describe(steps_wall),
+            "control_step_sim": describe([row["sim_s"] for row in record.get("steps_wall", [])]),
             "stall": describe([row["stall_s"] for row in replans]),
             "age": describe([row["age_s"] for row in replans]),
             "forward": describe([row["forward_s"] for row in replans]),
@@ -784,8 +785,8 @@ def chart_timeline(closed_loop_dir: Path, out: Path) -> Path | None:
     factor = record.get("realtime_factor") or 0.0
     axis.set_title(
         f"{POLICY_LABEL.get(record['policy'], record['policy'])}, {record['version']} sensors: closed loop, "
-        f"{record['steps']} control steps = {record['sim_time_s']:.1f} s of robot time in {record['wall_s']:.1f} s "
-        f"wall ({factor:.3f}× real time)",
+        f"{record['steps']} actions = {record['sim_time_s']:.1f} s of simulated time in {record['wall_s']:.1f} s "
+        f"wall ({factor:.2f}× real time)",
         loc="left",
         fontsize=9,
     )
@@ -793,7 +794,7 @@ def chart_timeline(closed_loop_dir: Path, out: Path) -> Path | None:
     _caption(
         figure,
         "Gray: no action is executing for longer than one 50 ms slot. The main loop is rendering, encoding, "
-        "or running the policy instead. Real time needs every 50 ms action slot filled back-to-back.",
+        "or running the policy instead.",
     )
     figure.tight_layout(rect=(0, 0.06, 1, 1))
     path = out / f"realtime_timeline_{record['policy']}_{record['version']}.png"
@@ -803,7 +804,7 @@ def chart_timeline(closed_loop_dir: Path, out: Path) -> Path | None:
 
 
 def chart_realtime(closed: dict, out: Path) -> Path | None:
-    """Wall time per 50 ms control step in closed loop, per policy and stack."""
+    """Wall time per 50 ms of simulated time in closed loop, per policy and stack."""
     if not closed:
         return None
     plt = _plt()
@@ -812,14 +813,15 @@ def chart_realtime(closed: dict, out: Path) -> Path | None:
     y = np.arange(len(keys))[::-1]
     for position, key in zip(y, keys, strict=True):
         row = closed[key]
-        median = row["control_step_wall"].get("median_s")
-        if median is None:
+        factor = row["realtime_factor"]
+        if not factor:
             continue
+        wall = 1.0 / CONTROL_HZ / factor
         color = VERSION_COLOR[row["version"]]
-        axis.barh(position, median, height=0.6, color=color, zorder=2)
+        axis.barh(position, wall, height=0.6, color=color, zorder=2)
         axis.annotate(
-            f"{_ms(median)} per step  ({_multiple(median / (1.0 / CONTROL_HZ))} T_step)",
-            xy=(median, position),
+            f"{_ms(wall)}  (real-time factor {factor:.2f}×)",
+            xy=(wall, position),
             xytext=(4, 0),
             textcoords="offset points",
             va="center",
@@ -827,18 +829,16 @@ def chart_realtime(closed: dict, out: Path) -> Path | None:
             color=INK,
             bbox=LABEL_BOX,
         )
-    axis.set_xscale("log")
     axis.set_yticks(y, [f"{POLICY_LABEL.get(closed[k]['policy'], k)} · {closed[k]['version']}" for k in keys])
-    axis.set_xlabel("wall seconds per control step (median, log scale)")
-    axis.set_title("Closed loop: wall time per 50 ms action")
+    axis.set_xlabel("wall seconds per 50 ms of simulated time")
+    axis.set_title("Closed loop: wall time per 50 ms of simulated time")
     _budget_lines(axis, [(1.0 / CONTROL_HZ, "real time: 50 ms")], horizontal=False)
     axis.grid(axis="y", visible=False)
-    axis.set_xlim(right=axis.get_xlim()[1] * 4)
+    axis.set_xlim(right=axis.get_xlim()[1] * 1.6)
     _caption(
         figure,
-        "Each step = Isaac env.step (25 physics ticks) + the stream's renders and encodes + the policy. "
-        "env.step alone exceeds 50 ms here, so this is simulator throughput; the chunk-budget charts isolate "
-        "the sensing gap.",
+        "Total wall time / total simulated time: Isaac env.step, the stream's renders and encodes, and the policy. "
+        "This is simulator throughput; the chunk-budget charts isolate the sensing gap.",
     )
     figure.tight_layout(rect=(0, 0.1, 1, 1))
     path = out / "realtime_closed_loop.png"
@@ -1002,6 +1002,9 @@ def write_profile_report(config, run, scene: str, options) -> Path:
                 "gaps": gaps,
                 "action": {
                     "env_step": describe([row["env_step_s"] for row in actions]),
+                    "env_step_sim": describe([row["sim_s"] for row in actions]),
+                    "wall_per_sim": sum(row["env_step_s"] for row in actions)
+                    / max(sum(row["sim_s"] for row in actions), 1e-9),
                     "packet": describe([row["packet_s"] for row in actions]),
                 },
             }
@@ -1021,6 +1024,7 @@ def write_profile_report(config, run, scene: str, options) -> Path:
                     "Sensing runs every few steps; each policy runs repeated forwards on both stacks.",
                 )
             )
+            mean_sim = float(np.mean([row["sim_s"] for row in actions])) if actions else 1.0 / CONTROL_HZ
             for policy in policies:
                 for version in ("fast", "physical"):
                     lines = cycle_lines(isolated, collapsed, policy, version)
@@ -1030,9 +1034,11 @@ def write_profile_report(config, run, scene: str, options) -> Path:
                             out / f"flame_{policy}_{version}.png",
                             f"One action-chunk cycle: {POLICY_LABEL.get(policy, policy)} on {version} sensors "
                             f"(sense once, infer once, play {action_steps_for_policy(policy)} actions)",
-                            caption="Mean per stage from the isolated phase. Real time requires the whole bar "
-                            f"to fit in T_chunk = {action_steps_for_policy(policy) / CONTROL_HZ * 1e3:.0f} ms "
-                            "when sensing and inference wait for the chunk boundary.",
+                            caption="Mean per stage from the isolated phase. The "
+                            f"{action_steps_for_policy(policy)} env.step calls simulate "
+                            f"{_ms(action_steps_for_policy(policy) * mean_sim)}. Running in step with the simulated "
+                            "clock requires the whole bar to fit in that time when sensing and inference wait for "
+                            "the chunk boundary.",
                             min_fraction=0.002,
                         )
                     )
@@ -1178,8 +1184,11 @@ def summary_markdown(record: dict) -> str:
         lines += [
             "## Action consumption in the simulator",
             "",
-            f"- `env.step` (25 physics ticks = 50 ms of robot time): median {_ms(action['env_step']['median_s'])}, "
+            f"- `env.step` wall time per action: median {_ms(action['env_step']['median_s'])}, "
             f"p95 {_ms(action['env_step']['p95_s'])}.",
+            f"- Simulated time per action: median {_ms(action['env_step_sim']['median_s'])}, "
+            f"p95 {_ms(action['env_step_sim']['p95_s'])}.",
+            f"- `env.step` wall time per 50 ms of simulated time: {_ms(action['wall_per_sim'] / CONTROL_HZ)}.",
             f"- `env.packet` (state + poses for the renderer): median {_ms(action['packet']['median_s'])}.",
             "",
         ]
@@ -1188,13 +1197,14 @@ def summary_markdown(record: dict) -> str:
         lines += [
             "## Closed loop (stream renders only the policy's stack)",
             "",
-            "| Policy | Stack | Steps | Wall per step (median) | Real-time factor | Stall median | Obs age median | Waited for a complete snapshot |",
-            "|---|---|---|---|---|---|---|---|",
+            "| Policy | Stack | Steps | Wall per action (median) | Simulated time per action (median) | Real-time factor | Stall median | Obs age median | Waited for a complete snapshot |",
+            "|---|---|---|---|---|---|---|---|---|",
         ]
         for row in closed.values():
             lines.append(
                 f"| {POLICY_LABEL.get(row['policy'], row['policy'])} | {row['version']} | {row['steps']} | "
-                f"{_ms(row['control_step_wall'].get('median_s', 0.0))} | {row['realtime_factor']:.3f}× | "
+                f"{_ms(row['control_step_wall'].get('median_s', 0.0))} | "
+                f"{_ms(row['control_step_sim'].get('median_s', 0.0))} | {row['realtime_factor']:.2f}× | "
                 f"{_ms(row['stall'].get('median_s', 0.0))} | {_ms(row['age'].get('median_s', 0.0))} | "
                 f"{100 * (row['waited_for_complete_fraction'] or 0.0):.0f}% |"
             )

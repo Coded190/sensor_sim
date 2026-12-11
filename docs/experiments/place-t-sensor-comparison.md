@@ -30,7 +30,8 @@ arm joints fitted to the hand-placed arm in the room's setup blend.
 ## Robot and control
 
 - Franka Panda (`data/robots/franka_description`), state = 7 arm joints + finger.
-- Action (5): pinch-point translation (m), yaw increment (rad), gripper command.
+- Action (5): target for the pinch point relative to its measured position (m), yaw increment (rad), gripper command.
+- The hand command moves at most 5 cm per step (1 m/s) in free space and 1 cm per step (0.2 m/s) near the T.
 - Physics 500 Hz, control 20 Hz (25 ticks per step), 100-step episodes at full scale.
 - ACT predicts 8 actions per call and plays all 8 before replanning (2.5 Hz).
 - Wrist camera on `panda_hand`, 512×512 film, 128×128 policy images.

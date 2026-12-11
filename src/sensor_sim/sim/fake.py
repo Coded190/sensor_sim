@@ -19,12 +19,38 @@ from sensor_sim.robots.franka.spec import PANDA_STATE_NAMES, PANDA_URDF, require
 from sensor_sim.tasks.place_t.expert import CONTACT_FORCE_N, DEFAULT_PARK_OFFSET_M, pinch_world
 from sensor_sim.utils.events import event_line
 
-# One inverse-kinematics piece. The command itself is not shortened.
+# Farthest the hand command moves in one 50 ms control step: 1 m/s.
 HAND_TRACK_M = 0.05
 
 
+def limit_translation(remaining: np.ndarray, limit_m: float) -> np.ndarray:
+    """``remaining``, shortened to ``limit_m``. A longer move continues in the next action."""
+    remaining = np.asarray(remaining, dtype=np.float64)
+    distance = float(np.linalg.norm(remaining))
+    return remaining * (limit_m / distance) if distance > limit_m else remaining.copy()
+
+
+def pinch_targets(model, joints: np.ndarray, base: np.ndarray, action: np.ndarray) -> np.ndarray:
+    """Seven joint targets that move the pinch point, not the hand origin, by ``action[:3]``.
+
+    ``integrate_action`` also tilts the hand toward vertical, which swings the
+    pinch point about the hand origin. Solve again from the same joints with
+    that error added, so the tilt is still applied once.
+    """
+    command = np.asarray(action, dtype=np.float64).reshape(5)
+    desired = pinch_world(hand_pose(model, joints, base)) + command[:3]
+    corrected = command.copy()
+    for _ in range(3):
+        target = integrate_action(model, joints, base, corrected)
+        error = desired - pinch_world(hand_pose(model, target, base))
+        if float(np.linalg.norm(error)) < 5e-4:
+            break
+        corrected[:3] += error
+    return target
+
+
 class FakeFrankaEnv:
-    """Kinematic contact stand-in. Joint targets come from ``integrate_action``.
+    """Kinematic contact stand-in. Joint targets come from ``pinch_targets``.
 
     ``IsaacFrankaEnv`` calls that same function and then steps PhysX. This
     class applies the joint target immediately and moves the T with
@@ -101,37 +127,19 @@ class FakeFrankaEnv:
         }
 
     def step(self, action: np.ndarray, *, log: bool = True) -> dict:
-        """One 5-vector. Twenty-five physics ticks, one joint target."""
-        command = np.asarray(action, dtype=np.float64).reshape(5)
+        """One control step: exactly ``CONTROL_TICKS`` physics ticks and at most ``HAND_TRACK_M`` of travel."""
+        command = np.asarray(action, dtype=np.float64).reshape(5).copy()
+        command[:3] = limit_translation(command[:3], HAND_TRACK_M)
         before = self.t_position.copy()
         before_hand = self.hand[:3, 3].copy()
         # Contact uses the pinch from before this command. The approach command
         # is what moves the pinch onto the T, and it must not also move the T.
         pinch_before = pinch_world(self.hand)
-        desired = pinch_before + command[:3]
-        slices = 0
-        while slices < 40:
-            current = pinch_world(self.hand)
-            remaining = desired - current
-            distance = float(np.linalg.norm(remaining))
-            if distance <= 1e-4:
-                break
-            piece = command.copy()
-            piece[:3] = remaining
-            if distance > HAND_TRACK_M:
-                piece[:3] *= HAND_TRACK_M / distance
-            if slices > 0:
-                piece[3] = 0.0
-            self.joints = integrate_action(self.model, self.joints, self.base, piece)
-            self.hand = hand_pose(self.model, self.joints, self.base)
-            for _tick in range(CONTROL_TICKS):
-                self.physics_step += 1
-                self.poses.append(self.hand.copy())
-            slices += 1
-        if slices == 0:
-            for _tick in range(CONTROL_TICKS):
-                self.physics_step += 1
-                self.poses.append(self.hand.copy())
+        self.joints = pinch_targets(self.model, self.joints, self.base, command)
+        self.hand = hand_pose(self.model, self.joints, self.base)
+        for _tick in range(CONTROL_TICKS):
+            self.physics_step += 1
+            self.poses.append(self.hand.copy())
         self.gripper = float(np.clip(command[4], 0.0, 1.0))
         finger_targets(self.gripper)
         park = float(getattr(self, "park_offset_m", DEFAULT_PARK_OFFSET_M))

@@ -12,7 +12,7 @@ Start with [README.md](README.md) and [docs/setup.md](docs/setup.md).
 - `make test-all` includes hardware tests. `uv run pytest -m gpu` selects GPU tests.
 - `make lint typecheck` checks Ruff and Pyright.
 - `make check-patches` checks the recorded changes against the vendored source.
-- `make smoke` runs eight scripted steps in kitchen1 under Isaac Sim.
+- `make smoke` runs eighty scripted steps in kitchen1 under Isaac Sim.
 
 Run the relevant tests and report any check that could not run.
 

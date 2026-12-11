@@ -9,7 +9,7 @@ help:
 	@echo "typecheck      pyright"
 	@echo "test           tests that need no GPU, Isaac, Blender or local data"
 	@echo "test-all       every test; hardware tests skip when their resource is missing"
-	@echo "smoke          8 scripted steps in kitchen1 under Isaac (writes a run under SENSOR_SIM_OUTPUT_DIR)"
+	@echo "smoke          80 scripted steps in kitchen1 under Isaac (writes a run under SENSOR_SIM_OUTPUT_DIR)"
 	@echo "publish-run    copy RUN=<run dir> to SENSOR_SIM_RESULTS_DIR"
 
 sync:

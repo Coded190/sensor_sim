@@ -59,7 +59,7 @@ class PolicyConfig:
 
 @dataclass(frozen=True)
 class CollectConfig:
-    steps: int = 40  # control steps per collected episode
+    steps: int = 100  # control steps per collected episode
     episodes: int = 1
 
 
@@ -75,7 +75,7 @@ class TrainConfig:
 @dataclass(frozen=True)
 class EvalConfig:
     episodes: int = 1
-    steps: int = 20
+    steps: int = 100
     conditions: tuple[str, ...] = ("s0_rgb", "stokes", "stereo", "imu", "itof", "events", "stereo_imu", "all")
 
 

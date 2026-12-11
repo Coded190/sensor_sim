@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from sensor_sim.config import ExperimentConfig
+from sensor_sim.envs.closed_loop import clip_policy_action
 from sensor_sim.envs.factory import make_env, make_sensor_session, make_task
 from sensor_sim.envs.timing import (
     CONTROL_HZ,
@@ -202,7 +203,7 @@ def _evaluate(
                     )
                 action = queue.popleft()
                 action_t0 = time.perf_counter()
-                env.step(action)
+                env.step(clip_policy_action(action))
                 timeline.add("action_chunk", f"step_{step_i}", action_t0, time.perf_counter())
                 stream.pump(max_grabs=1)
         pose = env.predicate_pose()

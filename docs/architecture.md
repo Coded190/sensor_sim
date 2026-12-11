@@ -53,7 +53,10 @@ a new source never touches backends or renderers.
 4. When the action queue is empty, the policy reads the newest complete snapshot
    (both stacks share its `snapshot_id` and wrist view) and predicts a chunk of
    8 actions; the queue plays them at 20 Hz.
-5. `PhysicsBackend.step(action)` advances 25 physics ticks (500 Hz).
+5. `PhysicsBackend.step(action)` advances exactly 25 physics ticks (500 Hz, 50 ms).
+   The action's translation is a target relative to the measured pinch point. The
+   hand command moves toward it by at most 5 cm per step in free space and 1 cm
+   per step near the T, so a long move takes several actions.
 
 Real-time is measured, not assumed: `age_s` (snapshot age at use) against the
 chunk budget and `replan_stall_s` (wait for an observation) against the policy

@@ -23,7 +23,7 @@ policy:
   version: physical
 
 collect:
-  steps: 100           # one full scripted push at 20 Hz
+  steps: 100           # 5 s at 20 Hz; the expert touches the kitchen1 T after about 50 steps
   episodes: 2
 train:
   steps: 2000

@@ -24,7 +24,7 @@ policy:
   version: physical    # sensor stack used for training and control: physical | fast
 
 collect:
-  steps: 40            # control steps per expert episode (20 Hz)
+  steps: 100           # 5 s per expert episode at 20 Hz; first contact is at step 46 to 65
   episodes: 1
 train:
   steps: 12500
@@ -34,5 +34,5 @@ train:
   keep_last: 3
 eval:
   episodes: 1
-  steps: 20
+  steps: 100
   conditions: [s0_rgb, stokes, stereo, imu, itof, events, stereo_imu, all]

@@ -20,7 +20,8 @@ from sensor_sim.sensors.stream import SensorSession, SensorStream
 from sensor_sim.sim.base import PhysicsBackend
 from sensor_sim.utils.events import event_line
 
-SMOKE_STEPS = 8
+# The scripted push first touches the T after 46 to 65 control steps, depending on the room.
+SMOKE_STEPS = 80
 SMOKE_SPP = 1
 # The T must be at rest after the settle ticks, and must not move more than
 # 5 cm in a step that has no hand contact. A thrown T read 1.3 m/s and ~1 m
@@ -101,7 +102,7 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
 
 
 def smoke(config: ExperimentConfig, run: RunLayout, scene: str) -> dict:
-    """Eight scripted steps at 1 sample per pixel, then one streamed snapshot. Raises ``CheckFailed`` on a gate."""
+    """Eighty scripted steps at 1 sample per pixel, then one streamed snapshot. Raises ``CheckFailed`` on a gate."""
     with (
         closing(make_env(config, scene)) as env,
         closing(make_sensor_session(config, scene, spp=SMOKE_SPP, run=run)) as session,
@@ -129,7 +130,7 @@ def _smoke(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBac
         "snapshot_id": rows[0]["view"]["snapshot_id"],
         "physics_step": rows[0]["physics_step"],
         "next_physics_step": rows[0]["next_physics_step"],
-        "physics_ticks": int(rows[0]["next_physics_step"]) - int(rows[0]["physics_step"]),
+        "physics_ticks": [int(row["next_physics_step"]) - int(row["physics_step"]) for row in rows],
         "rgb_fast_max": float(np.max(images["fast_rgb"])),
         "rgb_physical_max": float(np.max(images["physical_rgb"])),
         "polarization_abs_max": float(np.max(np.abs(images["fast_polarization"] - images["physical_polarization"]))),
@@ -197,12 +198,9 @@ def _smoke(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBac
         free_delta_max_m=max(free_deltas, default=0.0),
         free_limit_m=SMOKE_T_FREE_DELTA_M,
     )
-    # One closed-loop step may cover several 5 cm track slices, so physics_ticks
-    # is a positive multiple of CONTROL_TICKS, not always exactly one slice.
     ready = (
         report["view_matched"] == 1
-        and report["physics_ticks"] >= CONTROL_TICKS
-        and report["physics_ticks"] % CONTROL_TICKS == 0
+        and set(report["physics_ticks"]) == {CONTROL_TICKS}
         and report["rgb_fast_max"] > 1e-8
         and report["rgb_physical_max"] > 1e-8
         and report["policy_in_clock"] == 0

@@ -159,7 +159,13 @@ def scripted_push(packet: dict) -> np.ndarray:
     park_offset = float(packet.get("park_offset_m", DEFAULT_PARK_OFFSET_M))
     beside = beside_point(position, goal, park_offset)
     remaining = beside - pinch
-    arrived = float(np.linalg.norm(remaining)) <= ARRIVE_M
+    # Behind the T on the push line, at its height. A push takes many control
+    # steps, so the pinch stays "arrived" from the park point up to the centroid.
+    # A 1 cm ball around the park point made the hand lift off mid-push.
+    past = float(np.dot(pinch[:2] - beside[:2], direction))
+    off_line = remaining.copy()
+    off_line[:2] += direction * past
+    arrived = -ARRIVE_M <= past <= park_offset and float(np.linalg.norm(off_line)) <= ARRIVE_M
     clearance_z = float(position[2]) + APPROACH_CLEARANCE_M
     # Force only. A geometric face-cross on Isaac let the push start while the
     # fingers were still tunneling through the T with no PhysX contact.

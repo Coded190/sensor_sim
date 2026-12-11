@@ -40,20 +40,22 @@ Measured quantities. Each is reported as median, p95 and p99.
 | `T_rgb` | what an RGB-only platform pays: the polarization (beauty) render plus pack |
 | `T_obs(p)` | `observation_batch`: measurement → tensors on the device |
 | `T_fwd(p)` | `predict_action_chunk`, CUDA-synchronized. Diffusion reports each of its 8 denoising steps. SmolVLA splits into worker preprocess, forward and postprocess, and IPC |
-| `T_act` | `env.step`: 25 physics ticks plus the controller |
+| `T_act` | `env.step`: exactly 25 physics ticks (50 ms of simulated time) plus the controller |
 
 Gap metrics:
 
 - **Synchronous stall**: `T_sense_stack + T_obs + T_fwd`. The robot holds still for this long at every chunk boundary.
 - **Asynchronous headroom**: `T_chunk − (T_sense_stack + T_obs + T_fwd)`. If this is negative, the action queue empties before the next chunk is ready.
 - **Budget multiple**: `T_sense(s, physical) / T_step` and `/ T_chunk`. The charts label each bar with this multiple, e.g. "×12".
-- **Closed loop**: observation age, replan stall, and real-time factor (`sim time / wall time`). These come from the streamed eval loop.
+- **Closed loop**: observation age, replan stall, and real-time factor (`sim time / wall time`). Simulated time is read from the physics clock. These come from the streamed eval loop.
 
-The isolated phase answers the real-time question. In the closed loop, Isaac's
-`env.step` takes about 1 s per 50 ms step on this machine. Sensing then
-finishes during the slow physics step, so the replan stall looks small even
-when sensing exceeds `T_chunk`. Read the closed-loop charts as simulator
-throughput, and the chunk-budget charts as the sensing gap.
+The isolated phase answers the real-time question. Read the closed-loop charts
+as simulator throughput, and the chunk-budget charts as the sensing gap.
+
+Profiles recorded before 2026-12-11 used a step that ran until the hand reached
+its target, up to 2.2 s of simulated time per action. Their replan stalls look
+small because sensing finished during those long steps. Do not compare their
+closed-loop rows with later runs.
 
 Published deployment rates are drawn as reference lines only. They are not
 pass/fail criteria, and they were measured on other hardware.
@@ -101,7 +103,7 @@ These files are written to `<run>/report/profile/`.
 | `policy_forward.png` | forward time per policy and observation stack against the 50 ms budget |
 | `chunk_budget_<policy>.png` | sense + obs + forward for the RGB-only, fast and physical stacks against `T_chunk` and the published references |
 | `realtime_timeline_<policy>_<version>.png` | closed-loop Gantt chart: lanes for `env.step`, policy, renders, and encode + pack (CPU). Gray marks wall time with no action executing |
-| `realtime_closed_loop.png` | median wall time per 50 ms control step, per policy and stack |
+| `realtime_closed_loop.png` | wall time per 50 ms of simulated time, per policy and stack |
 | `flame_isolated_all.png`, `flame_<policy>_<version>.png`, `pyspy_flame.png`, `torch_flame_*.png` | icicle flamegraphs. Width is time and depth is the call stack |
 | `gpu_timeline.png` | kernel intervals from nsys, colored by the NVTX range they ran under |
 | `budgets.json`, `profile_summary.json`, `profile_summary.md` | every number behind the charts |

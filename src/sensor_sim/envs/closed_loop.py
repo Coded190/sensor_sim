@@ -15,10 +15,10 @@ from sensor_sim.utils.events import event_line
 
 
 def clip_policy_action(action: np.ndarray, limit_m: float | None = None) -> np.ndarray:
-    """Bound yaw and the gripper. Translation is the commanded distance.
+    """Bound yaw and the gripper. Translation is the distance to the target.
 
-    ``limit_m`` is accepted so older callers still run. It no longer shortens
-    the hand motion. A 1 cm cap left the hand 0.92 m short of the T.
+    ``limit_m`` is accepted so older callers still run. The backend limits how
+    far the hand moves toward the target in one control step.
     """
     del limit_m
     command = np.asarray(action, dtype=np.float64).reshape(5).copy()
@@ -75,10 +75,8 @@ def collect_episode(
         )
         nxt = env.step(action)
         ticks = int(nxt["physics_step"]) - int(packet["physics_step"])
-        if ticks < CONTROL_TICKS or ticks % CONTROL_TICKS != 0:
-            raise ClosedLoopError(
-                f"reason=physics_step got={nxt['physics_step']} expected_multiple_of={CONTROL_TICKS} ticks={ticks}"
-            )
+        if ticks != CONTROL_TICKS:
+            raise ClosedLoopError(f"reason=physics_step ticks={ticks} expected={CONTROL_TICKS}")
         definitions = {}
         rgb_max = {}
         for stack in ("fast", "physical"):

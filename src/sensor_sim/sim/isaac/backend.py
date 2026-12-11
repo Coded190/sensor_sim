@@ -21,12 +21,11 @@ from sensor_sim.robots.franka.control import (
     finger_targets,
     gripper_from_finger,
     hand_pose,
-    integrate_action,
     mitsuba_snapshot,
     panda_model,
 )
 from sensor_sim.robots.franka.spec import PANDA_JOINTS, PANDA_STATE_NAMES, PANDA_URDF, require_panda_state
-from sensor_sim.sim.fake import HAND_TRACK_M
+from sensor_sim.sim.fake import HAND_TRACK_M, limit_translation, pinch_targets
 from sensor_sim.tasks.place_t.expert import (
     APPROACH_CLEARANCE_M,
     CONTACT_FORCE_N,
@@ -54,17 +53,6 @@ PUSH_TRACK_M = 0.01
 
 
 DRIVE_ERR_RAD = 0.25
-
-
-# The drive (stiffness 400, damping 80) lags with a 0.2 s time constant, and a
-# piece is 25 ticks. Without a hold the measured pinch covered about 22% of
-# the remaining gap per control step, and the kitchen1 descent never reached
-# the T in 8 steps. Hold the last target until the measured pinch is this
-# close, for at most ARRIVE_PIECES pieces, unless the hand is in contact.
-ARRIVE_LAG_M = 0.002
-
-
-ARRIVE_PIECES = 4
 
 
 SUPPORT_THICKNESS_M = 0.02
@@ -645,16 +633,16 @@ class IsaacFrankaEnv:
             yaw_rad=self.t_yaw,
         )
 
-    def _track_piece(self, piece: np.ndarray, *, render_last: bool, place: bool, hold: bool = False) -> np.ndarray:
+    def _track_piece(self, piece: np.ndarray, *, render_last: bool, place: bool) -> np.ndarray:
         """Move one piece across 25 ticks.
 
         ``place`` writes the joint state before and after the tick. That is the
         approach: the position drive alone left the hand 0.35 m low and the
         broadphase bounds non-finite. The push sets ``place`` false so the
-        contact impulse can move the T. ``hold`` keeps the commanded joints.
+        contact impulse can move the T.
         """
         start = self._commanded.copy()
-        target = start.copy() if hold else integrate_action(self.model, start, self.base, piece)
+        target = pinch_targets(self.model, start, self.base, piece)
         fingers = finger_targets(float(piece[4]))
         measured = None
         for tick in range(CONTROL_TICKS):
@@ -753,98 +741,57 @@ class IsaacFrankaEnv:
         return {"tee_n": tee_pair_n, "tee_net_n": tee_net_n, "fingers_n": finger_n, "finger_net_n": finger_net_n}
 
     def step(self, action: np.ndarray) -> dict:
-        """Track the full 5-vector in 5 cm pieces, then read the T."""
+        """One control step: exactly ``CONTROL_TICKS`` physics ticks, then read the T.
+
+        The translation is a target relative to the measured pinch. The joint
+        command moves toward it by at most ``HAND_TRACK_M`` in free space or
+        ``PUSH_TRACK_M`` near the T, so a long move takes several actions. The
+        drive lags the command; the next action starts from the measured pinch.
+        """
         if self._sim is None or self._robot is None:
             raise ClosedLoopError("reason=isaac_unavailable")
         command = np.asarray(action, dtype=np.float64).reshape(5)
         self._step_force_n = {"tee": 0.0, "fingers": 0.0}
         before = self.t_position.copy()
         before_hand = hand_pose(self.model, self.joints, self.base)[:3, 3].copy()
-        # The 5-vector is a fingertip displacement from the pinch the packet
-        # reported, which is measured. Adding it to the commanded pinch
-        # overshot by the drive lag: the descent onto kitchen1 aimed 19 mm
-        # below the T centroid, inside the support. IK still seeds from the
-        # commanded joints; each piece re-aims at this world target.
-        start_pinch = pinch_world(hand_pose(self.model, self.joints, self.base))
-        desired = start_pinch + command[:3]
+        # The target is relative to the measured pinch, which the packet
+        # reported. The remaining distance is taken from the commanded pinch,
+        # so the command stops at the target and drive lag adds no overshoot.
+        desired = pinch_world(hand_pose(self.model, self.joints, self.base)) + command[:3]
+        current = pinch_world(hand_pose(self.model, self._commanded, self.base))
+        # Far approach: write joint state so the arm does not sag into the
+        # island. Inside the approach cone, drive only so finger-T contact
+        # impulses are not zeroed by a joint-state write.
+        pinch_gap = float(np.linalg.norm(current - self.t_position))
+        near_tee = pinch_gap <= float(self.park_offset_m) + APPROACH_CLEARANCE_M + 0.05
+        place = (not near_tee) and (not self._contacted)
+        limit = HAND_TRACK_M if place else PUSH_TRACK_M
+        piece = command.copy()
+        piece[:3] = limit_translation(desired - current, limit)
         self.poses = []
-        target = self.joints.copy()
-        slices = 0
-        while slices < 40:
-            current = pinch_world(hand_pose(self.model, self._commanded, self.base))
-            remaining = desired - current
-            distance = float(np.linalg.norm(remaining))
-            if distance <= 1e-4:
-                if slices > 0:
-                    break
-                # Already at the target: still run one piece so the yaw and
-                # gripper apply and physics advances CONTROL_TICKS. Zero
-                # pieces left self.poses empty and step() raised IndexError.
-                remaining = np.zeros(3, dtype=np.float64)
-            piece = command.copy()
-            piece[:3] = remaining
-            # Far approach: write joint state so the arm does not sag into the
-            # island. Inside the approach cone, drive only so finger-T contact
-            # impulses are not zeroed by a joint-state write.
-            pinch_gap = float(np.linalg.norm(current - self.t_position))
-            near_tee = pinch_gap <= float(self.park_offset_m) + APPROACH_CLEARANCE_M + 0.05
-            place = (not near_tee) and (not self._contacted)
-            limit = HAND_TRACK_M if place else PUSH_TRACK_M
-            if distance > limit:
-                piece[:3] *= limit / distance
-            if slices > 0:
-                piece[3] = 0.0
-            target = self._track_piece(piece, render_last=True, place=place)
-            slices += 1
-            joint_err = float(np.max(np.abs(self.joints - target)))
-            if (near_tee or self._contacted) and joint_err > DRIVE_ERR_RAD:
-                # Re-seat the articulation on the commanded pose so a single
-                # collider punch does not leave NaN joints for the next step.
-                self._write_joints(self._commanded, float(command[4]))
-                for _ in range(5):
-                    values = np.concatenate([self._commanded, finger_targets(float(command[4]))])
-                    tensor = self._torch.tensor(values, dtype=self._torch.float32).view(1, -1)
-                    self._hold_target(tensor, place=True)
-                    self._sim.step(render=False)
-                    self._robot.update(PHYSICS_DT)
-                    self._tee.update(PHYSICS_DT)
-                self.joints = self._commanded.copy()
-                event_line(
-                    "drive_hold",
-                    physics_step=self.physics_step,
-                    joint_err_max=joint_err,
-                    near_tee=int(near_tee),
-                    contacted=int(self._contacted),
-                    reseated=1,
-                )
-                break
-        held = 0
-        while held < ARRIVE_PIECES:
-            touching = max(self._step_force_n["tee"], self._step_force_n["fingers"]) >= CONTACT_FORCE_N
-            lag = float(
-                np.linalg.norm(
-                    pinch_world(hand_pose(self.model, self.joints, self.base))
-                    - pinch_world(hand_pose(self.model, self._commanded, self.base))
-                )
-            )
-            if touching or lag <= ARRIVE_LAG_M:
-                break
-            hold_piece = np.zeros(5, dtype=np.float64)
-            hold_piece[4] = command[4]
-            self._track_piece(hold_piece, render_last=True, place=False, hold=True)
-            held += 1
-        measured = self._last_measured
+        target = self._track_piece(piece, render_last=True, place=place)
         joint_err = float(np.max(np.abs(self.joints - target)))
+        if not place and joint_err > DRIVE_ERR_RAD:
+            # The arm is blocked. Pull the command back to the measured joints
+            # so the drive does not wind up against the obstacle.
+            self._commanded = self.joints.copy()
+            event_line(
+                "drive_hold",
+                physics_step=self.physics_step,
+                joint_err_max=joint_err,
+                near_tee=int(near_tee),
+                contacted=int(self._contacted),
+                reseated=0,
+            )
+        measured = self._last_measured
         pinch_err = float(np.linalg.norm(pinch_world(hand_pose(self.model, self._commanded, self.base)) - desired))
         measured_gap = float(
             np.linalg.norm(pinch_world(hand_pose(self.model, self.joints, self.base)) - self.t_position)
         )
         event_line(
             "action_track",
-            slices=slices,
-            arrive_pieces=held,
             distance_m=float(np.linalg.norm(command[:3])),
-            track_m=HAND_TRACK_M,
+            track_m=limit,
             pinch_err_m=pinch_err,
             pinch_gap_m=measured_gap,
         )

@@ -82,13 +82,31 @@ def test_step_changes_the_next_packet():
     action = np.array([0.02, 0.0, 0.0, 0.0, 1.0])
     nxt = env.step(action)
     ticks = nxt["physics_step"] - first["physics_step"]
-    assert ticks > 0 and ticks % 25 == 0
+    assert ticks == 25
     assert nxt["snapshot_id"] != first["snapshot_id"]
     assert (
         np.linalg.norm(pinch_world(nxt["hand_pose"]) - (pinch_world(first["hand_pose"]) + np.array([0.02, 0.0, 0.0])))
         < 5e-3
     )
     assert not np.allclose(nxt["t_position"], first["t_position"])
+
+
+def test_every_action_takes_one_control_step_and_a_long_move_takes_several():
+    from sensor_sim.envs.timing import CONTROL_TICKS, STEP_BUDGET_S
+    from sensor_sim.sim.fake import HAND_TRACK_M
+
+    env = FakeFrankaEnv(t_position=np.array([5.0, 5.0, 0.0]))
+    target = pinch_world(env.hand) + np.array([0.0, 0.0, -0.12])
+    before = env.packet()
+    for _ in range(3):
+        command = np.zeros(5)
+        command[:3] = target - pinch_world(env.hand)
+        after = env.step(command, log=False)
+        assert after["physics_step"] - before["physics_step"] == CONTROL_TICKS
+        assert after["time_s"] - before["time_s"] == pytest.approx(STEP_BUDGET_S)
+        assert after["hand_delta_m"] <= HAND_TRACK_M + 5e-3
+        before = after
+    assert np.linalg.norm(pinch_world(env.hand) - target) < 5e-3
 
 
 def _calls():
@@ -262,6 +280,26 @@ def test_scripted_push_contacts_and_moves_the_t_toward_the_goal():
     assert max(env._force_peak_n["tee"], env._force_peak_n["fingers"]) >= CONTACT_FORCE_N
 
 
+def test_the_expert_keeps_pushing_between_the_park_point_and_the_t():
+    # Touching the T can take 10.7 mm of travel from the park point. Outside a
+    # 1 cm ball around it the expert once lifted off before or during the push.
+    from sensor_sim.tasks.place_t.expert import APPROACH_CLEARANCE_M, PINCH_OFFSET_M, beside_point, scripted_push
+
+    position, goal = np.array([0.5, 0.0, 0.1]), np.array([0.7, 0.0, 0.1])
+    packet = {"t_position": position, "goal": goal, "t_yaw": 0.0, "goal_yaw": 0.0, "park_offset_m": 0.05}
+
+    def action(along, side=0.0, force=0.0):
+        hand = np.diag([1.0, -1.0, -1.0, 1.0])
+        hand[:3, 3] = beside_point(position, goal, 0.05) + [along, side, PINCH_OFFSET_M]
+        return scripted_push({**packet, "hand_pose": hand, "finger_force_peak_n": force})
+
+    for along in (0.0, 0.012, 0.016):
+        assert abs(action(along)[2]) < 1e-6 and action(along)[0] > 0.0
+    for along in (0.02, 0.045):
+        assert abs(action(along, force=1.0)[2]) < 1e-6 and action(along, force=1.0)[0] > 0.0
+    assert action(0.0, side=0.03)[2] == pytest.approx(APPROACH_CLEARANCE_M)
+
+
 def test_place_t_success_reads_the_env_pose_not_the_expert_chunk():
     env = FakeFrankaEnv(goal=np.array([1.0, 0.0, 0.0]))
     assert place_t_episode_success(env.predicate_pose()) is False
@@ -377,7 +415,7 @@ def test_fast_and_physical_are_one_wrist_view():
     )
     assert rows[0]["view_matched"] == 1
     ticks = rows[0]["next_physics_step"] - rows[0]["physics_step"]
-    assert ticks > 0 and ticks % CONTROL_TICKS == 0
+    assert ticks == CONTROL_TICKS
     assert float(np.max(images["fast_rgb"])) > 1e-8
     assert float(np.max(images["physical_rgb"])) > 1e-8
     assert rows[0]["policy_in_clock"] == 0
