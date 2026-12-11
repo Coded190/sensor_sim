@@ -117,3 +117,15 @@ def test_publish_copies_only_finished_artifacts(monkeypatch, tmp_path):
         path.relative_to(results / "experiment" / "run").as_posix() for path in results.rglob("*") if path.is_file()
     }
     assert copied == set(files[:4])
+
+
+def test_checks_do_not_replace_the_latest_collection(monkeypatch, tmp_path):
+    from sensor_sim.utils import run_metadata
+
+    args = build_parser().parse_args(["collect", "--output-dir", str(tmp_path)])
+    config = cli._config(args)
+    monkeypatch.setattr(run_metadata, "new_run_id", iter(("collect-run", "check-run")).__next__)
+    collection = cli._run_dir(args, config)
+    args.command = "sensors"
+    assert cli._run_dir(args, config).name == "check-run"
+    assert run_metadata.latest_run_dir(config.name, tmp_path) == collection

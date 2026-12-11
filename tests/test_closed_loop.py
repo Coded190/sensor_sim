@@ -435,6 +435,7 @@ def test_imu_uses_the_control_interval():
     )
     assert measured["imu"]["definition"] == "visionsim_emulate_imu"
     assert seen["dt"] == pytest.approx(PHYSICS_DT)
+    assert seen["count"] >= 4
     assert measured["imu"]["imu"][2] == pytest.approx(-9.8)
     moved = packet["pose_history"].copy()
     moved[-1, 2, 3] += 0.05

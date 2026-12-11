@@ -95,7 +95,7 @@ def _run_dir(args, config) -> Path:
         args.run_dir.mkdir(parents=True, exist_ok=True)
         return args.run_dir.resolve()
     if args.command in NEW_RUN:
-        return new_run_dir(config.name, args.output_dir)
+        return new_run_dir(config.name, args.output_dir, select_latest=args.command == "collect")
     return latest_run_dir(config.name, args.output_dir)
 
 

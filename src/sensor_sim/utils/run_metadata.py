@@ -77,7 +77,7 @@ def new_run_id() -> str:
     return f"{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}-{short}"
 
 
-def new_run_dir(experiment: str, root: Path | None = None) -> Path:
+def new_run_dir(experiment: str, root: Path | None = None, *, select_latest: bool = True) -> Path:
     base = (root or output_root()) / experiment
     base.mkdir(parents=True, exist_ok=True)
     latest = base / "latest"
@@ -87,10 +87,11 @@ def new_run_dir(experiment: str, root: Path | None = None) -> Path:
             time.sleep(0.1)
             path = base / new_run_id()
         path.mkdir()
-        with tempfile.TemporaryDirectory(dir=base) as staging:
-            link = Path(staging) / "latest"
-            link.symlink_to(path.name)
-            link.replace(latest)
+        if select_latest:
+            with tempfile.TemporaryDirectory(dir=base) as staging:
+                link = Path(staging) / "latest"
+                link.symlink_to(path.name)
+                link.replace(latest)
     return path
 
 

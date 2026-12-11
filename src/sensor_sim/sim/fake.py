@@ -73,7 +73,8 @@ class FakeFrankaEnv:
         state = np.concatenate([self.joints, [self.gripper]]).astype(np.float32)
         self.hand = hand_pose(self.model, self.joints, self.base)
         history = list(self.poses[-8:])
-        while len(history) < 3:
+        # VisionSIM needs four poses for its cubic translation spline.
+        while len(history) < 4:
             history.insert(0, history[0].copy())
         snapshot = mitsuba_snapshot(self.model, self.joints, self.base, self.t_position, self.t_yaw)
         return {
