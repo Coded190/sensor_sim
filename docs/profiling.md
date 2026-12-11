@@ -1,0 +1,104 @@
+# Profiling sensors against real-time budgets
+
+`sensor-sim profile` measures how long each wrist sensor takes to produce a
+fast and a physical measurement. It compares those times with the time the
+control loop allows. The task is `place_t` (push-T), and the policies are ACT,
+Diffusion and SmolVLA.
+
+```bash
+export SENSOR_SIM_ISAAC_VENV=/path/to/isaacsim-venv
+uv run sensor-sim profile --config configs/experiments/place-t-profile.yaml
+uv run sensor-sim profile --config configs/experiments/place-t-profile.yaml --backend fake --tools spans,torch
+uv run sensor-sim profile --config configs/experiments/place-t-profile.yaml --report-only
+```
+
+The command profiles the latest run for the config. It loads that run's
+checkpoints from `checkpoints/kitchen1/<version>/<condition>/<policy>/`. If a
+checkpoint is missing, it profiles an untrained policy and sets
+`profile_trained: false`. Forward time does not depend on the weights.
+
+Give the profile exclusive use of the GPU. A concurrent `collect` or `train`
+run inflates every render and forward time.
+
+## Budgets
+
+The repo clock (`src/sensor_sim/envs/timing.py`) sets the primary yardstick.
+
+| Symbol | Meaning | Value |
+|---|---|---|
+| `T_phys` | one physics tick. This is simulator cost, not a real-time target | 2 ms (500 Hz) |
+| `T_step` | one action plays out | 50 ms (20 Hz) |
+| `T_chunk` | one executed chunk, `Ta × T_step`, with Ta = 8 for every policy | 400 ms |
+| `T_fwd_budget` | forward time allowed once the observation is ready | 50 ms |
+
+Measured quantities. Each is reported as median, p95 and p99.
+
+| Symbol | What is timed |
+|---|---|
+| `T_sense(s, v)` | one measurement of sensor `s` in version `v`: Mitsuba render jobs + OptiX denoise + EXR write + encode (VisionSIM iToF taps, v2e events, IMU emulation, or the analytic fast encode) |
+| `T_sense_stack(v)` | every sensor of version `v` plus the pack/resize to the 128×128 policy image. The sensors run serially on one GPU, so this is the sum |
+| `T_rgb` | what an RGB-only platform pays: the polarization (beauty) render plus pack |
+| `T_obs(p)` | `observation_batch`: measurement → tensors on the device |
+| `T_fwd(p)` | `predict_action_chunk`, CUDA-synchronized. Diffusion reports each of its 8 denoising steps. SmolVLA splits into worker preprocess, forward and postprocess, and IPC |
+| `T_act` | `env.step`: 25 physics ticks plus the controller |
+
+Gap metrics:
+
+- **Synchronous stall**: `T_sense_stack + T_obs + T_fwd`. The robot holds still for this long at every chunk boundary.
+- **Asynchronous headroom**: `T_chunk − (T_sense_stack + T_obs + T_fwd)`. If this is negative, the action queue empties before the next chunk is ready.
+- **Budget multiple**: `T_sense(s, physical) / T_step` and `/ T_chunk`. The charts label each bar with this multiple, e.g. "×12".
+- **Closed loop**: observation age, replan stall, and real-time factor (`sim time / wall time`). These come from the streamed eval loop.
+
+Published deployment rates are drawn as reference lines only. They are not
+pass/fail criteria, and they were measured on other hardware.
+
+| Policy | Published | Source |
+|---|---|---|
+| ACT | 50 Hz control; chunk k = 100; queried every step with temporal ensembling; about 0.01 s inference on an RTX 2080 Ti | [Zhao et al. 2023](https://arxiv.org/abs/2304.13705) |
+| Diffusion Policy | 10 Hz real-robot policy; Ta = 8 best on most tasks; 10 DDIM steps take 0.1 s on an RTX 3080 | [Chi et al. 2023](https://arxiv.org/abs/2303.04137) |
+| SmolVLA | chunk n = 50; 10 flow-matching steps; asynchronous inference. No control rate or latency is given | [Shukor et al. 2025](https://arxiv.org/abs/2506.01844) |
+| Franka FCI | 1 kHz torque/impedance loop | Franka Control Interface documentation |
+
+## Assumptions
+
+- Every policy executes Ta = 8 actions per chunk at 20 Hz.
+- ACT predicts 8 actions with one forward pass. It does not use temporal ensembling.
+- Diffusion encodes the observation once per chunk, then runs 8 denoising passes of its noise head. It is a small in-repo model, not the paper's U-Net.
+- SmolVLA (`lerobot/smolvla_base`, about 450M parameters) predicts its native 50 actions. The first 8 are executed. It sees only the wrist S0 RGB image and state, so it is the RGB-only baseline. It runs in a LeRobot subprocess, and the time spent passing data over IPC is reported separately.
+- Physical sensors render at 32 spp and fast sensors at 1 spp, on a 512×288 film.
+- Under Isaac, Mitsuba is the patched build with `reuse_graph`. Each spp and film size keeps its own recorded graph. `profile_summary.json` records the interpreter and whether graph reuse was active.
+
+## Passes and tools
+
+Each tool runs in its own child process, so one tool's overhead does not
+distort another's numbers. The headline numbers come from the `spans` pass.
+
+| Pass | Tool | Answers | Raw output |
+|---|---|---|---|
+| `spans` | in-repo span profiler (`utils/profiler.py`), with CUDA sync at span edges | exact wall time per stage | `raw/spans/**/spans.{json,collapsed}` |
+| `torch` | `torch.profiler`, CPU + CUDA | which kernels make up each forward pass | `raw/torch/*.json` (Chrome trace), stacks, top-op tables |
+| `pyspy` | `py-spy record --native --subprocesses` | where CPU time goes in Python and native code: Mitsuba tracing, VisionSIM NumPy, Isaac | `raw/pyspy/profile.txt` |
+| `nsys` | Nsight Systems with NVTX ranges from the spans | how render, denoise and forward kernels share the GPU over time | `raw/nsys/*.nsys-rep` and CSVs |
+
+On this machine `ptrace_scope` is 1. py-spy therefore launches the profiled
+process as its child and does not attach to a running one. Open the Chrome
+traces in [Perfetto](https://ui.perfetto.dev) and the `.nsys-rep` files in
+Nsight Systems.
+
+## Outputs
+
+These files are written to `<run>/report/profile/`.
+
+| File | Shows |
+|---|---|
+| `sensor_gap.png` | fast vs. physical time per sensor on a log axis, with `T_phys`, `T_fwd_budget`, `T_step` and `T_chunk` lines and the budget multiple on each bar |
+| `policy_forward.png` | forward time per policy and observation stack against the 50 ms budget |
+| `chunk_budget_<policy>.png` | sense + obs + forward for the RGB-only, fast and physical stacks against `T_chunk` and the published references |
+| `realtime_timeline_<policy>_<version>.png` | closed-loop Gantt chart: action consumption, sensing and policy, with stalls shaded |
+| `realtime_closed_loop.png` | one chunk cycle per policy and stack on a shared time axis |
+| `flame_isolated_all.png`, `flame_<policy>_<version>.png`, `pyspy_flame.png`, `torch_flame_*.png` | icicle flamegraphs. Width is time and depth is the call stack |
+| `gpu_timeline.png` | kernel intervals from nsys, colored by the NVTX range they ran under |
+| `budgets.json`, `profile_summary.json`, `profile_summary.md` | every number behind the charts |
+
+To read a flamegraph, look at the widest boxes near the bottom: those stages
+cost the most. A box's self time is its width minus the width of its children.

@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 import time
 from collections import deque
+from contextlib import closing
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -32,8 +34,12 @@ from sensor_sim.envs.timing import (
 from sensor_sim.runs import RunLayout
 from sensor_sim.sensors.measurements import release_sensors
 from sensor_sim.sensors.stream import SensorStream
+from sensor_sim.sim.base import PhysicsBackend
 from sensor_sim.utils.events import event_line
 from sensor_sim.utils.timeline import TimelineRecorder, set_timeline
+
+if TYPE_CHECKING:
+    from sensor_sim.policies.base import Policy
 
 
 def sensor_latency_map(sensor_seconds: dict) -> dict[str, dict[str, float]]:
@@ -70,9 +76,15 @@ def evaluate(config: ExperimentConfig, run: RunLayout, scene: str) -> dict:
     condition = config.policy.condition
     checkpoint = run.checkpoint(scene, version, condition, config.policy.type, config.seed)
     policy = load_policy(checkpoint)
+    with closing(make_env(config, scene)) as env:
+        return _evaluate(config, run, scene, policy, env)
+
+
+def _evaluate(config: ExperimentConfig, run: RunLayout, scene: str, policy: Policy, env: PhysicsBackend) -> dict:
+    version = config.policy.version
+    condition = config.policy.condition
     kind = policy.name
     task = make_task(config)
-    env = make_env(config, scene)
     session = make_sensor_session(config, scene, run=run)
     ta = action_steps_for_policy(kind)
     budget_chunk = chunk_budget_s(kind)

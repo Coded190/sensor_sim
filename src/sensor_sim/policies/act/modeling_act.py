@@ -317,5 +317,6 @@ class ACTPolicy(Policy):
 
     @torch.no_grad()
     def predict_action_chunk(self, batch: dict[str, torch.Tensor]) -> torch.Tensor:
+        batch = self.to_model_device(batch)
         chunk = self.model.sample_chunk(batch[f"{OBS_IMAGE}.rgb"], batch[OBS_STATE], **self._inputs(batch))
         return unscale_action(chunk.cpu(), self.action_mean.cpu(), self.action_std.cpu())

@@ -103,7 +103,10 @@ def _batch(policy: Policy, size: int = 2) -> dict:
     }
 
 
-@pytest.mark.parametrize("name", POLICIES.names())
+IN_PROCESS_POLICIES = [name for name in POLICIES.names() if POLICIES.get(name).policy.in_process]
+
+
+@pytest.mark.parametrize("name", IN_PROCESS_POLICIES)
 @pytest.mark.parametrize("condition", ["s0_rgb", "all"])
 def test_policies_train_predict_and_round_trip(name, condition, tmp_path):
     torch.manual_seed(0)
@@ -194,3 +197,28 @@ def test_a_new_sensor_plugs_in_without_editing_src(monkeypatch, capsys):
     )
     assert main(["list"]) == 0
     assert "dummy_test" in capsys.readouterr().out
+
+
+def test_fake_backend_restores_state_and_replays_action():
+    env = SIMS.get("fake").build("kitchen1", load_placement("kitchen1"), get_robot("franka_panda"))
+    action = np.array([0.01, 0.0, 0.0, 0.0, 0.5])
+    try:
+        env.reset(7)
+        env.step(action)
+        state = env.get_state()
+        saved = env.packet()
+        expected = env.step(action)
+        env.set_state(state)
+        state["joints"][:] = 0
+        state["pose_history"][:] = 0
+        actual = env.packet()
+        for key in ("state", "pose_history", "t_position"):
+            np.testing.assert_array_equal(actual[key], saved[key])
+        assert actual["physics_step"] == saved["physics_step"]
+        replay = env.step(action)
+        for key in ("state", "pose_history", "t_position"):
+            np.testing.assert_array_equal(replay[key], expected[key])
+        assert replay["physics_step"] == expected["physics_step"]
+    finally:
+        env.close()
+        env.close()

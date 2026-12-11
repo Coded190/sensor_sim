@@ -7,14 +7,18 @@ eyes are the same camera shifted by ``offset``.
 
 from __future__ import annotations
 
+import json
 import threading
+from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
 from sensor_sim.paths import cache_root, data_root
 from sensor_sim.sensors.base import POLICY_IMAGE
 from sensor_sim.utils.events import event_line
+from sensor_sim.utils.profiler import span
 
 
 class MitsubaWrist:
@@ -30,8 +34,10 @@ class MitsubaWrist:
         stereo_policy_res: bool = False,
         stereo_shared_film: bool = False,
     ) -> None:
-        from sensor_sim.scenes.bundle import bundle_dir
+        from sensor_sim.scenes.bundle import bundle_dir, write_triangle_ply
+        from sensor_sim.scenes.goal_outline import GOAL_OUTLINE_COLOR, goal_outline
         from sensor_sim.scenes.layout import load_setup_tee, write_centered_obj
+        from sensor_sim.scenes.placement import placement_path
         from sensor_sim.sensors.mitsuba.backend import (
             apply_snapshot,
             enable_distance_aov,
@@ -54,15 +60,42 @@ class MitsubaWrist:
         # Second RGB scene so parallel stereo can bind left and right without sharing Mitsuba state.
         self.rgb_scene_right = load_kitchen_scene(bundle, bundle / "geometry", [])
         install_tee_mesh(self.rgb_scene_right, obj)
+        # The fast stack renders at 1 spp. A recorded graph is tied to one spp, so
+        # sharing a scene with the physical renders would re-record it at every
+        # switch. Each spp gets its own loaded scene and keeps its replay.
+        self.rgb_scene_fast = load_kitchen_scene(bundle, bundle / "geometry", [])
+        install_tee_mesh(self.rgb_scene_fast, obj)
+        room_path = placement_path(scene)
+        if room_path.is_file():
+            outline = goal_outline(json.loads(room_path.read_text(encoding="utf-8")), tee)
+            if outline is not None:
+                points = outline["vertices"]
+                faces = np.asarray(outline["faces"], dtype=np.int32)
+                digest = sha256(points.tobytes() + faces.tobytes()).hexdigest()
+                ply = obj.parent / f"{scene}-goal-{digest}.ply"
+                if not ply.is_file():
+                    with TemporaryDirectory(dir=ply.parent) as directory:
+                        temporary = Path(directory) / ply.name
+                        write_triangle_ply(temporary, points, faces)
+                        temporary.replace(ply)
+                marking = {
+                    "type": "ply",
+                    "filename": str(ply),
+                    "bsdf": {"type": "diffuse", "reflectance": {"type": "rgb", "value": GOAL_OUTLINE_COLOR}},
+                }
+                for render_scene in (self.scene, self.rgb_scene, self.rgb_scene_right, self.rgb_scene_fast):
+                    render_scene["goal_outline"] = marking
         path_integrator = {"type": "path"}
         integrator = {"type": "aov", "aovs": "depth:depth,albedo:albedo", "integrator": path_integrator}
         if self.scene.get("integrator", {}).get("reuse_graph"):
             integrator["reuse_graph"] = True
         self.rgb_scene["integrator"] = integrator
         self.rgb_scene_right["integrator"] = dict(integrator)
+        self.rgb_scene_fast["integrator"] = dict(integrator)
         if self.stereo_policy_res:
             self._policy_res_film(self.rgb_scene)
             self._policy_res_film(self.rgb_scene_right)
+            self._policy_res_film(self.rgb_scene_fast)
         self.apply = apply_snapshot
         self.render_stokes = render_wrist_products
         self.render_rgb = render_rgb_products
@@ -70,8 +103,7 @@ class MitsubaWrist:
         self.seed = seed
         self.folder = Path(frames_dir) if frames_dir is not None else cache_root() / "frames" / scene
         self.folder.mkdir(parents=True, exist_ok=True)
-        self._last_rgb_snapshot = None
-        self._last_rgb_snapshot_right = None
+        self._last_rgb_snapshot: dict[int, object] = {}
         self._force_eye = threading.local()
         event_line("mitsuba_wrist", scene=scene, spp=self.spp, bundle=str(bundle), urdf="panda_arm_hand", tee=str(obj))
 
@@ -113,29 +145,36 @@ class MitsubaWrist:
             int(np.random.SeedSequence([self.seed, physics_step]).generate_state(1)[0]) if self.seed else physics_step
         )
         if camera == "polarization":
-            self.apply(self.scene, payload)
+            with span("apply_snapshot"):
+                self.apply(self.scene, payload)
             path = self.folder / f"{packet['snapshot_id']}-stokes.exr"
             return self.render_stokes(self.scene, path, samples, seed)
         # The right-eye twin scene is used when parallel stereo sets _force_eye.
         eye = getattr(self._force_eye, "value", "left")
         use_right = eye == "right"
-        rgb_scene = self.rgb_scene_right if use_right else self.rgb_scene
-        last_attr = "_last_rgb_snapshot_right" if use_right else "_last_rgb_snapshot"
+        if use_right:
+            rgb_scene = self.rgb_scene_right
+        elif samples != self.spp:
+            rgb_scene = self.rgb_scene_fast
+        else:
+            rgb_scene = self.rgb_scene
         snap_id = packet.get("snapshot_id")
-        if self.stereo_shared_film and getattr(self, last_attr) == snap_id and offset is not None:
+        if self.stereo_shared_film and self._last_rgb_snapshot.get(id(rgb_scene)) == snap_id and offset is not None:
             # Same snapshot, only the eye moved: rebind the camera without a full mesh update.
-            self.apply(
-                rgb_scene,
-                {
-                    "wrist_camera": payload["wrist_camera"],
-                    "link_matrices": payload["link_matrices"],
-                    "t_matrix": payload["t_matrix"],
-                },
-            )
+            with span("apply_snapshot"):
+                self.apply(
+                    rgb_scene,
+                    {
+                        "wrist_camera": payload["wrist_camera"],
+                        "link_matrices": payload["link_matrices"],
+                        "t_matrix": payload["t_matrix"],
+                    },
+                )
             event_line("stereo_shared_film", snapshot_id=snap_id, eye=eye)
         else:
-            self.apply(rgb_scene, payload)
-            setattr(self, last_attr, snap_id)
+            with span("apply_snapshot"):
+                self.apply(rgb_scene, payload)
+            self._last_rgb_snapshot[id(rgb_scene)] = snap_id
         return self.render_rgb(rgb_scene, samples, seed)
 
 

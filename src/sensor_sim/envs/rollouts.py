@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import closing
 
 import numpy as np
 
@@ -16,6 +17,7 @@ from sensor_sim.eval.stats import latency_summary
 from sensor_sim.runs import RunLayout
 from sensor_sim.sensors.measurements import require_policy_rgb, sensor_report
 from sensor_sim.sensors.stream import SensorStream
+from sensor_sim.sim.base import PhysicsBackend
 from sensor_sim.utils.events import event_line
 
 SMOKE_STEPS = 8
@@ -42,7 +44,11 @@ def timing_actor(config: ExperimentConfig):
 
 def collect(config: ExperimentConfig, run: RunLayout, scene: str) -> None:
     """Record expert-labelled episodes with both sensor stacks measured at every step."""
-    env = make_env(config, scene)
+    with closing(make_env(config, scene)) as env:
+        _collect(config, run, scene, env)
+
+
+def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBackend) -> None:
     session = make_sensor_session(config, scene, run=run)
     folder = run.episodes(scene)
     folder.mkdir(parents=True, exist_ok=True)
@@ -91,8 +97,12 @@ def collect(config: ExperimentConfig, run: RunLayout, scene: str) -> None:
 
 def smoke(config: ExperimentConfig, run: RunLayout, scene: str) -> dict:
     """Eight scripted steps at 1 sample per pixel, then one streamed snapshot. Raises ``CheckFailed`` on a gate."""
+    with closing(make_env(config, scene)) as env:
+        return _smoke(config, run, scene, env)
+
+
+def _smoke(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBackend) -> dict:
     task = make_task(config)
-    env = make_env(config, scene)
     session = make_sensor_session(config, scene, spp=SMOKE_SPP, run=run)
 
     def scripted_actor(packet, pair):
@@ -208,9 +218,9 @@ def sensor_check(config: ExperimentConfig, run: RunLayout, scene: str) -> dict:
     """One wrist film at 1 sample per pixel from the kinematic backend; reports every sensor."""
     from sensor_sim.sensors.methods import FAST, PHYSICAL
 
-    env = make_env(config, scene, backend="fake")
-    session = make_sensor_session(config, scene, spp=SMOKE_SPP, run=run)
-    pair = session.measure_pair(env.packet())
+    with closing(make_env(config, scene, backend="fake")) as env:
+        session = make_sensor_session(config, scene, spp=SMOKE_SPP, run=run)
+        pair = session.measure_pair(env.packet())
     reports = {label: sensor_report(pair[label]) for label in ("fast", "physical")}
     expected = {"fast": FAST, "physical": PHYSICAL}
     mismatches = []

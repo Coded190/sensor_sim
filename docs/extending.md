@@ -36,13 +36,19 @@ hyperparameters through `policy.options`. Implement `observation_batch` and
 ## A physics backend (another simulator)
 
 Create `src/sensor_sim/sim/<name>/` with a class that implements
-`PhysicsBackend` (`reset`, `packet`, `step`, `predicate_pose`; the packet keys
-are listed in `sim/base.py`), and a builder `build(scene, room, robot)` that reads the
+`PhysicsBackend` and a builder `build(scene, room, robot)` that reads the
 scene bundle (`scenes.bundle.bundle_meshes`) and the placement record. Register:
 
 ```python
 SIMS.register("<name>")(BackendEntry(build=build, needs_isaac=False))
 ```
+
+Use `get_state()` to capture a detached snapshot and `set_state(snapshot)` to
+restore it on the same initialized backend without stepping physics. The
+Isaac snapshot restores public body and joint state, targets, and controller
+history. PhysX solver caches are outside the snapshot. Call `close()` to
+release simulator resources. Repeated calls are safe. Isaac closes its physics
+stage and leaves the process-wide Kit runtime to process shutdown.
 
 Set `needs_isaac=True` only if the backend must run in Isaac Sim's interpreter.
 `sim/fake.py` is the smallest complete example.

@@ -22,6 +22,7 @@ sensor-sim = "sensor_sim.cli:entry"
 [dependency-groups]
 dev = [
     "pre-commit>=4.0",
+    "py-spy>=0.4.4",
     "pyright==1.1.407",
     "pytest>=9.2.0",
     "ruff==0.17.7",

@@ -11,8 +11,9 @@ from sensor_sim.envs.timing import CONTROL_TICKS, PHYSICS_DT
 from sensor_sim.errors import ClosedLoopError
 from sensor_sim.sensors.base import Sensor
 from sensor_sim.sensors.emulated import _visionsim, visionsim_itof
-from sensor_sim.sensors.measurements import finalize_pair, freeze_packet, grab_jobs, release_sensors
+from sensor_sim.sensors.measurements import finalize_pair, freeze_packet, grab_jobs, job_frames, release_sensors
 from sensor_sim.utils.events import event_line
+from sensor_sim.utils.profiler import span
 
 
 @dataclass
@@ -148,9 +149,10 @@ class SensorStream:
             return
         name, camera, spp, offset = self._in_flight.jobs.pop(0)
         started = time.perf_counter()
-        self._in_flight.rendered[name] = self.session.render(
-            self._in_flight.packet, camera=camera, spp=int(spp), offset=offset
-        )
+        with span("sense", *job_frames(name), spp=int(spp)):
+            self._in_flight.rendered[name] = self.session.render(
+                self._in_flight.packet, camera=camera, spp=int(spp), offset=offset
+            )
         self._in_flight.seconds[name] = time.perf_counter() - started
         recorder = timeline()
         if recorder is not None:
@@ -262,13 +264,14 @@ class SensorStream:
     def _publish(self) -> ObsPacket:
         assert self._in_flight is not None
         flight = self._in_flight
-        pair = finalize_pair(
-            self.session,
-            flight.packet,
-            flight.rendered,
-            dict(flight.seconds),
-            versions=flight.versions,
-        )
+        with span("sense"):
+            pair = finalize_pair(
+                self.session,
+                flight.packet,
+                flight.rendered,
+                dict(flight.seconds),
+                versions=flight.versions,
+            )
         ready = time.perf_counter()
         sensor_seconds = dict(pair.get("sensor_seconds") or {})
         produce_s = float(max(sensor_seconds.values())) if sensor_seconds else 0.0
@@ -388,7 +391,8 @@ class SensorSession:
         rendered: dict[str, dict] = {}
         for name, camera, spp, offset in grab_jobs(packet, spp=self.spp, versions=versions):
             started = time.perf_counter()
-            rendered[name] = self.render(packet, camera=camera, spp=int(spp), offset=offset)
+            with span(*job_frames(name), spp=int(spp)):
+                rendered[name] = self.render(packet, camera=camera, spp=int(spp), offset=offset)
             seconds[name] = time.perf_counter() - started
             event_line("sensor_render", camera=camera, spp=int(spp), seconds=seconds[name], name=name)
         return finalize_pair(self, packet, rendered, seconds, versions=versions)

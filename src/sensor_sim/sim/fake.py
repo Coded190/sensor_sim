@@ -161,6 +161,37 @@ class FakeFrankaEnv:
         )
         return packet
 
+    def get_state(self) -> dict:
+        return {
+            "backend": "fake",
+            "seed": self.seed,
+            "physics_step": self.physics_step,
+            "control_step": self.control_step,
+            "joints": self.joints.copy(),
+            "gripper": self.gripper,
+            "t_position": self.t_position.copy(),
+            "t_yaw": self.t_yaw,
+            "pose_history": np.stack(self.poses[-8:]),
+            "force_peak_n": self._force_peak_n.copy(),
+        }
+
+    def set_state(self, state: dict) -> None:
+        if state.get("backend") != "fake":
+            raise ValueError("expected a fake physics snapshot")
+        self.seed = state["seed"]
+        self.physics_step = state["physics_step"]
+        self.control_step = state["control_step"]
+        self.joints = state["joints"].copy()
+        self.gripper = state["gripper"]
+        self.t_position = state["t_position"].copy()
+        self.t_yaw = state["t_yaw"]
+        self.poses = [pose.copy() for pose in state["pose_history"]]
+        self._force_peak_n = state["force_peak_n"].copy()
+        self.hand = hand_pose(self.model, self.joints, self.base)
+
+    def close(self) -> None:
+        """The kinematic backend owns no external resources."""
+
     def predicate_pose(self) -> dict:
         return {
             "position": self.t_position.copy(),

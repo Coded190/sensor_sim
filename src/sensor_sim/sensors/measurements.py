@@ -5,6 +5,8 @@ Both stacks are measured from the same Isaac snapshot and the same wrist view.""
 from __future__ import annotations
 
 import copy
+import time
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -24,6 +26,7 @@ from sensor_sim.sensors.emulated import (
 from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES
 from sensor_sim.sensors.polarization import linear_polarization, stokes_from_film
 from sensor_sim.utils.events import event_line
+from sensor_sim.utils.profiler import span
 
 if TYPE_CHECKING:
     from sensor_sim.sensors.stream import SensorSession
@@ -189,13 +192,37 @@ def _stereo_origins(packet: dict) -> tuple[np.ndarray, np.ndarray]:
     return stereo_eyes(packet["hand_pose"][:3, 3], axis)
 
 
-def measurements_from_products(packet: dict, products: dict, *, itof, events, imu_emulate, luma_history: list) -> dict:
-    """Five independent physical sensors. None of them is a slice of another sensor's film."""
+@contextmanager
+def _stage(clock: dict | None, version: str, sensor: str, part: str = "encode"):
+    """Time one encode stage of one sensor. ``clock`` sums seconds per ``<sensor>``."""
+    started = time.perf_counter()
+    with span(version, sensor, part):
+        yield
+    if clock is not None:
+        clock[sensor] = clock.get(sensor, 0.0) + (time.perf_counter() - started)
+
+
+def job_frames(name: str) -> tuple[str, str, str]:
+    """``grab_jobs`` name -> (version, sensor, render part). ``fast_stereo_left`` -> fast, stereo, render_left."""
+    version = "fast" if name.startswith("fast_") else "physical"
+    base = name[len("fast_") :] if version == "fast" else name
+    if base.startswith("stereo_"):
+        return version, "stereo", f"render_{base.split('_', 1)[1]}"
+    return version, base, "render"
+
+
+def measurements_from_products(
+    packet: dict, products: dict, *, itof, events, imu_emulate, luma_history: list, clock: dict | None = None
+) -> dict:
+    """Five independent physical sensors. None of them is a slice of another sensor's film.
+
+    ``clock``, when given, receives the encode seconds of each sensor (and ``pack``,
+    the resize into policy tensors).
+    """
     del luma_history
     from sensor_sim.sensors.methods import PHYSICAL
 
     film = _product(products, "stokes")
-    stokes = stokes_from_film(film, CHANNEL_NAMES)
     left_rgb = _product(products, "stereo_left")
     right_rgb = _product(products, "stereo_right")
     depth = _product(products, "itof_depth")
@@ -204,13 +231,19 @@ def measurements_from_products(packet: dict, products: dict, *, itof, events, im
     _t_start, t_end, common = _interval(packet)
     if itof is None or events is None or imu_emulate is None:
         raise ClosedLoopError("reason=visionsim_missing")
-    taps = itof(depth, albedo)
-    packet_rows = event_records([frame], [t_end], events)
-    positive, negative, timestamp = bin_event_packet(packet_rows, int(frame.shape[0]), int(frame.shape[1]))
-    dt = float(packet.get("pose_dt", PHYSICS_DT))
-    imu = imu_signal(packet["pose_history"], dt, physical=True, emulate=imu_emulate)
-    left_origin, right_origin = _stereo_origins(packet)
-    dolp, aolp = linear_polarization(stokes)
+    with _stage(clock, "physical", "polarization"):
+        stokes = stokes_from_film(film, CHANNEL_NAMES)
+        dolp, aolp = linear_polarization(stokes)
+    with _stage(clock, "physical", "itof"):
+        taps = itof(depth, albedo)
+    with _stage(clock, "physical", "events"):
+        packet_rows = event_records([frame], [t_end], events)
+        positive, negative, timestamp = bin_event_packet(packet_rows, int(frame.shape[0]), int(frame.shape[1]))
+    with _stage(clock, "physical", "imu"):
+        dt = float(packet.get("pose_dt", PHYSICS_DT))
+        imu = imu_signal(packet["pose_history"], dt, physical=True, emulate=imu_emulate)
+    with _stage(clock, "physical", "stereo"):
+        left_origin, right_origin = _stereo_origins(packet)
 
     def item(payload: dict) -> dict:
         return {**common, **payload}
@@ -242,7 +275,8 @@ def measurements_from_products(packet: dict, products: dict, *, itof, events, im
         ),
         "imu": item({"imu": imu, "definition": PHYSICAL["imu"]}),
     }
-    _stamp_policy(measurements, rgb)
+    with _stage(clock, "physical", "pack", "resize"):
+        _stamp_policy(measurements, rgb)
     event_line(
         "sensor_measure",
         source="independent",
@@ -289,14 +323,13 @@ def require_same_view(fast: dict, physical: dict) -> None:
     )
 
 
-def fast_from_products(packet: dict, products: dict, luma_history: list) -> dict:
+def fast_from_products(packet: dict, products: dict, luma_history: list, clock: dict | None = None) -> dict:
     """Cheaper simulator of each sensor. Not a crop of the Stokes film."""
     del luma_history
     from sensor_sim.sensors.methods import FAST, homodyne_phase, quantize
     from sensor_sim.sensors.polarization import coarse_from_beauty
 
     rgb = _product(products, "fast_beauty")
-    coarse = coarse_from_beauty(np.asarray(rgb, dtype=np.float64))
     left_rgb = _product(products, "fast_stereo_left")
     right_rgb = _product(products, "fast_stereo_right")
     depth = _product(products, "fast_depth")
@@ -304,12 +337,19 @@ def fast_from_products(packet: dict, products: dict, luma_history: list) -> dict
     previous = products.get("fast_event_prev")
     if previous is None:
         previous = current
-    counts = fast_events(previous, current)
-    dt = float(packet.get("pose_dt", CONTROL_TICKS * PHYSICS_DT))
-    signal = quantize(imu_signal(packet["pose_history"], dt, physical=False, emulate=None))
+    with _stage(clock, "fast", "polarization"):
+        coarse = coarse_from_beauty(np.asarray(rgb, dtype=np.float64))
+        dolp, aolp = linear_polarization(coarse)
+    with _stage(clock, "fast", "events"):
+        counts = fast_events(previous, current)
+    with _stage(clock, "fast", "imu"):
+        dt = float(packet.get("pose_dt", CONTROL_TICKS * PHYSICS_DT))
+        signal = quantize(imu_signal(packet["pose_history"], dt, physical=False, emulate=None))
+    with _stage(clock, "fast", "itof"):
+        phase = homodyne_phase(depth)
     _t_start, _t_end, common = _interval(packet)
-    left_origin, right_origin = _stereo_origins(packet)
-    dolp, aolp = linear_polarization(coarse)
+    with _stage(clock, "fast", "stereo"):
+        left_origin, right_origin = _stereo_origins(packet)
 
     def item(payload: dict) -> dict:
         return {**common, **payload}
@@ -325,7 +365,7 @@ def fast_from_products(packet: dict, products: dict, luma_history: list) -> dict
                 "definition": FAST["stereo"],
             }
         ),
-        "itof": item({"taps": None, "depth_m": depth, "phase": homodyne_phase(depth), "definition": FAST["itof"]}),
+        "itof": item({"taps": None, "depth_m": depth, "phase": phase, "definition": FAST["itof"]}),
         "events": item(
             {
                 "packet": np.zeros((0, 4), dtype=np.float64),
@@ -338,7 +378,8 @@ def fast_from_products(packet: dict, products: dict, luma_history: list) -> dict
         ),
         "imu": item({"imu": signal, "definition": FAST["imu"]}),
     }
-    _stamp_policy(measurements, rgb, allow_dark=True)
+    with _stage(clock, "fast", "pack", "resize"):
+        _stamp_policy(measurements, rgb, allow_dark=True)
     return measurements
 
 
@@ -389,8 +430,6 @@ def paired_from_products(
     versions: tuple[str, ...] = ("fast", "physical"),
 ) -> dict:
     """One Isaac state. Fast and physical are separate simulator calls of that state."""
-    import time
-
     view = wrist_view(packet)
     left_origin, right_origin = _stereo_origins(packet)
     view["stereo_left_origin_m"] = [float(value) for value in left_origin]
@@ -400,27 +439,39 @@ def paired_from_products(
     fast = None
     physical_encode_s = 0.0
     fast_encode_s = 0.0
+    physical_clock: dict[str, float] = {}
+    fast_clock: dict[str, float] = {}
     if "physical" in versions:
         started = time.perf_counter()
         physical = measurements_from_products(
-            packet, products, itof=itof, events=events, imu_emulate=imu_emulate, luma_history=luma_history
+            packet,
+            products,
+            itof=itof,
+            events=events,
+            imu_emulate=imu_emulate,
+            luma_history=luma_history,
+            clock=physical_clock,
         )
         physical_encode_s = time.perf_counter() - started
         physical["view"] = view
     if "fast" in versions:
         started = time.perf_counter()
-        fast = fast_from_products(packet, products, luma_history)
+        fast = fast_from_products(packet, products, luma_history, clock=fast_clock)
         fast_encode_s = time.perf_counter() - started
         fast["view"] = view
+    gaps = None
     if fast is not None and physical is not None:
         require_same_view(fast, physical)
+        with span("compare", "gaps"):
+            gaps = measurement_gaps(fast, physical)
     return {
         "fast": fast,
         "physical": physical,
         "view": view,
-        "gaps": None if fast is None or physical is None else measurement_gaps(fast, physical),
+        "gaps": gaps,
         "fast_encode_s": fast_encode_s,
         "physical_encode_s": physical_encode_s,
+        "encode_seconds": {"physical": physical_clock, "fast": fast_clock},
     }
 
 
@@ -567,6 +618,8 @@ def finalize_pair(
                 name: sensor.measure(packet, version=version) for name, sensor in session.extra_sensors.items()
             }
     pair["sensor_seconds"] = seconds
+    # Per-sensor encode seconds, kept apart from ``sensor_seconds`` so its sums stay film grabs.
+    pair["encode_seconds"] = pair.get("encode_seconds", {"physical": {}, "fast": {}})
     pair["render_seconds"] = render_s
     pair["fast_seconds"] = fast_render_s + pair.get("fast_encode_s", 0.0)
     pair["physical_seconds"] = render_s + pair.get("physical_encode_s", 0.0)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
+
 from sensor_sim.robots.base import RobotSpec
 from sensor_sim.sim.base import SIMS, BackendEntry, room_pose
 
@@ -12,6 +14,7 @@ def build_isaac(scene: str, room: dict, robot: RobotSpec):
     from sensor_sim.errors import ClosedLoopError
     from sensor_sim.paths import data_root
     from sensor_sim.scenes.bundle import bundle_meshes
+    from sensor_sim.scenes.goal_outline import goal_outline
     from sensor_sim.scenes.layout import load_setup_tee
     from sensor_sim.sim.isaac.backend import IsaacFrankaEnv
     from sensor_sim.utils.events import event_line
@@ -24,18 +27,22 @@ def build_isaac(scene: str, room: dict, robot: RobotSpec):
         goal_yaw_rad=pose["goal_yaw"],
         urdf="panda_arm_hand",
     )
+    tee = load_setup_tee(data_root(), scene)
     env = IsaacFrankaEnv(
         pose.pop("goal"),
         **pose,
         meshes=bundle_meshes(data_root(), scene),
-        tee=load_setup_tee(data_root(), scene),
+        tee=tee,
+        goal_outline=goal_outline(room, tee),
         gripper=float(room.get("gripper_m", 0.0)) / 0.04,
     )
     try:
         env.launch()
-    except ClosedLoopError:
-        raise
     except Exception as exc:
+        with suppress(Exception):
+            env.close()
+        if isinstance(exc, ClosedLoopError):
+            raise
         import sys
 
         event_line(

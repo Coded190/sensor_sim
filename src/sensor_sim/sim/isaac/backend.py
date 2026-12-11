@@ -83,6 +83,7 @@ class IsaacFrankaEnv:
         goal_yaw: float,
         meshes: list[dict],
         tee: dict | None = None,
+        goal_outline: dict | None = None,
         gripper: float = 0.0,
     ) -> None:
         self.goal = np.asarray(goal, dtype=np.float64)
@@ -94,6 +95,7 @@ class IsaacFrankaEnv:
         if tee is None:
             raise ClosedLoopError("reason=scene_bundle_missing detail=setup_tee")
         self.tee = tee
+        self.goal_outline = goal_outline
         self.t_position = np.asarray(tee["position"], dtype=np.float64).reshape(3).copy()
         self.t_yaw = float(tee["yaw"])
         self.park_offset_m = float(
@@ -106,6 +108,7 @@ class IsaacFrankaEnv:
             )
         )
         self.model = panda_model()
+        self._app = None
         self._sim = None
         self._robot = None
         self._tee = None
@@ -142,7 +145,7 @@ class IsaacFrankaEnv:
         sys.argv = [sys.argv[0], "--headless", "--enable_cameras"]
         from isaaclab.app import AppLauncher
 
-        AppLauncher(headless=True, enable_cameras=True)
+        self._app = AppLauncher(headless=True, enable_cameras=True).app
         import isaaclab.sim as sim_utils
         import omni.kit.app
         import omni.kit.commands
@@ -272,6 +275,26 @@ class IsaacFrankaEnv:
                     physx=PhysxSchema,
                     vt=Vt,
                 )
+        if self.goal_outline is not None:
+            from sensor_sim.scenes.goal_outline import GOAL_OUTLINE_COLOR
+
+            path = "/World/GoalOutline"
+            _spawn_mesh(
+                stage,
+                path,
+                self.goal_outline["vertices"],
+                self.goal_outline["faces"],
+                dynamic=False,
+                collide=False,
+                gf=Gf,
+                usd_geom=UsdGeom,
+                usd_physics=UsdPhysics,
+                physx=PhysxSchema,
+                vt=Vt,
+            )
+            mesh = UsdGeom.Mesh.Get(stage, path)
+            mesh.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
+            mesh.CreateDisplayColorAttr([Gf.Vec3f(*GOAL_OUTLINE_COLOR)])
         vertices = np.asarray(self.tee["vertices"], dtype=np.float64)
         # Support uses the authored tee height. The body itself is raised by
         # START_CONTACT_GAP_M so the colliders do not start inside each other.
@@ -794,6 +817,70 @@ class IsaacFrankaEnv:
             urdf="panda_arm_hand",
         )
         return packet
+
+    def get_state(self) -> dict:
+        """Capture body and joint state, controller state, and sensor pose history."""
+        if self._sim is None or self._robot is None or self._tee is None:
+            raise ClosedLoopError("reason=isaac_unavailable")
+        robot = self._robot.data
+        return {
+            "backend": "isaac",
+            "physics_step": self.physics_step,
+            "robot_root": robot.root_state_w.detach().cpu().numpy().copy(),
+            "joint_pos": robot.joint_pos.detach().cpu().numpy().copy(),
+            "joint_vel": robot.joint_vel.detach().cpu().numpy().copy(),
+            "joint_targets": robot.joint_pos_target.detach().cpu().numpy().copy(),
+            "tee_root": self._tee.data.root_state_w.detach().cpu().numpy().copy(),
+            "reported_joints": self.joints.copy(),
+            "commanded_joints": self._commanded.copy(),
+            "gripper": self.gripper,
+            "contacted": self._contacted,
+            "force_peak_n": self._force_peak_n.copy(),
+            "pose_history": np.stack(self.poses),
+        }
+
+    def set_state(self, state: dict) -> None:
+        """Write back public PhysX state. PhysX solver caches are outside the snapshot."""
+        if self._sim is None or self._robot is None or self._tee is None:
+            raise ClosedLoopError("reason=isaac_unavailable")
+        if state.get("backend") != "isaac":
+            raise ValueError("expected an Isaac physics snapshot")
+        robot = self._robot
+        root, pos, vel, targets, tee = (
+            self._torch.tensor(state[key], device=robot.device, dtype=self._torch.float32)
+            for key in ("robot_root", "joint_pos", "joint_vel", "joint_targets", "tee_root")
+        )
+        robot.write_root_state_to_sim(root)
+        robot.write_joint_state_to_sim(pos, vel)
+        robot.set_joint_position_target(targets)
+        robot.write_data_to_sim()
+        self._tee.write_root_state_to_sim(tee)
+        self.physics_step = state["physics_step"]
+        self.joints = state["reported_joints"].copy()
+        self._commanded = state["commanded_joints"].copy()
+        self._last_measured = state["joint_pos"][0].copy()
+        self.gripper = state["gripper"]
+        self._contacted = state["contacted"]
+        self._force_peak_n = state["force_peak_n"].copy()
+        self.poses = [pose.copy() for pose in state["pose_history"]]
+        self.hand = hand_pose(self.model, self.joints, self.base)
+        self._read_t()
+
+    def close(self) -> None:
+        app, self._app = self._app, None
+        sim, self._sim = self._sim, None
+        self._robot = None
+        self._tee = None
+        self._tee_contact = None
+        self._finger_contacts = []
+        try:
+            if sim is not None:
+                # Remove Isaac Lab's stop callback before closing the stage.
+                sim.clear_instance()
+        finally:
+            # Kit is process-wide. Its shutdown can terminate Python before callers finish.
+            if app is not None and app.context.can_close_stage():
+                app.context.close_stage()
 
     def predicate_pose(self) -> dict:
         return {

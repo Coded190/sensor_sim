@@ -26,10 +26,40 @@ def main() -> None:
     _empty("place_t_t", manifest["tee"], manifest["goal_yaw"], manifest.get("t_scale", 1.0), "CUBE", 0.04)
     _parent_mesh(manifest["arm_obj"], "place_t_base", (0.75, 0.75, 0.78, 1.0))
     _parent_mesh(manifest["tee_obj"], "place_t_t", (0.8, 0.1, 0.08, 1.0))
+    if "goal_outline" in manifest:
+        add_goal_outline(manifest["goal_outline"])
     destination = Path(manifest["out"])
     destination.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.wm.save_as_mainfile(filepath=str(destination), copy=True)
     print(f"event=place_setup_blend path={destination}", flush=True)
+
+
+def add_goal_outline(outline: dict) -> None:
+    """Display a tabletop outline and keep the goal marker's pose editable."""
+    goal = bpy.data.objects["place_t_goal"]
+    bpy.context.view_layer.update()
+    inverse = goal.matrix_world.inverted()
+    mesh = bpy.data.meshes.new("Push-T goal outline")
+    mesh.from_pydata([inverse @ Vector(point) for point in outline["vertices"]], [], outline["faces"])
+    material = bpy.data.materials.new("Push-T goal green")
+    material.diffuse_color = (*outline["color"], 1.0)
+    material.use_nodes = True
+    material.node_tree.nodes.get("Principled BSDF").inputs["Base Color"].default_value = material.diffuse_color
+    mesh.materials.append(material)
+    if goal.type == "MESH":
+        goal.data = mesh
+        goal.color = material.diffuse_color
+    else:
+        goal.empty_display_type = "PLAIN_AXES"
+        goal.empty_display_size = 0.004
+        visual = bpy.data.objects.new("place_t_goal_outline", mesh)
+        goal.users_collection[0].objects.link(visual)
+        visual.parent = goal
+        visual.color = material.diffuse_color
+    preview = bpy.data.objects.get("place_t_goal_pose")
+    if preview is not None:
+        preview.hide_set(True)
+        preview.hide_render = True
 
 
 def _empty(name: str, location: list[float], yaw: float, scale: float, display: str, size: float):

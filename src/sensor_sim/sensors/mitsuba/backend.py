@@ -18,6 +18,7 @@ from sensor_sim.scenes.artifacts import plate_tilt
 from sensor_sim.sensors.mitsuba.scene_dict import sanitize_id as _sanitize
 from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES, VARIANT
 from sensor_sim.utils.events import LOGGER
+from sensor_sim.utils.profiler import span
 
 WRIST_WIDTH = 512
 
@@ -48,7 +49,7 @@ def source_mitsuba_build(module_file: str) -> bool:
     still names ``third_party/mitsuba3`` (or a legacy ``src/mitsuba3`` path).
     """
     path = module_file.replace("\\", "/")
-    if "third_party/mitsuba3" in path or "src/mitsuba3" in path:
+    if "third_party/mitsuba3" in path or "src/mitsuba3" in path or "mitsuba-reuse-graph" in path:
         return True
     dist = Path(module_file).resolve().parent.parent / "mitsuba-3.9.1.dist-info" / "direct_url.json"
     if not dist.is_file():
@@ -196,7 +197,8 @@ def load_bound_scene(scene: dict):
 
     require_variant()
     try:
-        loaded = mi.load_dict(scene)
+        with span("mi.load_dict"):
+            loaded = mi.load_dict(scene)
     except Exception as exc:
         text = str(exc).lower()
         if "out of memory" in text or "outofmemory" in text:
@@ -236,12 +238,14 @@ def render_wrist_products(scene: dict, exr_path: Path, spp: int, seed: int) -> d
             load_bound_scene(scene)
         loaded, _params = _BOUND[id(scene)]
         mi.set_log_level(mi.LogLevel.Info)
-        raw = np.array(mi.render(loaded, spp=int(spp), seed=int(seed)))
+        with span("mi.render", spp=int(spp)):
+            raw = np.array(mi.render(loaded, spp=int(spp), seed=int(seed)))
         names = film_channel_names(loaded)
         distance = None
         if "depth.T" in names:
             distance = np.asarray(raw[:, :, names.index("depth.T")], dtype=np.float64)
-        denoised = denoise_wrist_render(loaded, raw)
+        with span("optix_denoise"):
+            denoised = denoise_wrist_render(loaded, raw)
     except MitsubaStepError:
         raise
     except Exception as exc:
@@ -249,8 +253,11 @@ def render_wrist_products(scene: dict, exr_path: Path, spp: int, seed: int) -> d
         if "out of memory" in text or "outofmemory" in text:
             raise MitsubaStepError(f"reason=mitsuba_oom detail={exc}") from exc
         raise MitsubaStepError(f"reason=mitsuba_reload_failed detail={exc}") from exc
-    Path(exr_path).parent.mkdir(parents=True, exist_ok=True)
-    mi.Bitmap(np.ascontiguousarray(denoised, dtype=np.float32), channel_names=list(CHANNEL_NAMES)).write(str(exr_path))
+    with span("exr_write"):
+        Path(exr_path).parent.mkdir(parents=True, exist_ok=True)
+        mi.Bitmap(np.ascontiguousarray(denoised, dtype=np.float32), channel_names=list(CHANNEL_NAMES)).write(
+            str(exr_path)
+        )
     LOGGER.info(
         f"event=wrist_products spp={int(spp)} seed={int(seed)} "
         f"stokes={tuple(denoised.shape)} distance={None if distance is None else tuple(distance.shape)}",
@@ -516,7 +523,8 @@ def render_rgb_products(scene: dict, spp: int, seed: int) -> dict:
         if id(scene) not in _BOUND:
             load_bound_scene(scene)
         loaded, _params = _BOUND[id(scene)]
-        raw = np.array(mi.render(loaded, spp=int(spp), seed=int(seed)))
+        with span("mi.render", spp=int(spp)):
+            raw = np.array(mi.render(loaded, spp=int(spp), seed=int(seed)))
         aov = [str(name) for name in loaded.integrator().aov_names()]
         channels = rgb_channel_map(int(raw.shape[-1]), aov)
         LOGGER.info(
@@ -593,7 +601,8 @@ def _push_pose(scene: dict, snapshot: dict) -> None:
         params["dyn_t_stem.to_world"] = mi.Transform4f(stem)
     if "dyn_t_bar.to_world" in params:
         params["dyn_t_bar.to_world"] = mi.Transform4f(bar)
-    params.update()
+    with span("params.update"):
+        params.update()
 
 
 def _hidden_cube() -> np.ndarray:

@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from sensor_sim.paths import isaac_python, repo_path, running_under_isaac, visionsim_root
+from sensor_sim.paths import isaac_python, mitsuba_py311_root, repo_path, running_under_isaac, visionsim_root
 
 
 def _query(isaac: Path, code: str) -> str:
@@ -37,11 +37,16 @@ def isaac_environment(base: dict[str, str] | None = None) -> tuple[Path, dict[st
     env["SENSOR_SIM_ISAAC_PYTHON"] = "1"
     env.setdefault("CUDA_VISIBLE_DEVICES", "0")
     env.setdefault("OMNI_KIT_ACCEPT_EULA", "YES")
-    if version == "3.11":
-        # The editable Mitsuba build is for the project's Python 3.12; under 3.11 Kit
-        # uses the matching PyPI wheel, which has no computation-graph reuse.
-        env.setdefault("SENSOR_SIM_ALLOW_WHEEL_MITSUBA", "1")
     parts = []
+    patched = mitsuba_py311_root()
+    if version == "3.11":
+        if (patched / "mitsuba" / "__init__.py").is_file():
+            # The patched fork built for 3.11 (graph reuse). It must precede Isaac's
+            # site-packages, which also hold the PyPI wheel.
+            parts.append(str(patched))
+        else:
+            # Without that build Kit uses the PyPI wheel, which has no computation-graph reuse.
+            env.setdefault("SENSOR_SIM_ALLOW_WHEEL_MITSUBA", "1")
     if site:
         parts.append(site)  # Isaac's own site-packages first (isaaclab, Kit-compatible wheels)
     parts.append(str(repo_path(".vendor", "isaaclab")))

@@ -5,8 +5,8 @@ Closed-loop robot policy learning with physically rendered versus fast sensors.
 A Franka Panda in Isaac Sim pushes a T-shaped block to a goal in three furnished
 rooms. Each control step, the wrist sensors (polarization, stereo, iToF, event
 camera, IMU) are rendered from the same physics snapshot twice: physically, with
-Mitsuba 3 and VisionSIM, and with cheap approximations. ACT policies trained on
-either stack are evaluated in closed loop, and a report compares their accuracy,
+Mitsuba 3 and VisionSIM, and with cheap approximations. ACT, Diffusion and
+SmolVLA policies trained on either stack are evaluated in closed loop, and a report compares their accuracy,
 the gain from each sensor over RGB alone, and whether the sensors keep up with
 20 Hz control.
 
@@ -64,6 +64,7 @@ experiment unless `--run-dir` is given.
 | `sensor-sim train` | train the policy for one sensor condition and stack | |
 | `sensor-sim eval` | closed-loop evaluation with a continuous sensor stream | yes |
 | `sensor-sim report` | latency, physical-vs-fast and sensor-gain tables and charts | |
+| `sensor-sim profile` | time sensors, policy forwards and chunk budgets; flamegraphs ([docs/profiling.md](docs/profiling.md)) | yes |
 | `sensor-sim publish-run` | copy a finished run to `SENSOR_SIM_RESULTS_DIR` | |
 
 Common options include `--config FILE`, repeatable `--set key=value` such as
@@ -134,7 +135,8 @@ Scene generation (Infinigen, tabletop and indoor generators, asset
 qualification), the polarization film experiments, the diffusion and SmolVLA
 policies, and the archived scripts were removed. They are at git tag
 `pre-refactor-2026-12`; their generated data is archived on the lab NAS
-(`/mnt/hologram/projects/sensor-sim/legacy/`).
+(`/mnt/hologram/projects/sensor-sim/legacy/`). Diffusion and SmolVLA were later
+restored under `src/sensor_sim/policies/` for the timing profile.
 
 | Before | Now |
 |---|---|

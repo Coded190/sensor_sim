@@ -15,6 +15,8 @@ configuration except Isaac Sim, which is installed outside the repository.
 | ``SENSOR_SIM_BLENDER``           | ``<repo>/tools/blender-4.5.9-linux-x64/blender`` | Blender binary for scene export |
 | ``SENSOR_SIM_VISIONSIM``         | ``<repo>/third_party/visionsim``         | VisionSIM source tree |
 | ``SENSOR_SIM_MITSUBA_SRC``       | ``<repo>/third_party/mitsuba3``          | patched Mitsuba source tree |
+| ``SENSOR_SIM_MITSUBA_PY311``     | ``<cache>/mitsuba-reuse-graph-cp311``    | patched Mitsuba installed for Isaac's Python 3.11 (``scripts/setup/build_mitsuba_py311.sh``) |
+| ``SENSOR_SIM_LEROBOT_PYTHON``    | ``~/moore/lerobot/.venv/bin/python``      | LeRobot interpreter for the SmolVLA worker and fine-tune |
 
 Set by the launcher, not by users:
 
@@ -85,6 +87,16 @@ def results_root() -> Path:
 def cache_root() -> Path:
     """Caches that are rebuilt on demand and never committed."""
     return _env_path("SENSOR_SIM_CACHE_DIR") or Path.home() / ".cache" / "sensor_sim"
+
+
+def mitsuba_py311_root() -> Path:
+    """``--target`` install of the patched Mitsuba wheel for Isaac's Python 3.11 (graph reuse on)."""
+    return _env_path("SENSOR_SIM_MITSUBA_PY311") or cache_root() / "mitsuba-reuse-graph-cp311"
+
+
+def lerobot_python() -> Path:
+    """Interpreter of the LeRobot environment that runs SmolVLA."""
+    return _env_path("SENSOR_SIM_LEROBOT_PYTHON") or Path.home() / "moore" / "lerobot" / ".venv" / "bin" / "python"
 
 
 def visionsim_root() -> Path:

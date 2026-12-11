@@ -1,0 +1,35 @@
+# Timing profile of place_t in kitchen1: per-sensor fast and physical generation,
+# policy forward passes (ACT, Diffusion, SmolVLA), and action-chunk consumption,
+# measured against the real-time budgets in docs/profiling.md.
+# Training is minimal: the checkpoints exist so that the forward passes run on
+# trained weights, not to reach task success.
+name: place-t-profile
+seed: 0
+scenes: [kitchen1]
+
+sim:
+  type: isaac
+robot:
+  type: franka_panda
+task:
+  type: place_t
+sensors:
+  renderer: mitsuba
+  spp: 32              # physical renders; fast renders are always 1 spp
+
+policy:
+  type: act            # train once per policy with --set policy.type=<act|diffusion>
+  condition: all
+  version: physical
+
+collect:
+  steps: 100           # one full scripted push at 20 Hz
+  episodes: 2
+train:
+  steps: 2000
+  batch_size: 8
+  lr: 1.0e-4
+eval:
+  episodes: 1
+  steps: 100
+  conditions: [all]

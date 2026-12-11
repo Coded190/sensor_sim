@@ -36,6 +36,18 @@ class PhysicsBackend(Protocol):
 
     def step(self, action: np.ndarray) -> dict: ...
 
+    def get_state(self) -> dict:
+        """Copy the state for restoration on the same initialized backend."""
+        ...
+
+    def set_state(self, state: dict) -> None:
+        """Restore a snapshot from get_state without advancing physics."""
+        ...
+
+    def close(self) -> None:
+        """Release simulator resources. Repeated calls are safe."""
+        ...
+
     def predicate_pose(self) -> dict:
         """Final object pose for the task's success predicate."""
         ...

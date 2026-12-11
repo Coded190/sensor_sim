@@ -51,6 +51,9 @@ STATS_FILE = "stats.json"
 class Policy(nn.Module):
     name: str = ""
     config: Any
+    # False for policies whose network runs in another process (e.g. SmolVLA in LeRobot);
+    # they are trained by their own script, not ``sensor-sim train``.
+    in_process: bool = True
 
     def training_chunk_size(self) -> int:
         return 8
@@ -85,6 +88,17 @@ class Policy(nn.Module):
     def predict_action_chunk(self, batch: dict[str, torch.Tensor]) -> torch.Tensor:
         """Actions in robot units, shape ``(B, chunk, action_dim)``."""
 
+    def to_model_device(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        """Move a batch to the device of the policy's weights. A no-op on CPU."""
+        try:
+            device = next(self.parameters()).device
+        except StopIteration:
+            return batch
+        return {
+            key: value.to(device, non_blocking=True) if torch.is_tensor(value) else value
+            for key, value in batch.items()
+        }
+
     def select_action(self, batch: dict[str, torch.Tensor]) -> torch.Tensor:
         return self.predict_action_chunk(batch)[:, 0]
 
@@ -110,4 +124,6 @@ class PolicyEntry:
     forwards_per_chunk: int = 1
 
 
-POLICIES: Registry[PolicyEntry] = Registry("policy", builtins=("sensor_sim.policies.act",))
+POLICIES: Registry[PolicyEntry] = Registry(
+    "policy", builtins=("sensor_sim.policies.act", "sensor_sim.policies.diffusion", "sensor_sim.policies.smolvla")
+)

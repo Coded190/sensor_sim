@@ -14,7 +14,7 @@ from pathlib import Path
 import bpy
 import numpy as np
 
-MARKERS = {"place_t_base", "place_t_t", "place_t_goal", "place_t_goal_pose"}
+MARKERS = {"place_t_base", "place_t_t", "place_t_goal", "place_t_goal_pose", "place_t_goal_outline"}
 
 
 def _role(name: str) -> str:

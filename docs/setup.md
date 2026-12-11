@@ -55,7 +55,23 @@ For an Isaac Lab source checkout, place its `source/isaaclab` directory at
 `.vendor/isaaclab` so the launcher can import the package. The project virtual
 environment targets Python 3.12. The Isaac launcher permits the Python 3.11
 Mitsuba wheel for compatibility. Computation-graph reuse requires the patched
-build.
+build. Build it for Isaac's Python once:
+
+```bash
+SENSOR_SIM_ISAAC_VENV=/path/to/isaacsim-venv scripts/setup/build_mitsuba_py311.sh
+```
+
+The script builds a cp311 wheel from `third_party/mitsuba3` and installs it,
+with `drjit==1.5.0`, into `SENSOR_SIM_MITSUBA_PY311`. The launcher puts that
+folder ahead of Isaac's site-packages. Without it, the launcher falls back to
+the PyPI wheel, which re-traces every render (about 7 s per render at 512×288).
+
+## LeRobot (SmolVLA only)
+
+SmolVLA runs in a separate LeRobot 0.5 environment, in a subprocess worker
+(`scripts/policy/smolvla_worker.py`). Point `SENSOR_SIM_LEROBOT_PYTHON` at that
+environment's interpreter. Fine-tune with
+`$SENSOR_SIM_LEROBOT_PYTHON scripts/policy/train_smolvla.py --run-dir RUN --scene kitchen1`.
 
 ## Blender
 
@@ -78,6 +94,8 @@ reference. The common ones:
 | `SENSOR_SIM_PANDA_URDF` | Panda URDF under `data/robots/` | override the Panda description |
 | `SENSOR_SIM_VISIONSIM` | `third_party/visionsim` | VisionSIM source tree |
 | `SENSOR_SIM_MITSUBA_SRC` | `third_party/mitsuba3` | Mitsuba source tree for the patch check |
+| `SENSOR_SIM_MITSUBA_PY311` | `~/.cache/sensor_sim/mitsuba-reuse-graph-cp311` | patched Mitsuba for Isaac's Python 3.11 |
+| `SENSOR_SIM_LEROBOT_PYTHON` | `~/moore/lerobot/.venv/bin/python` | LeRobot interpreter for the SmolVLA worker |
 
 ## Lab machines (CIRP lab NAS)
 

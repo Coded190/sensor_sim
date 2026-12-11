@@ -8,6 +8,7 @@
     sensor-sim train                                fit the policy on collected episodes
     sensor-sim eval                                 closed-loop evaluation with streamed sensors
     sensor-sim report                               latency, physical-vs-fast and sensor-gain tables
+    sensor-sim profile                              timing profile: spans, py-spy, torch.profiler, nsys
     sensor-sim publish-run                          copy a finished run to SENSOR_SIM_RESULTS_DIR
 
 Every command reads an experiment config (``--config``, default
@@ -31,6 +32,7 @@ DEFAULT_CONFIG = repo_path("configs", "experiments", "place-t-sensor-comparison.
 NEW_RUN = {"collect", "smoke", "sensors"}
 # Commands that step the physics backend (and may need Isaac's interpreter).
 STEPS_PHYSICS = {"collect", "smoke", "eval"}
+# ``profile`` launches its own per-pass children (under Isaac when needed).
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -64,6 +66,19 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("eval", parents=[common, policy], help="closed-loop evaluation")
     sub.add_parser("report", parents=[common], help="write the report tables and charts")
     sub.add_parser("publish-run", parents=[common], help="copy a run to SENSOR_SIM_RESULTS_DIR (no raw episodes)")
+    profile = sub.add_parser(
+        "profile", parents=[common, policy], help="time sensors, policy forwards and action consumption"
+    )
+    profile.add_argument("--policies", default="act,diffusion,smolvla", help="comma-separated policy types")
+    profile.add_argument("--tools", default="spans,torch,pyspy,nsys", help="passes to run; spans always runs")
+    profile.add_argument("--profile-steps", type=int, default=40, help="isolated-phase control steps")
+    profile.add_argument("--sense-every", type=int, default=4, help="measure both stacks every N control steps")
+    profile.add_argument("--forward-repeats", type=int, default=10, help="forward passes per policy and stack")
+    profile.add_argument("--closed-loop-steps", type=int, default=40, help="control steps per closed-loop run")
+    profile.add_argument("--warmup", type=int, default=2, help="sensed snapshots before recording")
+    profile.add_argument("--device", default="cuda")
+    profile.add_argument("--report-only", action="store_true", help="only rebuild the charts from saved passes")
+    profile.add_argument("--inner", help=argparse.SUPPRESS)
     return parser
 
 
@@ -180,6 +195,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "list":
         return _list()
+    if args.command == "profile" and not args.inner:
+        return _profile_driver(args, argv)
 
     from sensor_sim.utils.events import configure_logging
 
@@ -264,9 +281,70 @@ def main(argv: list[str] | None = None) -> int:
                 from sensor_sim.eval.evaluate import evaluate
 
                 evaluate(config, run, scene)
+            elif args.command == "profile":
+                from sensor_sim.eval.profile import run_pass
+
+                run_pass(config, run, scene, args.inner, _profile_options(args))
     for checkpoint in checkpoints:
         shutil.copyfile(run_dir / "run.json", checkpoint / "run.json")
     return 0
+
+
+def _profile_options(args):
+    from sensor_sim.eval.profile import ProfileOptions
+
+    return ProfileOptions(
+        policies=tuple(part for part in args.policies.split(",") if part),
+        tools=tuple(part for part in args.tools.split(",") if part),
+        steps=int(args.profile_steps),
+        sense_every=int(args.sense_every),
+        forward_repeats=int(args.forward_repeats),
+        closed_loop_steps=int(args.closed_loop_steps),
+        warmup=int(args.warmup),
+        device=args.device,
+    )
+
+
+def _profile_driver(args, argv: list[str]) -> int:
+    """Run each pass in its own process (under Isaac, py-spy or nsys as needed), then write the report."""
+    from sensor_sim.config import to_dict
+    from sensor_sim.eval.profile import drive_passes
+    from sensor_sim.eval.profile_report import write_profile_report
+    from sensor_sim.runs import RunLayout
+    from sensor_sim.utils.events import configure_logging
+    from sensor_sim.utils.run_metadata import RunRecord
+
+    configure_logging(args.log_level)
+    config = _config(args)
+    run_dir = _run_dir(args, config)
+    _save_run_config(run_dir, config)
+    run = RunLayout(run_dir)
+    print(f"event=run_dir path={run_dir}", flush=True)
+    options = _profile_options(args)
+    base = [token for token in argv if token not in ("--report-only",)]
+    # The child gets the same options; --run-dir and --scenes are set per child.
+    base = _drop_option(_drop_option(base, "--run-dir"), "--scenes")
+    with RunRecord(run_dir, "profile", to_dict(config), config.seed):
+        for scene in config.scenes:
+            if not args.report_only:
+                drive_passes(config, run, scene, options, base)
+            write_profile_report(config, run, scene, options)
+    return 0
+
+
+def _drop_option(argv: list[str], name: str) -> list[str]:
+    out, skip = [], False
+    for token in argv:
+        if skip:
+            skip = False
+            continue
+        if token == name:
+            skip = True
+            continue
+        if token.startswith(name + "="):
+            continue
+        out.append(token)
+    return out
 
 
 def entry() -> None:

@@ -49,6 +49,8 @@ def build_setup(scene: str) -> Path:
     """Write ``setup.blend``: ``room.blend`` plus the arm, the T and the marker empties."""
     from sensor_sim.robots.franka.placement import base_matrix
     from sensor_sim.robots.franka.spec import PANDA_URDF, load_panda
+    from sensor_sim.scenes.goal_outline import GOAL_OUTLINE_COLOR, goal_outline
+    from sensor_sim.scenes.layout import load_obj
     from sensor_sim.scenes.placement import placement_path
     from sensor_sim.scenes.preview_geometry import arm_triangles, t_triangles, write_obj
 
@@ -85,6 +87,15 @@ def build_setup(scene: str) -> Path:
         "tee_obj": str(tee),
         "out": str(out),
     }
+    if "goal_outline_surface_z_m" in record:
+        vertices, faces = load_obj(tee)
+        outline = goal_outline(record, {"vertices": vertices - vertices.mean(axis=0), "faces": faces})
+        if outline is not None:
+            manifest["goal_outline"] = {
+                "vertices": outline["vertices"].tolist(),
+                "faces": outline["faces"],
+                "color": GOAL_OUTLINE_COLOR,
+            }
     manifest_path = mesh_dir / "manifest.json"
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
