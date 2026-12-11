@@ -111,6 +111,7 @@ def _infer(request: dict) -> dict:
 
 
 def _profile(request: dict) -> dict:
+    from torch._C._profiler import _ExperimentalConfig
     from torch.profiler import ProfilerActivity, profile, record_function, schedule
 
     batch = _batch(request["path"])
@@ -125,6 +126,8 @@ def _profile(request: dict) -> dict:
         record_shapes=True,
         profile_memory=True,
         with_stack=True,
+        # export_stacks writes an empty file without verbose stacks.
+        experimental_config=_ExperimentalConfig(verbose=True),
     ) as prof:
         for _ in range(repeats):
             with record_function("smolvla/forward"):

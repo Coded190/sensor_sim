@@ -36,7 +36,7 @@ SENSOR_LABEL = {
     "itof": "iToF",
     "events": "Events",
     "imu": "IMU",
-    "rgb": "RGB\n(1-spp beauty)",
+    "rgb": "RGB\n(S0 image)",
 }
 # Sensors each policy reads (its training condition).
 POLICY_SENSORS = {"act": SENSORS, "diffusion": SENSORS, "smolvla": ("rgb",)}
@@ -310,18 +310,36 @@ def _budget_lines(axis, lines: list[tuple[float, str]], *, horizontal: bool = Tr
             )
         else:
             axis.axvline(value, color=INK_2, linewidth=0.9, linestyle=(0, (4, 3)), zorder=1)
-            axis.annotate(
-                label,
-                xy=(value, 1.0),
-                xycoords=("data", "axes fraction"),
-                xytext=(3, -3),
-                textcoords="offset points",
-                va="top",
-                ha="left",
-                fontsize=7,
-                color=INK_2,
-                rotation=90,
-            )
+    if horizontal or not lines:
+        return
+    # Vertical lines: labels go in an empty band above the bars, never across them.
+    # Lines close together step through three label rows.
+    low, high = axis.get_ylim()
+    if axis.yaxis_inverted():
+        axis.set_ylim(low + 0.3 * (low - high), high)
+    else:
+        axis.set_ylim(low, high + 0.3 * (high - low))
+    log = axis.get_xscale() == "log"
+    largest = max(value for value, _label in lines)
+    row, previous = 0, None
+    for value, label in sorted(lines):
+        close = previous is not None and (
+            value / previous < 3.0 if log and previous > 0 else value - previous < 0.2 * largest
+        )
+        row = (row + 1) % 3 if close else 0
+        previous = value
+        axis.annotate(
+            label,
+            xy=(value, 0.985 - 0.07 * row),
+            xycoords=("data", "axes fraction"),
+            xytext=(3, 0),
+            textcoords="offset points",
+            va="top",
+            ha="left",
+            fontsize=7,
+            color=INK_2,
+            bbox=LABEL_BOX,
+        )
 
 
 def _multiple(value: float) -> str:
@@ -391,7 +409,7 @@ def chart_sensor_gap(sensors: dict, out: Path, spp: int) -> Path:
     _caption(
         figure,
         "Isolated phase: each stage runs alone with CUDA synchronized. Sensor time = its Mitsuba renders "
-        "+ its encode (VisionSIM or analytic). RGB = 1-spp beauty render + resize. IMU has no render.",
+        "+ its encode (VisionSIM or analytic). RGB = the stack's S0 image (fast 1 spp, physical 32 spp) + resize. IMU has no render.",
     )
     figure.tight_layout(rect=(0, 0.05, 0.93, 1))
     path = out / "sensor_gap.png"
@@ -534,7 +552,8 @@ def chart_chunk_budget(gaps: dict, sensors: dict, out: Path) -> list[Path]:
             ncols=4,
         )
         axis.grid(axis="y", visible=False)
-        axis.set_xlim(left=max(1e-3, axis.get_xlim()[0]), right=axis.get_xlim()[1] * 3)
+        # Bars start at zero; a fixed 1 ms floor keeps a short first segment visible on the log axis.
+        axis.set_xlim(left=1e-3, right=axis.get_xlim()[1] * 3)
         _caption(
             figure,
             f"Ta = {action_steps_for_policy(policy)} actions at {CONTROL_HZ} Hz. Sensors render serially on one GPU. "
@@ -742,6 +761,7 @@ def chart_timeline(closed_loop_dir: Path, out: Path) -> Path | None:
         ("other_sensors_physical", "other renders", PHYSICAL),
         ("stereo_fast", "stereo renders", FAST),
         ("other_sensors_fast", "other renders", FAST),
+        ("sensor_encode", "encode + pack (CPU)", PHYSICAL if record.get("version") == "physical" else FAST),
     ]
     present = {row["lane"] for row in timeline["intervals"]}
     lanes = [lane for lane in lanes if lane[0] in present]
@@ -772,8 +792,8 @@ def chart_timeline(closed_loop_dir: Path, out: Path) -> Path | None:
     axis.grid(axis="y", visible=False)
     _caption(
         figure,
-        "Gray: the arm has no action to play (waiting for a complete observation and a new chunk). "
-        "Real time would need every 50 ms action slot filled back-to-back.",
+        "Gray: no action is executing for longer than one 50 ms slot. The main loop is rendering, encoding, "
+        "or running the policy instead. Real time needs every 50 ms action slot filled back-to-back.",
     )
     figure.tight_layout(rect=(0, 0.06, 1, 1))
     path = out / f"realtime_timeline_{record['policy']}_{record['version']}.png"
@@ -814,7 +834,13 @@ def chart_realtime(closed: dict, out: Path) -> Path | None:
     _budget_lines(axis, [(1.0 / CONTROL_HZ, "real time: 50 ms")], horizontal=False)
     axis.grid(axis="y", visible=False)
     axis.set_xlim(right=axis.get_xlim()[1] * 4)
-    figure.tight_layout()
+    _caption(
+        figure,
+        "Each step = Isaac env.step (25 physics ticks) + the stream's renders and encodes + the policy. "
+        "env.step alone exceeds 50 ms here, so this is simulator throughput; the chunk-budget charts isolate "
+        "the sensing gap.",
+    )
+    figure.tight_layout(rect=(0, 0.1, 1, 1))
     path = out / "realtime_closed_loop.png"
     figure.savefig(path)
     plt.close(figure)
@@ -856,7 +882,12 @@ def chart_gpu_timeline(nsys_dir: Path, out: Path) -> tuple[Path | None, dict]:
     stage_ranges = []
     for row in ranges:
         name = str(row[r_name])
-        parts = name.split("/")
+        # nsys prefixes the NVTX domain (":" for the default one). Dr.Jit ranges use their own domain.
+        domain, _, name = name.rpartition(":") if ":" in name else ("", "", name)
+        if domain:
+            continue
+        # Closed-loop sensing nests under the stall it causes; group it with isolated sensing.
+        parts = [part for part in name.split("/") if part != "wait_for_observation"]
         if len(parts) < 2 or parts[0] != "control_step":
             continue
         if parts[1] == "sense" and len(parts) >= 4:
@@ -1097,7 +1128,7 @@ def summary_markdown(record: dict) -> str:
 
             multiple = f"{physical['median_s'] / b['T_step_s']:.1f}×" if physical.get("median_s") is not None else "n/a"
             lines.append(
-                f"| {SENSOR_LABEL.get(name, name)} | {cell(fast, 'median_s')} | {cell(fast, 'p95_s')} | "
+                f"| {SENSOR_LABEL.get(name, name).replace(chr(10), ' ')} | {cell(fast, 'median_s')} | {cell(fast, 'p95_s')} | "
                 f"{cell(physical, 'median_s')} | {cell(physical, 'p95_s')} | {multiple} |"
             )
         lines.append("")

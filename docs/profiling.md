@@ -49,6 +49,12 @@ Gap metrics:
 - **Budget multiple**: `T_sense(s, physical) / T_step` and `/ T_chunk`. The charts label each bar with this multiple, e.g. "×12".
 - **Closed loop**: observation age, replan stall, and real-time factor (`sim time / wall time`). These come from the streamed eval loop.
 
+The isolated phase answers the real-time question. In the closed loop, Isaac's
+`env.step` takes about 1 s per 50 ms step on this machine. Sensing then
+finishes during the slow physics step, so the replan stall looks small even
+when sensing exceeds `T_chunk`. Read the closed-loop charts as simulator
+throughput, and the chunk-budget charts as the sensing gap.
+
 Published deployment rates are drawn as reference lines only. They are not
 pass/fail criteria, and they were measured on other hardware.
 
@@ -94,8 +100,8 @@ These files are written to `<run>/report/profile/`.
 | `sensor_gap.png` | fast vs. physical time per sensor on a log axis, with `T_phys`, `T_fwd_budget`, `T_step` and `T_chunk` lines and the budget multiple on each bar |
 | `policy_forward.png` | forward time per policy and observation stack against the 50 ms budget |
 | `chunk_budget_<policy>.png` | sense + obs + forward for the RGB-only, fast and physical stacks against `T_chunk` and the published references |
-| `realtime_timeline_<policy>_<version>.png` | closed-loop Gantt chart: action consumption, sensing and policy, with stalls shaded |
-| `realtime_closed_loop.png` | one chunk cycle per policy and stack on a shared time axis |
+| `realtime_timeline_<policy>_<version>.png` | closed-loop Gantt chart: lanes for `env.step`, policy, renders, and encode + pack (CPU). Gray marks wall time with no action executing |
+| `realtime_closed_loop.png` | median wall time per 50 ms control step, per policy and stack |
 | `flame_isolated_all.png`, `flame_<policy>_<version>.png`, `pyspy_flame.png`, `torch_flame_*.png` | icicle flamegraphs. Width is time and depth is the call stack |
 | `gpu_timeline.png` | kernel intervals from nsys, colored by the NVTX range they ran under |
 | `budgets.json`, `profile_summary.json`, `profile_summary.md` | every number behind the charts |

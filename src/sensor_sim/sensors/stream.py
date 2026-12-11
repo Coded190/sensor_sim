@@ -264,6 +264,9 @@ class SensorStream:
     def _publish(self) -> ObsPacket:
         assert self._in_flight is not None
         flight = self._in_flight
+        from sensor_sim.utils.timeline import timeline
+
+        encode_started = time.perf_counter()
         with span("sense"):
             pair = finalize_pair(
                 self.session,
@@ -273,6 +276,17 @@ class SensorStream:
                 versions=flight.versions,
             )
         ready = time.perf_counter()
+        recorder = timeline()
+        if recorder is not None:
+            # Encodes (VisionSIM, analytic) and the pack run here, on the caller's thread.
+            recorder.add(
+                "sensor_encode",
+                "finalize_pair",
+                encode_started,
+                ready,
+                snapshot_id=flight.packet.get("snapshot_id"),
+                versions=",".join(flight.versions),
+            )
         sensor_seconds = dict(pair.get("sensor_seconds") or {})
         produce_s = float(max(sensor_seconds.values())) if sensor_seconds else 0.0
         # Same-snapshot sync gate: every modality must share this snapshot_id.

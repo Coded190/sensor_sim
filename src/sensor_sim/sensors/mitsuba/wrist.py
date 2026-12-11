@@ -45,6 +45,7 @@ class MitsubaWrist:
             load_kitchen_scene,
             render_rgb_products,
             render_wrist_products,
+            rgb_integrator,
         )
 
         self.stereo_policy_res = bool(stereo_policy_res)
@@ -85,13 +86,10 @@ class MitsubaWrist:
                 }
                 for render_scene in (self.scene, self.rgb_scene, self.rgb_scene_right, self.rgb_scene_fast):
                     render_scene["goal_outline"] = marking
-        path_integrator = {"type": "path"}
-        integrator = {"type": "aov", "aovs": "depth:depth,albedo:albedo", "integrator": path_integrator}
-        if self.scene.get("integrator", {}).get("reuse_graph"):
-            integrator["reuse_graph"] = True
-        self.rgb_scene["integrator"] = integrator
-        self.rgb_scene_right["integrator"] = dict(integrator)
-        self.rgb_scene_fast["integrator"] = dict(integrator)
+        reuse = bool(self.scene.get("integrator", {}).get("reuse_graph"))
+        # Each scene gets its own dicts: a loaded integrator keeps one recorded graph.
+        for render_scene in (self.rgb_scene, self.rgb_scene_right, self.rgb_scene_fast):
+            render_scene["integrator"] = rgb_integrator(reuse)
         if self.stereo_policy_res:
             self._policy_res_film(self.rgb_scene)
             self._policy_res_film(self.rgb_scene_right)

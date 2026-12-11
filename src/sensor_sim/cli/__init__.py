@@ -78,6 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
     profile.add_argument("--closed-loop-steps", type=int, default=40, help="control steps per closed-loop run")
     profile.add_argument("--warmup", type=int, default=2, help="sensed snapshots before recording")
     profile.add_argument("--device", default="cuda")
+    profile.add_argument("--fresh", action="store_true", help="rerun spans-pass phases that already finished")
     profile.add_argument("--report-only", action="store_true", help="only rebuild the charts from saved passes")
     profile.add_argument("--inner", help=argparse.SUPPRESS)
     return parser
@@ -303,6 +304,7 @@ def _profile_options(args):
         closed_loop_steps=int(args.closed_loop_steps),
         warmup=int(args.warmup),
         device=args.device,
+        resume=not args.fresh,
     )
 
 

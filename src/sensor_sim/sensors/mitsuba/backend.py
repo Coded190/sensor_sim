@@ -476,16 +476,28 @@ def install_tee_mesh(scene: dict, obj_path: Path) -> None:
     LOGGER.info(f"event=mitsuba_t mesh={obj_path} instance=dyn_t_stem")
 
 
+def rgb_integrator(reuse_graph: bool) -> dict:
+    """Path tracing plus depth and albedo AOVs.
+
+    ``AOVIntegrator::render`` renders its inner integrator with that
+    integrator's own ``render`` before the AOV pass, so the inner path tracer
+    needs ``reuse_graph`` too. Without it every call re-traces the path kernel
+    (about 6 s for kitchen1) and only the cheap AOV pass is replayed.
+    """
+    path: dict = {"type": "path"}
+    integrator: dict = {"type": "aov", "aovs": "depth:depth,albedo:albedo", "integrator": path}
+    if reuse_graph:
+        path["reuse_graph"] = True
+        integrator["reuse_graph"] = True
+    return integrator
+
+
 def clone_rgb_scene(scene: dict) -> dict:
     """A path-traced copy. Stereo, iToF, and events render this scene, not the Stokes film."""
     import copy
 
     cloned = copy.deepcopy(scene)
-    path = {"type": "path"}
-    integrator = {"type": "aov", "aovs": "depth:depth,albedo:albedo", "integrator": path}
-    if scene.get("integrator", {}).get("reuse_graph"):
-        integrator["reuse_graph"] = True
-    cloned["integrator"] = integrator
+    cloned["integrator"] = rgb_integrator(bool(scene.get("integrator", {}).get("reuse_graph")))
     if id(scene) in _TEE_MESH:
         _TEE_MESH.add(id(cloned))
     return cloned

@@ -70,6 +70,7 @@ class ProfileOptions:
     warmup: int = 2  # sensed snapshots before recording (graph record, cuDNN autotune)
     device: str = "cuda"
     pyspy_rate: int = 100
+    resume: bool = True  # skip spans-pass phases whose output already exists
     extra: dict = field(default_factory=dict)
 
     def to_args(self) -> list[str]:
@@ -88,6 +89,7 @@ class ProfileOptions:
             str(self.warmup),
             "--device",
             self.device,
+            *([] if self.resume else ["--fresh"]),
         ]
 
 
@@ -371,6 +373,7 @@ def run_closed_loop(config, run, scene, env, policy, version: str, steps: int, o
 def run_torch(config, run, scene, env, policies, out: Path, raw: Path) -> dict:
     """torch.profiler over the forward passes of each policy, on one measured snapshot per stack."""
     import torch
+    from torch._C._profiler import _ExperimentalConfig
     from torch.profiler import ProfilerActivity, profile, schedule
 
     from sensor_sim.envs.factory import make_sensor_session
@@ -405,6 +408,8 @@ def run_torch(config, run, scene, env, policies, out: Path, raw: Path) -> dict:
                     record_shapes=True,
                     profile_memory=True,
                     with_stack=True,
+                    # export_stacks writes an empty file without verbose stacks.
+                    experimental_config=_ExperimentalConfig(verbose=True),
                 ) as prof:
                     for _ in range(TORCH_PROFILE_STEPS):
                         _forward(policy, packet, pair[version], version)
@@ -451,9 +456,19 @@ def run_pass(config: ExperimentConfig, run: RunLayout, scene: str, name: str, op
         policies = load_profile_policies(config, run, scene, options)
         try:
             if name == "spans":
-                run_isolated(config, run, scene, env, policies, options, options.steps, out)
+                if _done(options, out / "isolated.json"):
+                    event_line("profile_phase_skip", phase="isolated", reason="output_exists")
+                else:
+                    run_isolated(config, run, scene, env, policies, options, options.steps, out)
                 for policy in policies:
                     for version in VERSIONS:
+                        if _done(options, out / f"closed_loop_{policy.name}_{version}" / "closed_loop.json"):
+                            event_line(
+                                "profile_phase_skip",
+                                phase=f"closed_loop_{policy.name}_{version}",
+                                reason="output_exists",
+                            )
+                            continue
                         run_closed_loop(config, run, scene, env, policy, version, options.closed_loop_steps, out)
             elif name == "torch":
                 run_torch(config, run, scene, env, policies, out, raw / "torch")
@@ -474,6 +489,11 @@ def run_pass(config: ExperimentConfig, run: RunLayout, scene: str, name: str, op
     summary["finished"] = time.time()
     (out / "pass.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return summary
+
+
+def _done(options: ProfileOptions, path: Path) -> bool:
+    """A phase is complete once its final JSON exists; it is written last."""
+    return options.resume and path.is_file()
 
 
 def _versions() -> dict:
@@ -562,7 +582,8 @@ def drive_passes(config: ExperimentConfig, run: RunLayout, scene: str, options: 
             ]
         event_line("profile_pass_start", name=name, command=" ".join(command[:6]))
         started = time.perf_counter()
-        with log.open("w", encoding="utf-8") as handle:
+        # Append, so a resumed pass keeps the log of the phases it skips.
+        with log.open("a" if options.resume else "w", encoding="utf-8") as handle:
             completed = subprocess.run(command, env=env, stdout=handle, stderr=subprocess.STDOUT, check=False)
         seconds = time.perf_counter() - started
         status = "ok" if completed.returncode == 0 else f"exit_{completed.returncode}"
@@ -577,7 +598,11 @@ def drive_passes(config: ExperimentConfig, run: RunLayout, scene: str, options: 
             _nsys_stats(raw / "nsys")
         results[name] = {"status": status, "seconds": seconds, "log": str(log)}
         event_line("profile_pass_done", name=name, status=status, seconds=seconds)
-    (root / "passes.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    passes = root / "passes.json"
+    if options.resume and passes.is_file():
+        # A partial rerun (e.g. --tools spans) keeps the status of passes it did not run.
+        results = {**json.loads(passes.read_text(encoding="utf-8")), **results}
+    passes.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
     return results
 
 

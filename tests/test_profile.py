@@ -216,3 +216,26 @@ def test_profile_phases_and_report_on_the_fake_backend(tmp_path, monkeypatch):
         assert (report / name).is_file(), name
     assert (report / "realtime_timeline_act_fast.png").is_file()
     assert "Sync stall" in (report / "profile_summary.md").read_text()
+
+
+def test_resume_skips_phases_whose_output_exists(tmp_path):
+    from sensor_sim.eval.profile import ProfileOptions, _done
+
+    finished = tmp_path / "isolated.json"
+    assert not _done(ProfileOptions(), finished)
+    finished.write_text("{}\n", encoding="utf-8")
+    assert _done(ProfileOptions(), finished)
+    assert not _done(ProfileOptions(resume=False), finished)
+    assert "--fresh" in ProfileOptions(resume=False).to_args()
+    assert "--fresh" not in ProfileOptions().to_args()
+
+
+def test_rgb_integrator_replays_the_inner_path_tracer():
+    # AOVIntegrator renders its inner integrator separately; without reuse_graph there,
+    # every RGB render re-traces the path kernel.
+    from sensor_sim.sensors.mitsuba.backend import rgb_integrator
+
+    reused = rgb_integrator(True)
+    assert reused["reuse_graph"] and reused["integrator"]["reuse_graph"]
+    plain = rgb_integrator(False)
+    assert "reuse_graph" not in plain and "reuse_graph" not in plain["integrator"]
