@@ -50,7 +50,7 @@ def build_setup(scene: str) -> Path:
     from sensor_sim.robots.franka.placement import base_matrix
     from sensor_sim.robots.franka.spec import PANDA_URDF, load_panda
     from sensor_sim.scenes.goal_outline import GOAL_OUTLINE_COLOR, goal_outline
-    from sensor_sim.scenes.layout import load_obj
+    from sensor_sim.scenes.layout import load_obj, tee_local_vertices
     from sensor_sim.scenes.placement import placement_path
     from sensor_sim.scenes.preview_geometry import arm_triangles, t_triangles, write_obj
 
@@ -89,7 +89,8 @@ def build_setup(scene: str) -> Path:
     }
     if "goal_outline_surface_z_m" in record:
         vertices, faces = load_obj(tee)
-        outline = goal_outline(record, {"vertices": vertices - vertices.mean(axis=0), "faces": faces})
+        local = tee_local_vertices(vertices, manifest["tee"], float(manifest["goal_yaw"]))
+        outline = goal_outline(record, {"vertices": local, "faces": faces})
         if outline is not None:
             manifest["goal_outline"] = {
                 "vertices": outline["vertices"].tolist(),

@@ -77,31 +77,93 @@ def link_poses(model: RobotModel, joints: np.ndarray, base: np.ndarray) -> dict[
     return link_transforms_ready(model, positions, np.asarray(base, dtype=np.float64))
 
 
+# The hand points its +Z (the fingers) straight down. Position-only IK let the
+# kitchen1 hand drift from leaning 39 deg toward the goal to leaning 39 deg
+# back over the T, so the descending fingers pried the T up instead of
+# landing behind it. Each call turns the axis at most this far toward down.
+TILT_STEP_RAD = 0.1
+
+
+# A vertical hand needs more elbow bend than a tilted one. Flying kitchen1's
+# start altitude with the hand forced down straightened the elbow to -0.27 rad
+# and the solve stalled 92 mm short. Tilt fully while panda_joint4 is bent
+# past ELBOW_TILT_FULL_RAD, hold the current axis past ELBOW_TILT_STOP_RAD.
+ELBOW_TILT_FULL_RAD = -1.2
+
+
+ELBOW_TILT_STOP_RAD = -0.9
+
+
+def _toward_down(axis: np.ndarray, max_angle: float) -> np.ndarray:
+    """Unit vector at most ``max_angle`` from ``axis`` on the arc to world -Z."""
+    down = np.array([0.0, 0.0, -1.0])
+    axis = axis / float(np.linalg.norm(axis))
+    angle = float(np.arccos(np.clip(axis @ down, -1.0, 1.0)))
+    if angle <= max_angle:
+        return down
+    side = down - (axis @ down) * axis
+    norm = float(np.linalg.norm(side))
+    if norm < 1e-9:
+        side = np.cross(axis, np.array([1.0, 0.0, 0.0]))
+        norm = float(np.linalg.norm(side))
+    side /= norm
+    return np.cos(max_angle) * axis + np.sin(max_angle) * side
+
+
+def _tangent_basis(axis: np.ndarray) -> np.ndarray:
+    """Two unit rows spanning the plane normal to ``axis``."""
+    axis = axis / float(np.linalg.norm(axis))
+    helper = np.array([1.0, 0.0, 0.0]) if abs(axis[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    first = np.cross(axis, helper)
+    first /= float(np.linalg.norm(first))
+    return np.stack([first, np.cross(axis, first)])
+
+
+def _damped_pinv(matrix: np.ndarray, damping: float = 1e-3) -> np.ndarray:
+    rows = matrix.shape[0]
+    return matrix.T @ np.linalg.inv(matrix @ matrix.T + damping * np.eye(rows))
+
+
 def integrate_action(model: RobotModel, joints: np.ndarray, base: np.ndarray, action: np.ndarray) -> np.ndarray:
     """Seven joint targets. The hand origin moves by ``action[:3]``.
 
-    Yaw is applied after the position solve, on ``panda_joint7``. Twelve
-    damped least-squares steps. The seed is the current joint vector.
+    Position is the primary task. In its null space the hand +Z turns toward
+    straight down by at most ``TILT_STEP_RAD``, less as the elbow opens, so
+    the tilt never costs position. Yaw is applied after the solve, on ``panda_joint7``, whose axis
+    is the hand +Z. Twelve damped least-squares steps seeded from ``joints``.
     """
     command = np.asarray(action, dtype=np.float64).reshape(5)
     current = np.asarray(joints, dtype=np.float64).reshape(7).copy()
     lower, upper = _limits(model)
     current = np.clip(current, lower + 1e-4, upper - 1e-4)
-    target = hand_pose(model, current, base)[:3, 3] + command[:3]
+    start = hand_pose(model, current, base)
+    target = start[:3, 3] + command[:3]
+    bend = (ELBOW_TILT_STOP_RAD - float(current[3])) / (ELBOW_TILT_STOP_RAD - ELBOW_TILT_FULL_RAD)
+    axis_target = _toward_down(start[:3, 2], TILT_STEP_RAD * float(np.clip(bend, 0.0, 1.0)))
     for _ in range(12):
-        origin = hand_pose(model, current, base)[:3, 3]
-        error = target - origin
-        if float(np.linalg.norm(error)) < 1e-4:
+        pose = hand_pose(model, current, base)
+        position_error = target - pose[:3, 3]
+        axis_error = axis_target - pose[:3, 2]
+        if float(np.linalg.norm(position_error)) < 1e-4 and float(np.linalg.norm(axis_error)) < 1e-3:
             break
-        jacobian = np.zeros((3, 7), dtype=np.float64)
+        position_jacobian = np.zeros((3, 7), dtype=np.float64)
+        axis_jacobian = np.zeros((3, 7), dtype=np.float64)
         for index in range(7):
             step = np.zeros(7, dtype=np.float64)
             step[index] = 1e-4
-            moved = hand_pose(model, np.clip(current + step, lower, upper), base)[:3, 3]
-            jacobian[:, index] = (moved - origin) / 1e-4
-        damp = 1e-3 * np.eye(3)
-        update = jacobian.T @ np.linalg.solve(jacobian @ jacobian.T + damp, error)
-        current = np.clip(current + 0.5 * update, lower + 1e-4, upper - 1e-4)
+            moved = hand_pose(model, np.clip(current + step, lower, upper), base)
+            position_jacobian[:, index] = (moved[:3, 3] - pose[:3, 3]) / 1e-4
+            axis_jacobian[:, index] = (moved[:3, 2] - pose[:3, 2]) / 1e-4
+        position_pinv = _damped_pinv(position_jacobian)
+        primary = position_pinv @ position_error
+        null = np.eye(7) - position_pinv @ position_jacobian
+        # A unit axis only moves in the plane normal to itself. Solving in all
+        # three components amplified the null direction and the solve jumped.
+        tangent = _tangent_basis(pose[:3, 2])
+        tilt_jacobian = tangent @ axis_jacobian @ null
+        tilt_error = tangent @ (axis_error - axis_jacobian @ primary)
+        secondary = null @ _damped_pinv(tilt_jacobian, 1e-2) @ tilt_error
+        current = np.clip(current + 0.5 * (primary + secondary), lower + 1e-4, upper - 1e-4)
     current[6] = float(np.clip(current[6] + command[3], lower[6] + 1e-4, upper[6] - 1e-4))
     return current
 

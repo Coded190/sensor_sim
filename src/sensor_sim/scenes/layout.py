@@ -26,20 +26,40 @@ def load_obj(path: Path) -> tuple[np.ndarray, list[list[int]]]:
     return np.asarray(vertices, dtype=np.float64), faces
 
 
+def tee_local_vertices(vertices: np.ndarray, center, yaw: float) -> np.ndarray:
+    """Undo the setup pose ``build_setup`` baked into ``tee.obj``.
+
+    ``tee.obj`` is ``t_triangles(center, yaw)`` in world. ``setup.blend``
+    parents it to ``place_t_t`` with the inverse of that pose, so Blender
+    shows the T at the empty's pose. Runtime posing by the empty's yaw needs
+    vertices in the T's own frame, or the yaw is applied twice.
+    """
+    cosine, sine = float(np.cos(yaw)), float(np.sin(yaw))
+    inverse = np.array([[cosine, sine, 0.0], [-sine, cosine, 0.0], [0.0, 0.0, 1.0]])
+    return (np.asarray(vertices, dtype=np.float64) - np.asarray(center, dtype=np.float64)) @ inverse.T
+
+
 def load_setup_tee(root: Path, scene: str) -> dict:
-    """Centered ``tee.obj`` posed at the blend empty ``place_t_t``."""
+    """``tee.obj`` in the T's own frame, posed at the blend empty ``place_t_t``."""
     folder = Path(root) / "scenes" / scene / "layout_mesh"
     path = folder / "tee.obj"
-    if not path.is_file():
-        raise ClosedLoopError(f"reason=scene_bundle_missing path={path}")
+    manifest_path = folder / "manifest.json"
+    for required in (path, manifest_path):
+        if not required.is_file():
+            raise ClosedLoopError(f"reason=scene_bundle_missing path={required}")
     vertices, faces = load_obj(path)
-    centroid = vertices.mean(axis=0)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    # build_setup wrote tee.obj at the place_t_t empty's setup pose: manifest
+    # "tee" and "goal_yaw". The empty may have been moved since.
+    setup_center = np.asarray(manifest["tee"], dtype=np.float64)
+    setup_yaw = float(manifest["goal_yaw"])
     empties = json.loads((folder / "empties.json").read_text(encoding="utf-8"))
     place = empties["place_t_t"]
     return {
-        "vertices": vertices - centroid,
+        "vertices": tee_local_vertices(vertices, setup_center, setup_yaw),
         "faces": faces,
-        "file_centroid": centroid,
+        "setup_center": setup_center,
+        "setup_yaw": setup_yaw,
         "position": np.asarray(place["location"], dtype=np.float64),
         "yaw": float(place["yaw"]),
         "path": path,

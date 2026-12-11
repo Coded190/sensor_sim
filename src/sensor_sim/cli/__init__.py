@@ -20,6 +20,7 @@ directory under ``SENSOR_SIM_OUTPUT_DIR`` (default ``outputs/``).
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -349,13 +350,15 @@ def _drop_option(argv: list[str], name: str) -> list[str]:
 
 def entry() -> None:
     """Console-script entry point: expected failures print ``reason=...`` and exit non-zero."""
+    import traceback
+
     from sensor_sim.config import ConfigError
     from sensor_sim.errors import ClosedLoopError
     from sensor_sim.scenes.placement import PlacementError
     from sensor_sim.utils.registry import RegistryError
 
     try:
-        sys.exit(main())
+        code = int(main() or 0)
     except (
         ClosedLoopError,
         PlacementError,
@@ -365,4 +368,17 @@ def entry() -> None:
         NotImplementedError,
     ) as exc:
         print(f"error: {exc}", file=sys.stderr, flush=True)
-        sys.exit(1)
+        code = 1
+    except Exception:
+        traceback.print_exc()
+        code = 1
+    if code != 0:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        from sensor_sim.cli.launch import in_isaac
+
+        if in_isaac():
+            # Kit's shutdown ended the process with status 0 after a smoke
+            # traceback, so make reported a crash as a pass. Skip it on failure.
+            os._exit(code)
+    sys.exit(code)

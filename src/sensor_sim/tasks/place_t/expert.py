@@ -38,13 +38,20 @@ def expert_chunk(goal: list[float], base: list[float], yaw: float) -> torch.Tens
 PINCH_OFFSET_M = 0.1123
 
 
-# Park 1 mm outside the convex hull along the push axis. The old fixed 4 cm
-# left a 1.5 cm air gap on kitchen1, so the fingers never touched the T.
-PARK_CLEARANCE_M = 0.001
+# Closed fingertips reach this far from the pinch point in the hand plane:
+# the bottom 5 mm of collision/finger.stl spans +-8.8 mm along hand X and
+# 0..16.5 mm along hand Y per finger. The hand yaw is not fixed at park, so
+# the park standoff uses the larger extent.
+FINGER_TIP_HALF_M = 0.0165
 
 
-# Drive this far past the outer face once parked, so the finger meshes overlap
-# the convex hull instead of stopping on the geometric pinch point.
+# Gap between the finger surface and the T's back face at park. With the old
+# 1 mm from the pinch point, the fingers came down on the T's top face.
+PARK_CLEARANCE_M = 0.003
+
+
+# Drive the pinch this far toward the T from park, so the fingertips reach
+# the back face even when their extent along the push axis is only 8.8 mm.
 CONTACT_OVERLAP_M = 0.015
 
 
@@ -115,9 +122,13 @@ def park_offset_m(
     *,
     clearance_m: float = PARK_CLEARANCE_M,
 ) -> float:
-    """Distance from the T centroid to the park point: hull radius + clearance."""
+    """Distance from the T origin to the park point, on the side away from the goal.
+
+    The back face is the hull extent along -direction. The finger reach and
+    the clearance keep the fingertips off the T while the hand descends.
+    """
     direction = push_direction_xy(position, goal)
-    return hull_radius_xy(vertices, float(yaw), direction) + float(clearance_m)
+    return hull_radius_xy(vertices, float(yaw), -direction) + FINGER_TIP_HALF_M + float(clearance_m)
 
 
 def beside_point(position: np.ndarray, goal: np.ndarray, park_offset: float | None = None) -> np.ndarray:
@@ -135,8 +146,8 @@ def scripted_push(packet: dict) -> np.ndarray:
     """Approach the hull park, close into contact, then push a fixed distance.
 
     Phases:
-    1. Fly above the park (hull radius + 1 mm), then descend.
-    2. Drive 1 mm into the hull so the fingers overlap the T.
+    1. Fly above the park (back face + finger reach + clearance), then descend.
+    2. Drive ``CONTACT_OVERLAP_M`` toward the T until the fingers touch it.
     3. Once finger force is reported (or the pinch has crossed the face in the
        fake env), push through the centroid by ``PUSH_DISTANCE_M``.
     """
@@ -159,11 +170,12 @@ def scripted_push(packet: dict) -> np.ndarray:
         target = beside.copy()
         if float(np.linalg.norm(remaining[:2])) > ARRIVE_M:
             target[2] = max(float(pinch[2]), clearance_z)
-        elif float(pinch[2]) > clearance_z + 1e-4:
+        elif float(pinch[2]) > clearance_z + ARRIVE_M:
+            # ARRIVE_M, not 0.1 mm: the physical arm creeps the last
+            # millimetres, and kitchen1 hovered for the whole smoke.
             target[2] = clearance_z
         delta = target - pinch
     elif not contacted:
-        # Slight overlap: park is 1 mm outside, step 1 mm past the face.
         target = position.copy()
         target[:2] = position[:2] - direction * (park_offset - PARK_CLEARANCE_M - CONTACT_OVERLAP_M)
         delta = target - pinch

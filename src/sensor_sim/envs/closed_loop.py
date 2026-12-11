@@ -106,6 +106,12 @@ def collect_episode(
                 "t_delta_m": float(nxt.get("t_delta_m", np.linalg.norm(nxt["t_position"] - packet["t_position"]))),
                 "hand_xyz": packet["hand_pose"][:3, 3].tolist(),
                 "hand_delta_m": float(nxt["hand_delta_m"]),
+                # T speed when this observation was taken, and the peak hand
+                # contact force during the step that produced ``nxt``.
+                "t_speed_m_s": float(packet.get("t_speed_m_s", 0.0)),
+                "hand_contact_n": max(
+                    float(nxt.get("step_tee_force_n", 0.0)), float(nxt.get("step_finger_force_n", 0.0))
+                ),
                 "policy_seconds": float(policy_seconds),
                 "sensor_seconds": pair.get("sensor_seconds", {}),
                 "gaps": pair.get("gaps"),

@@ -59,7 +59,7 @@ experiment unless `--run-dir` is given.
 | `sensor-sim list` | list registered components | |
 | `sensor-sim scenes build\|read\|export\|fit-check` | author a room in Blender and write its scene bundle | |
 | `sensor-sim sensors check` | render every sensor once for a static pose | |
-| `sensor-sim smoke` | 8 scripted steps at 1 spp; checks every sensor and the stream | yes |
+| `sensor-sim smoke` | 8 scripted steps at 1 spp; checks every sensor, the stream, and that the T rests after settle and only moves under hand contact | yes |
 | `sensor-sim collect` | expert episodes, both sensor stacks per step | yes |
 | `sensor-sim train` | train the policy for one sensor condition and stack | |
 | `sensor-sim eval` | closed-loop evaluation with a continuous sensor stream | yes |

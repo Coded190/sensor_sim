@@ -56,6 +56,17 @@ PUSH_TRACK_M = 0.01
 DRIVE_ERR_RAD = 0.25
 
 
+# The drive (stiffness 400, damping 80) lags with a 0.2 s time constant, and a
+# piece is 25 ticks. Without a hold the measured pinch covered about 22% of
+# the remaining gap per control step, and the kitchen1 descent never reached
+# the T in 8 steps. Hold the last target until the measured pinch is this
+# close, for at most ARRIVE_PIECES pieces, unless the hand is in contact.
+ARRIVE_LAG_M = 0.002
+
+
+ARRIVE_PIECES = 4
+
+
 SUPPORT_THICKNESS_M = 0.02
 
 
@@ -68,6 +79,11 @@ START_CONTACT_GAP_M = 0.001
 
 
 SETTLE_TICKS = 15
+
+
+# The T must be at rest on the support after the settle ticks. The thrown T
+# read 1.4 m/s here; a resting body reads well under 1 mm/s.
+SETTLE_SPEED_MAX_M_S = 0.05
 
 
 class IsaacFrankaEnv:
@@ -131,6 +147,8 @@ class IsaacFrankaEnv:
         self.poses = [self.hand.copy()]
         self.pose_dt = PHYSICS_DT
         self._force_peak_n = {"tee": 0.0, "fingers": 0.0}
+        self._step_force_n = {"tee": 0.0, "fingers": 0.0}
+        self.t_speed_m_s = 0.0
         event_line(
             "isaac_park_offset",
             park_offset_m=self.park_offset_m,
@@ -298,7 +316,7 @@ class IsaacFrankaEnv:
         vertices = np.asarray(self.tee["vertices"], dtype=np.float64)
         # Support uses the authored tee height. The body itself is raised by
         # START_CONTACT_GAP_M so the colliders do not start inside each other.
-        box = support_under_tee(vertices, self.t_position, self.t_yaw)
+        box = support_under_tee(vertices, self.t_position, self.t_yaw, goal=self.goal, goal_yaw=self.goal_yaw)
         base_xy = self.base[:2, 3]
         if not support_clears_base(box, base_xy):
             raise ClosedLoopError(f"reason=support_hits_base center={box['center'].tolist()} base={base_xy.tolist()}")
@@ -327,13 +345,16 @@ class IsaacFrankaEnv:
         spawn_t = self.t_position.copy()
         spawn_t[2] = float(box["top_z"] - float(vertices[:, 2].min()) + START_CONTACT_GAP_M)
         self.t_position = spawn_t.copy()
+        # Collide as the T's own boxes. The convex hull plus a bounding-box
+        # collider made a solid square that filled both notches of the T.
+        boxes = tee_boxes(vertices, self.tee["faces"])
         _spawn_mesh(
             stage,
             T_PRIM,
             vertices,
             self.tee["faces"],
             dynamic=True,
-            collide=True,
+            collide=not boxes,
             gf=Gf,
             usd_geom=UsdGeom,
             usd_physics=UsdPhysics,
@@ -343,18 +364,17 @@ class IsaacFrankaEnv:
         tee_xform = UsdGeom.XformCommonAPI(stage.GetPrimAtPath(T_PRIM))
         tee_xform.SetTranslate(Gf.Vec3d(*spawn_t.tolist()))
         tee_xform.SetRotate(Gf.Vec3f(0.0, 0.0, float(np.degrees(self.t_yaw))))
-        box_size = vertices.max(axis=0) - vertices.min(axis=0)
-        box_center = 0.5 * (vertices.max(axis=0) + vertices.min(axis=0))
-        _spawn_tee_box_collider(
-            stage,
-            f"{T_PRIM}/collider",
-            box_size,
-            gf=Gf,
-            usd_geom=UsdGeom,
-            usd_physics=UsdPhysics,
-            physx=PhysxSchema,
-            center=box_center,
-        )
+        for index, (box_center, box_size) in enumerate(boxes):
+            _spawn_tee_box_collider(
+                stage,
+                f"{T_PRIM}/collider{index}",
+                box_size,
+                gf=Gf,
+                usd_geom=UsdGeom,
+                usd_physics=UsdPhysics,
+                physx=PhysxSchema,
+                center=box_center,
+            )
         event_line(
             "isaac_t",
             prim=T_PRIM,
@@ -363,7 +383,8 @@ class IsaacFrankaEnv:
             centroid_m=",".join(f"{value:.4f}" for value in spawn_t),
             yaw_rad=self.t_yaw,
             source=str(self.tee["path"]),
-            collider_size_m=",".join(f"{value:.4f}" for value in box_size),
+            colliders="boxes" if boxes else "convex_hull",
+            box_count=len(boxes),
             start_gap_m=START_CONTACT_GAP_M,
         )
         _uninstance_robot(stage)
@@ -389,14 +410,13 @@ class IsaacFrankaEnv:
             raise ClosedLoopError(f"reason=t_gravity_off disable_gravity={physics['disable_gravity']}")
         joint_pos = {name: float(value) for name, value in zip(PANDA_JOINTS, self._joints0, strict=True)}
         base_yaw = float(np.arctan2(self.base[1, 0], self.base[0, 0]))
-        half_base = 0.5 * base_yaw
         self._robot = Articulation(
             ArticulationCfg(
                 prim_path="/World/Robot",
                 spawn=None,
                 init_state=ArticulationCfg.InitialStateCfg(
                     pos=tuple(float(value) for value in self.base[:3, 3]),
-                    rot=(0.0, 0.0, float(np.sin(half_base)), float(np.cos(half_base))),
+                    rot=_yaw_quat_wxyz(base_yaw),
                     joint_pos=joint_pos,
                 ),
                 actuators={
@@ -423,14 +443,13 @@ class IsaacFrankaEnv:
                 },
             )
         )
-        half_yaw = 0.5 * float(self.t_yaw)
         self._tee = RigidObject(
             RigidObjectCfg(
                 prim_path=T_PRIM,
                 spawn=None,
                 init_state=RigidObjectCfg.InitialStateCfg(
                     pos=tuple(float(value) for value in spawn_t),
-                    rot=(0.0, 0.0, float(np.sin(half_yaw)), float(np.cos(half_yaw))),
+                    rot=_yaw_quat_wxyz(self.t_yaw),
                 ),
             )
         )
@@ -477,17 +496,11 @@ class IsaacFrankaEnv:
         pinch on the T while the cooked fingers were still at the world origin.
         """
         yaw = float(np.arctan2(self.base[1, 0], self.base[0, 0]))
-        half = 0.5 * yaw
+        # Isaac Lab 2.3 root poses are position then quaternion (w, x, y, z).
+        # The earlier (x, y, z, w) write turned the base 180 deg about a
+        # horizontal axis, so the arm lay on its side and swept the T at spawn.
         pose = self._torch.tensor(
-            [
-                float(self.base[0, 3]),
-                float(self.base[1, 3]),
-                float(self.base[2, 3]),
-                0.0,
-                0.0,
-                float(np.sin(half)),
-                float(np.cos(half)),
-            ],
+            [float(self.base[0, 3]), float(self.base[1, 3]), float(self.base[2, 3]), *_yaw_quat_wxyz(yaw)],
             dtype=self._torch.float32,
         ).view(1, 7)
         zeros = self._torch.zeros((1, 6), dtype=self._torch.float32)
@@ -501,12 +514,21 @@ class IsaacFrankaEnv:
         self._robot.write_data_to_sim()
         self._robot.update(PHYSICS_DT)
         root = self._robot.data.root_pos_w[0].detach().cpu().numpy().reshape(3)
+        quat = self._robot.data.root_quat_w[0].detach().cpu().numpy().reshape(4)
+        up_z = _up_z_of_quat(quat)
+        root_yaw = _yaw_of_quat(quat)
         event_line(
             "isaac_robot_base",
             position_m=",".join(f"{value:.4f}" for value in self.base[:3, 3]),
             yaw_rad=yaw,
             root_m=",".join(f"{value:.4f}" for value in root),
+            root_quat_wxyz=",".join(f"{value:.4f}" for value in quat),
+            root_yaw_rad=root_yaw,
+            up_z=up_z,
         )
+        yaw_err = abs(float(np.angle(np.exp(1j * (root_yaw - yaw)))))
+        if up_z < 0.99 or yaw_err > 0.02:
+            raise ClosedLoopError(f"reason=robot_base_orientation up_z={up_z:.4f} yaw_err_rad={yaw_err:.4f}")
 
     def _hold_target(self, tensor, *, place: bool) -> None:
         """Command the joints. ``place`` is only for the spawn and the reset.
@@ -538,9 +560,14 @@ class IsaacFrankaEnv:
             "isaac_settle",
             ticks=SETTLE_TICKS,
             t_position_m=",".join(f"{value:.6f}" for value in self.t_position),
+            t_speed_m_s=self.t_speed_m_s,
             tee_force_peak_n=self._force_peak_n["tee"],
             finger_force_peak_n=self._force_peak_n["fingers"],
         )
+        if not self.t_speed_m_s < SETTLE_SPEED_MAX_M_S:
+            raise ClosedLoopError(
+                f"reason=t_not_at_rest speed_m_s={self.t_speed_m_s:.4f} limit_m_s={SETTLE_SPEED_MAX_M_S}"
+            )
 
     def _write_joints(self, joints: np.ndarray, gripper: float) -> None:
         fingers = finger_targets(gripper)
@@ -578,6 +605,9 @@ class IsaacFrankaEnv:
             "park_offset_m": float(self.park_offset_m),
             "tee_force_peak_n": float(self._force_peak_n["tee"]),
             "finger_force_peak_n": float(self._force_peak_n["fingers"]),
+            "t_speed_m_s": float(self.t_speed_m_s),
+            "step_tee_force_n": float(self._step_force_n["tee"]),
+            "step_finger_force_n": float(self._step_force_n["fingers"]),
         }
 
     def reset(self, seed: int) -> dict:
@@ -586,6 +616,7 @@ class IsaacFrankaEnv:
             raise ClosedLoopError("reason=isaac_unavailable")
         self.physics_step = 0
         self._force_peak_n = {"tee": 0.0, "fingers": 0.0}
+        self._step_force_n = {"tee": 0.0, "fingers": 0.0}
         self._sim.reset()
         self._contacted = False
         self._seat_robot_base()
@@ -605,6 +636,7 @@ class IsaacFrankaEnv:
         velocity = self._tee.data.root_lin_vel_w[0].detach().cpu().numpy().reshape(-1)
         self.t_position = np.asarray(position[:3], dtype=np.float64)
         self.t_yaw = _yaw_of_quat(rotation[:4])
+        self.t_speed_m_s = float(np.linalg.norm(velocity[:3]))
         event_line(
             "isaac_t_read",
             source="rigid_object",
@@ -613,16 +645,16 @@ class IsaacFrankaEnv:
             yaw_rad=self.t_yaw,
         )
 
-    def _track_piece(self, piece: np.ndarray, *, render_last: bool, place: bool) -> np.ndarray:
+    def _track_piece(self, piece: np.ndarray, *, render_last: bool, place: bool, hold: bool = False) -> np.ndarray:
         """Move one piece across 25 ticks.
 
         ``place`` writes the joint state before and after the tick. That is the
         approach: the position drive alone left the hand 0.35 m low and the
         broadphase bounds non-finite. The push sets ``place`` false so the
-        contact impulse can move the T.
+        contact impulse can move the T. ``hold`` keeps the commanded joints.
         """
         start = self._commanded.copy()
-        target = integrate_action(self.model, start, self.base, piece)
+        target = start.copy() if hold else integrate_action(self.model, start, self.base, piece)
         fingers = finger_targets(float(piece[4]))
         measured = None
         for tick in range(CONTROL_TICKS):
@@ -716,6 +748,8 @@ class IsaacFrankaEnv:
             finger_n = finger_net_n
         self._force_peak_n["tee"] = max(self._force_peak_n["tee"], tee_pair_n)
         self._force_peak_n["fingers"] = max(self._force_peak_n["fingers"], finger_n)
+        self._step_force_n["tee"] = max(self._step_force_n["tee"], tee_pair_n)
+        self._step_force_n["fingers"] = max(self._step_force_n["fingers"], finger_n)
         return {"tee_n": tee_pair_n, "tee_net_n": tee_net_n, "fingers_n": finger_n, "finger_net_n": finger_net_n}
 
     def step(self, action: np.ndarray) -> dict:
@@ -723,11 +757,15 @@ class IsaacFrankaEnv:
         if self._sim is None or self._robot is None:
             raise ClosedLoopError("reason=isaac_unavailable")
         command = np.asarray(action, dtype=np.float64).reshape(5)
+        self._step_force_n = {"tee": 0.0, "fingers": 0.0}
         before = self.t_position.copy()
         before_hand = hand_pose(self.model, self.joints, self.base)[:3, 3].copy()
-        # The 5-vector is a fingertip displacement. Re-aim each 5 cm piece from
-        # the orientation the arm actually reached, or the pinch swings off the T.
-        start_pinch = pinch_world(hand_pose(self.model, self._commanded, self.base))
+        # The 5-vector is a fingertip displacement from the pinch the packet
+        # reported, which is measured. Adding it to the commanded pinch
+        # overshot by the drive lag: the descent onto kitchen1 aimed 19 mm
+        # below the T centroid, inside the support. IK still seeds from the
+        # commanded joints; each piece re-aims at this world target.
+        start_pinch = pinch_world(hand_pose(self.model, self.joints, self.base))
         desired = start_pinch + command[:3]
         self.poses = []
         target = self.joints.copy()
@@ -737,7 +775,12 @@ class IsaacFrankaEnv:
             remaining = desired - current
             distance = float(np.linalg.norm(remaining))
             if distance <= 1e-4:
-                break
+                if slices > 0:
+                    break
+                # Already at the target: still run one piece so the yaw and
+                # gripper apply and physics advances CONTROL_TICKS. Zero
+                # pieces left self.poses empty and step() raised IndexError.
+                remaining = np.zeros(3, dtype=np.float64)
             piece = command.copy()
             piece[:3] = remaining
             # Far approach: write joint state so the arm does not sag into the
@@ -775,6 +818,21 @@ class IsaacFrankaEnv:
                     reseated=1,
                 )
                 break
+        held = 0
+        while held < ARRIVE_PIECES:
+            touching = max(self._step_force_n["tee"], self._step_force_n["fingers"]) >= CONTACT_FORCE_N
+            lag = float(
+                np.linalg.norm(
+                    pinch_world(hand_pose(self.model, self.joints, self.base))
+                    - pinch_world(hand_pose(self.model, self._commanded, self.base))
+                )
+            )
+            if touching or lag <= ARRIVE_LAG_M:
+                break
+            hold_piece = np.zeros(5, dtype=np.float64)
+            hold_piece[4] = command[4]
+            self._track_piece(hold_piece, render_last=True, place=False, hold=True)
+            held += 1
         measured = self._last_measured
         joint_err = float(np.max(np.abs(self.joints - target)))
         pinch_err = float(np.linalg.norm(pinch_world(hand_pose(self.model, self._commanded, self.base)) - desired))
@@ -784,6 +842,7 @@ class IsaacFrankaEnv:
         event_line(
             "action_track",
             slices=slices,
+            arrive_pieces=held,
             distance_m=float(np.linalg.norm(command[:3])),
             track_m=HAND_TRACK_M,
             pinch_err_m=pinch_err,
@@ -811,6 +870,9 @@ class IsaacFrankaEnv:
             pinch_gap_m=measured_gap,
             tee_force_peak_n=packet["tee_force_peak_n"],
             finger_force_peak_n=packet["finger_force_peak_n"],
+            step_tee_force_n=packet["step_tee_force_n"],
+            step_finger_force_n=packet["step_finger_force_n"],
+            t_speed_m_s=packet["t_speed_m_s"],
             joint_target=",".join(f"{value:.4f}" for value in target),
             joint_measured=",".join(f"{value:.4f}" for value in measured[:7]),
             backend="isaac",
@@ -892,12 +954,24 @@ class IsaacFrankaEnv:
         }
 
 
+def _yaw_quat_wxyz(yaw: float) -> tuple[float, float, float, float]:
+    """Rotation about world +Z as Isaac Lab 2.3 orders it: (w, x, y, z)."""
+    half = 0.5 * float(yaw)
+    return (float(np.cos(half)), 0.0, 0.0, float(np.sin(half)))
+
+
 def _yaw_of_quat(rotation) -> float:
-    """Yaw of the body +X axis. PhysX returns the quaternion as x, y, z, w."""
-    x, y, z, w = (float(rotation[0]), float(rotation[1]), float(rotation[2]), float(rotation[3]))
+    """Yaw of the body +X axis. Isaac Lab 2.3 ``root_quat_w`` is (w, x, y, z)."""
+    w, x, y, z = (float(rotation[0]), float(rotation[1]), float(rotation[2]), float(rotation[3]))
     axis_x = 1.0 - 2.0 * (y * y + z * z)
     axis_y = 2.0 * (w * z + x * y)
     return float(np.arctan2(axis_y, axis_x))
+
+
+def _up_z_of_quat(rotation) -> float:
+    """World z component of the body +Z axis for a (w, x, y, z) quaternion. 1 when upright."""
+    _, x, y, _ = (float(value) for value in rotation[:4])
+    return 1.0 - 2.0 * (x * x + y * y)
 
 
 def _spawn_mesh(
@@ -1202,18 +1276,68 @@ def _attach_contact_sensors(stage, *, finger_bodies: list[str], physx, ContactSe
     return tee_sensor, finger_sensors
 
 
+def tee_boxes(vertices: np.ndarray, faces, tol: float = 1.0e-5) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Center and size of each axis-aligned box in the T mesh, in its own frame.
+
+    The layout T is two overlapping boxes (``t_triangles``). Each connected
+    face component must be 8 vertices on the corners of its bounds. Returns an
+    empty list when the mesh is not made of such boxes.
+    """
+    points = np.asarray(vertices, dtype=np.float64)
+    parent = list(range(len(points)))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    for face in faces:
+        corners = [int(value) for value in face]
+        for other in corners[1:]:
+            parent[find(other)] = find(corners[0])
+    groups: dict[int, list[int]] = {}
+    for index in range(len(points)):
+        groups.setdefault(find(index), []).append(index)
+    boxes = []
+    for members in groups.values():
+        group = points[members]
+        low, high = group.min(axis=0), group.max(axis=0)
+        if len(members) != 8 or np.any(high - low <= tol):
+            return []
+        on_corner = np.all(np.isclose(group, low, atol=tol) | np.isclose(group, high, atol=tol), axis=1)
+        if not np.all(on_corner):
+            return []
+        boxes.append((0.5 * (low + high), high - low))
+    return boxes
+
+
 def support_under_tee(
     vertices: np.ndarray,
     position: np.ndarray,
     yaw: float,
     margin: float = SUPPORT_MARGIN_M,
     thickness: float = SUPPORT_THICKNESS_M,
+    *,
+    goal: np.ndarray | None = None,
+    goal_yaw: float | None = None,
 ) -> dict:
-    """Kinematic box. The top face is the posed tee's minimum z."""
-    cosine, sine = float(np.cos(yaw)), float(np.sin(yaw))
-    rotation = np.array([[cosine, -sine], [sine, cosine]], dtype=np.float64)
+    """Kinematic box under the T's start and goal footprints. The top face is the posed tee's minimum z.
+
+    Room colliders are off, so this box is the only surface. Sized to the start
+    footprint alone (111 x 113 mm on kitchen1), the first real push carried the
+    T off its edge 175 mm short of the goal and it fell 12 m.
+    """
     local = np.asarray(vertices, dtype=np.float64)
-    xy = local[:, :2] @ rotation.T + np.asarray(position, dtype=np.float64)[:2]
+
+    def footprint(center, angle: float) -> np.ndarray:
+        cosine, sine = float(np.cos(angle)), float(np.sin(angle))
+        rotation = np.array([[cosine, -sine], [sine, cosine]], dtype=np.float64)
+        return local[:, :2] @ rotation.T + np.asarray(center, dtype=np.float64)[:2]
+
+    xy = footprint(position, yaw)
+    if goal is not None:
+        xy = np.vstack([xy, footprint(goal, float(yaw if goal_yaw is None else goal_yaw))])
     minimum_z = float(local[:, 2].min() + float(position[2]))
     low = xy.min(axis=0) - float(margin)
     high = xy.max(axis=0) + float(margin)

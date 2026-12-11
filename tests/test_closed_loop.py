@@ -1,5 +1,7 @@
 """Closed-loop contracts. No Isaac and no Mitsuba render."""
 
+import json
+
 import numpy as np
 import pytest
 import torch
@@ -484,27 +486,64 @@ def test_setup_tee_has_more_than_three_vertices_and_the_support_clears_the_base(
     tee = load_setup_tee(data_root(), "kitchen1")
     assert tee["vertex_count"] > 3
     assert tee["face_count"] > 3
-    box = support_under_tee(tee["vertices"], tee["position"], tee["yaw"])
+    room = json.loads((data_root() / "scenes/kitchen1/placement.json").read_text())
+    goal = np.asarray(room["goal_position_m"], dtype=np.float64)
+    box = support_under_tee(tee["vertices"], tee["position"], tee["yaw"], goal=goal, goal_yaw=room["goal_yaw_rad"])
     base = np.array([-2.299027919769287, -0.41848403215408325])
     assert support_clears_base(box, base)
+    # The push path from the start to the goal stays on the support.
+    for point in (tee["position"], goal):
+        assert np.all(point[:2] >= box["min_xy"]) and np.all(point[:2] <= box["max_xy"])
     assert box["top_z"] == pytest.approx(float(tee["vertices"][:, 2].min() + tee["position"][2]))
 
 
-def test_park_offset_is_one_mm_outside_kitchen1_hull():
-    """Park uses the convex-hull support radius plus 1 mm, not a fixed 4 cm."""
+def test_park_keeps_the_fingertips_off_the_kitchen1_t():
+    """Park on the side away from the goal, with the finger reach outside the T.
 
+    The old offset used the hull extent toward the goal and 1 mm from the
+    pinch point. On kitchen1 that put the pinch 12 mm inside the T, and the
+    fingers pressed its top face into the support with 362 N.
+    """
     from sensor_sim.scenes.layout import load_setup_tee
-    from sensor_sim.tasks.place_t.expert import PARK_CLEARANCE_M, beside_point, park_offset_m
+    from sensor_sim.sim.isaac.backend import tee_boxes
+    from sensor_sim.tasks.place_t.expert import (
+        FINGER_TIP_HALF_M,
+        PARK_CLEARANCE_M,
+        beside_point,
+        park_offset_m,
+        push_direction_xy,
+    )
 
     tee = load_setup_tee(data_root(), "kitchen1")
-    goal = np.asarray(tee["position"], dtype=np.float64) + np.array([0.0, 0.2, 0.0])
-    offset = park_offset_m(tee["vertices"], tee["yaw"], tee["position"], goal)
-    park = beside_point(tee["position"], goal, offset)
-    gap = float(np.linalg.norm(park[:2] - np.asarray(tee["position"])[:2]))
-    assert offset == pytest.approx(gap)
-    assert PARK_CLEARANCE_M == pytest.approx(0.001)
-    assert 0.0 < offset - PARK_CLEARANCE_M < 0.04
-    assert offset < 0.04
+    room = json.loads((data_root() / "scenes/kitchen1/placement.json").read_text())
+    goal = np.asarray(room["goal_position_m"], dtype=np.float64)
+    position = np.asarray(tee["position"], dtype=np.float64)
+    offset = park_offset_m(tee["vertices"], tee["yaw"], position, goal)
+    park = beside_point(position, goal, offset)
+    direction = push_direction_xy(position, goal)
+    assert float((park[:2] - position[:2]) @ direction) == pytest.approx(-offset)
+    cosine, sine = np.cos(tee["yaw"]), np.sin(tee["yaw"])
+    local = np.array([[cosine, sine], [-sine, cosine]]) @ (park[:2] - position[:2])
+    gaps = []
+    for center, size in tee_boxes(tee["vertices"], tee["faces"]):
+        outside = np.maximum(np.abs(local - center[:2]) - 0.5 * size[:2], 0.0)
+        gaps.append(float(np.linalg.norm(outside)))
+    assert min(gaps) >= FINGER_TIP_HALF_M + PARK_CLEARANCE_M - 1e-9
+
+
+def test_kitchen1_t_loads_in_its_own_frame_as_two_boxes():
+    """tee.obj bakes the setup yaw. The loader removes it so runtime yaw applies once."""
+    from sensor_sim.scenes.layout import load_setup_tee
+    from sensor_sim.sim.isaac.backend import tee_boxes
+
+    tee = load_setup_tee(data_root(), "kitchen1")
+    boxes = sorted(tee_boxes(tee["vertices"], tee["faces"]), key=lambda box: float(box[1][0]))
+    assert len(boxes) == 2
+    (stem_center, stem_size), (bar_center, bar_size) = boxes
+    assert stem_size == pytest.approx([0.015, 0.04, 0.012], abs=1e-6)
+    assert bar_size == pytest.approx([0.05, 0.012, 0.012], abs=1e-6)
+    assert stem_center == pytest.approx([0.0, 0.0, 0.0], abs=1e-6)
+    assert bar_center == pytest.approx([0.0, 0.022, 0.0], abs=1e-6)
 
 
 def test_scripted_push_commands_through_centroid_after_contact_force():
@@ -848,3 +887,63 @@ def test_report_uses_distance_to_goal_not_binary_success(tmp_path):
     assert gain["scenes"]["kitchen1"]["act"]["all"]["delta_m"] == pytest.approx(0.15)
     for chart in ("latency.png", "physical_vs_fast.png", "sensor_gain.png"):
         assert (run.report / "charts" / chart).is_file()
+
+
+def test_isaac_yaw_quaternion_is_wxyz_and_upright():
+    # Isaac Lab 2.3 orders root quaternions (w, x, y, z). The (x, y, z, w)
+    # write laid the kitchen1 arm on its side and threw the T during settle.
+    from sensor_sim.sim.isaac.backend import _up_z_of_quat, _yaw_of_quat, _yaw_quat_wxyz
+
+    for yaw in (0.0, 1.5707963705062866, 3.047276020050049, -2.5):
+        quat = _yaw_quat_wxyz(yaw)
+        assert abs(quat[0] - np.cos(0.5 * yaw)) < 1e-12
+        assert abs(_up_z_of_quat(quat) - 1.0) < 1e-12
+        assert abs(np.angle(np.exp(1j * (_yaw_of_quat(quat) - yaw)))) < 1e-9
+    half = 0.25 * np.pi
+    assert _up_z_of_quat((0.0, 0.0, np.sin(half), np.cos(half))) < 0.0 + 1e-9
+
+
+def test_integrate_action_brings_the_kitchen1_hand_to_point_down():
+    """Position-only IK let the hand tilt drift 78 deg across the approach."""
+    from sensor_sim.robots.franka.control import TILT_STEP_RAD, hand_pose, integrate_action, panda_model
+    from sensor_sim.robots.franka.placement import base_matrix
+
+    room = json.loads((data_root() / "scenes/kitchen1/placement.json").read_text())
+    base = base_matrix(room["base_position_m"], room["base_yaw_rad"])
+    model = panda_model()
+    joints = np.asarray(room["joints_rad"], dtype=np.float64)
+    start = hand_pose(model, joints, base)
+    tilt0 = float(np.arccos(-start[2, 2]))
+    assert tilt0 > 0.6
+    step = np.array([0.0, 0.01, -0.01, 0.0, 0.0])
+    for index in range(12):
+        before = hand_pose(model, joints, base)
+        joints = integrate_action(model, joints, base, step)
+        after = hand_pose(model, joints, base)
+        assert after[:3, 3] - before[:3, 3] == pytest.approx(step[:3], abs=2e-4)
+        tilt = float(np.arccos(np.clip(-after[2, 2], -1.0, 1.0)))
+        assert tilt == pytest.approx(max(tilt0 - (index + 1) * TILT_STEP_RAD, 0.0), abs=0.01)
+    assert tilt < 0.01
+
+
+def test_kitchen1_first_move_converges_without_straightening_the_elbow():
+    """Forcing the hand down at the start altitude stalled 92 mm short after 40 slices."""
+    from sensor_sim.robots.franka.control import hand_pose, integrate_action, panda_model
+    from sensor_sim.robots.franka.placement import base_matrix
+    from sensor_sim.tasks.place_t.expert import pinch_world
+
+    room = json.loads((data_root() / "scenes/kitchen1/placement.json").read_text())
+    base = base_matrix(room["base_position_m"], room["base_yaw_rad"])
+    model = panda_model()
+    joints = np.asarray(room["joints_rad"], dtype=np.float64)
+    command = np.array([-0.0737557, 0.185224, 0.0, 0.0, 0.0])
+    desired = pinch_world(hand_pose(model, joints, base)) + command[:3]
+    for _ in range(12):
+        remaining = desired - pinch_world(hand_pose(model, joints, base))
+        distance = float(np.linalg.norm(remaining))
+        if distance <= 1e-4:
+            break
+        piece = command.copy()
+        piece[:3] = remaining * min(1.0, 0.05 / distance)
+        joints = integrate_action(model, joints, base, piece)
+    assert float(np.linalg.norm(desired - pinch_world(hand_pose(model, joints, base)))) <= 1e-3

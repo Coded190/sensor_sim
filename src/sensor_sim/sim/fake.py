@@ -95,6 +95,9 @@ class FakeFrankaEnv:
             "park_offset_m": float(getattr(self, "park_offset_m", DEFAULT_PARK_OFFSET_M)),
             "tee_force_peak_n": float(getattr(self, "_force_peak_n", {}).get("tee", 0.0)),
             "finger_force_peak_n": float(getattr(self, "_force_peak_n", {}).get("fingers", 0.0)),
+            "t_speed_m_s": 0.0,
+            "step_tee_force_n": 0.0,
+            "step_finger_force_n": 0.0,
         }
 
     def step(self, action: np.ndarray, *, log: bool = True) -> dict:
@@ -132,7 +135,8 @@ class FakeFrankaEnv:
         self.gripper = float(np.clip(command[4], 0.0, 1.0))
         finger_targets(self.gripper)
         park = float(getattr(self, "park_offset_m", DEFAULT_PARK_OFFSET_M))
-        if float(np.linalg.norm(pinch_before - before)) <= park + 0.01:
+        touched = float(np.linalg.norm(pinch_before - before)) <= park + 0.01
+        if touched:
             self.t_position, self.t_yaw = kinematic_contact(pinch_before, self.t_position, self.t_yaw, command)
             # Fake contact force so scripted_push advances into the push phase.
             self._force_peak_n = {
@@ -145,6 +149,8 @@ class FakeFrankaEnv:
         packet["hand_delta_m"] = float(np.linalg.norm(self.hand[:3, 3] - before_hand))
         packet["tee_force_peak_n"] = float(self._force_peak_n["tee"])
         packet["finger_force_peak_n"] = float(self._force_peak_n["fingers"])
+        packet["step_tee_force_n"] = CONTACT_FORCE_N if touched else 0.0
+        packet["step_finger_force_n"] = CONTACT_FORCE_N if touched else 0.0
         if not log:
             return packet
         event_line(

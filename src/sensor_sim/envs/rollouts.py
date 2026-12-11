@@ -22,6 +22,12 @@ from sensor_sim.utils.events import event_line
 
 SMOKE_STEPS = 8
 SMOKE_SPP = 1
+# The T must be at rest after the settle ticks, and must not move more than
+# 5 cm in a step that has no hand contact. A thrown T read 1.3 m/s and ~1 m
+# per step. SMOKE_CONTACT_N is the sensor force threshold the backend logs at.
+SMOKE_T_SETTLE_SPEED_M_S = 0.05
+SMOKE_T_FREE_DELTA_M = 0.05
+SMOKE_CONTACT_N = 1.0e-4
 
 
 class CheckFailed(ClosedLoopError):
@@ -128,6 +134,9 @@ def _smoke(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBac
         "polarization_abs_max": float(np.max(np.abs(images["fast_polarization"] - images["physical_polarization"]))),
         "hand_delta_m": [float(row["hand_delta_m"]) for row in rows],
         "t_delta_m": [float(row["t_delta_m"]) for row in rows],
+        # rows[0] is observed right after reset, so its speed is the settle speed.
+        "t_settle_speed_m_s": float(rows[0]["t_speed_m_s"]),
+        "hand_contact_n": [float(row["hand_contact_n"]) for row in rows],
         "joint_names": list(env.packet()["state_names"]),
         "itof_shape": list(images["physical_itof"].shape),
         "event_packet_shape": list(images["physical_events_packet"].shape),
@@ -173,6 +182,20 @@ def _smoke(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBac
         realtime_chunk=stream_report["realtime_chunk"],
         realtime_replan=stream_report["realtime_replan"],
     )
+    free_deltas = [
+        delta
+        for delta, force in zip(report["t_delta_m"], report["hand_contact_n"], strict=True)
+        if force < SMOKE_CONTACT_N
+    ]
+    event_line(
+        "smoke_t_rest",
+        scene=scene,
+        settle_speed_m_s=report["t_settle_speed_m_s"],
+        settle_limit_m_s=SMOKE_T_SETTLE_SPEED_M_S,
+        free_steps=len(free_deltas),
+        free_delta_max_m=max(free_deltas, default=0.0),
+        free_limit_m=SMOKE_T_FREE_DELTA_M,
+    )
     # One closed-loop step may cover several 5 cm track slices, so physics_ticks
     # is a positive multiple of CONTROL_TICKS, not always exactly one slice.
     ready = (
@@ -184,6 +207,12 @@ def _smoke(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBac
         and report["policy_in_clock"] == 0
         and max(report["hand_delta_m"]) <= 1.2
         and max(report["t_delta_m"]) > 0.0
+        and report["t_settle_speed_m_s"] < SMOKE_T_SETTLE_SPEED_M_S
+        and all(
+            delta < SMOKE_T_FREE_DELTA_M
+            for delta, force in zip(report["t_delta_m"], report["hand_contact_n"], strict=True)
+            if force < SMOKE_CONTACT_N
+        )
         and tuple(report["joint_names"])[:7]
         == (
             "panda_joint1",
