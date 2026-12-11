@@ -1,0 +1,251 @@
+{
+  "clock": "continuous_stream_same_snapshot_replan",
+  "control_hz": 20,
+  "step_budget_s": 0.05,
+  "chunk_budget_s": 0.4,
+  "policy_budget_s": 0.05,
+  "policy_in_clock": 0,
+  "act": {
+    "n_action_steps": 8,
+    "model_call_hz": 2.5,
+    "observation_budget_s": 0.4,
+    "chunk_budget_s": 0.4,
+    "policy_budget_s": 0.05,
+    "net_forwards_per_chunk": 1
+  },
+  "diffusion": {
+    "n_action_steps": 4,
+    "model_call_hz": 5.0,
+    "observation_budget_s": 0.2,
+    "chunk_budget_s": 0.2,
+    "policy_budget_s": 0.05,
+    "net_forwards_per_chunk": 8
+  },
+  "definition": "RQ1: per-sensor medians from continuous same-snapshot stream. realtime_chunk = age_s <= chunk_budget_s (Ta/CONTROL_HZ). realtime_replan = replan_stall_s <= policy_budget_s (0.05 s). Bars are sensor produce times; stall is annotated separately. ACT Ta=8; diffusion Ta=4.",
+  "image": "512^2 render, 128^2 policy image. spp 32. The spp-1 smoke is not this number.",
+  "scenes": {
+    "kitchen1": {
+      "policies": {
+        "act": {
+          "view_matched": 1,
+          "rows": 40,
+          "control_hz": 20,
+          "n_action_steps": 8,
+          "model_call_hz": 2.5,
+          "observation_budget_s": 0.4,
+          "chunk_budget_s": 0.4,
+          "policy_budget_s": 0.05,
+          "net_forwards_per_chunk": 1,
+          "camera_origin_m": [
+            -2.2859862411739833,
+            -0.1736258134099419,
+            0.8462913101377569
+          ],
+          "snapshot_id": "isaac-0",
+          "definitions": {
+            "fast": {
+              "polarization": "coarse_from_beauty",
+              "stereo": "spp1_stereo_pair",
+              "itof": "idealized_depth",
+              "events": "two_frame_threshold",
+              "imu": "quantized_kinematics"
+            },
+            "physical": {
+              "polarization": "mitsuba_stokes",
+              "stereo": "mitsuba_stereo_pair",
+              "itof": "visionsim_simulate_measurements",
+              "events": "visionsim_generate_events",
+              "imu": "visionsim_emulate_imu"
+            }
+          },
+          "fast": {
+            "median_s": 35.01702809805283,
+            "p95_s": 35.17555045702611,
+            "p99_s": 35.23843789584644,
+            "fps": 0.02855753484275858,
+            "frames": "2-end",
+            "step_budget_s": 0.05,
+            "chunk_budget_s": 0.4,
+            "realtime_20hz": 0,
+            "policy_in_clock": 0,
+            "clock": "sensor_only_frames_2_end"
+          },
+          "physical": {
+            "median_s": 34.39548405903042,
+            "p95_s": 34.657360593011255,
+            "p99_s": 36.28555489758029,
+            "fps": 0.029073584145051543,
+            "frames": "2-end",
+            "step_budget_s": 0.05,
+            "chunk_budget_s": 0.4,
+            "realtime_20hz": 0,
+            "policy_in_clock": 0,
+            "clock": "sensor_only_frames_2_end"
+          },
+          "per_sensor": {
+            "fast": {
+              "polarization": {
+                "median_s": 7.004006939008832,
+                "p95_s": 7.121994010503113,
+                "p99_s": 7.156711624943128,
+                "fps": 0.14277541537409077,
+                "frames": "2-end",
+                "step_budget_s": 0.05,
+                "chunk_budget_s": 0.4,
+                "realtime_20hz": 0,
+                "policy_in_clock": 0,
+                "clock": "sensor_only_frames_2_end"
+              },
+              "stereo": {
+                "median_s": 13.999404071495519,
+                "p95_s": 14.058504541005822,
+                "p99_s": 14.090293850770395,
+                "fps": 0.07143161200955125,
+                "frames": "2-end",
+                "step_budget_s": 0.05,
+                "chunk_budget_s": 0.4,
+                "realtime_20hz": 0,
+                "policy_in_clock": 0,
+                "clock": "sensor_only_frames_2_end"
+              },
+              "itof": {
+                "median_s": 7.005987798504066,
+                "p95_s": 7.035281902036513,
+                "p99_s": 7.044159766806988,
+                "fps": 0.14273504732816153,
+                "frames": "2-end",
+                "step_budget_s": 0.05,
+                "chunk_budget_s": 0.4,
+                "realtime_20hz": 0,
+                "policy_in_clock": 0,
+                "clock": "sensor_only_frames_2_end"
+              },
+              "events": {
+                "median_s": 7.00389256348717,
+                "p95_s": 7.04021047410788,
+                "p99_s": 7.057275327364332,
+                "fps": 0.14277774693649922,
+                "frames": "2-end",
+                "step_budget_s": 0.05,
+                "chunk_budget_s": 0.4,
+                "realtime_20hz": 0,
+                "policy_in_clock": 0,
+                "clock": "sensor_only_frames_2_end"
+              },
+              "imu": {
+                "median_s": 0.013721740004257299,
+                "p95_s": 0.014196541935962158,
+                "p99_s": 0.014499378497130238,
+                "fps": 72.87705492814618,
+                "frames": "2-end",
+                "step_budget_s": 0.05,
+                "chunk_budget_s": 0.4,
+                "realtime_20hz": 1,
+                "policy_in_clock": 0,
+                "clock": "sensor_only_frames_2_end"
+              }
+            },
+            "physical": {
+              "polarization": {
+                "median_s": 4.351473630493274,
+                "p95_s": 4.3821488584042525,
+                "p99_s": 4.405020537282107,
+                "fps": 0.22980720668796564,
+                "frames": "2-end",
+                "step_budget_s": 0.05,
+                "chunk_budget_s": 0.4,
+                "realtime_20hz": 0,
+                "policy_in_clock": 0,
+                "clock": "sensor_only_frames_2_end"
+              },
+              "stereo": {
+                "median_s": 14.005403501490946,
+                "p95_s": 14.147514115006198,
+                "p99_s": 14.159041737787483,
+                "fps": 0.07140101317991623,
+                "frames": "2-end",
+                "step_budget_s": 0.05,
+                "chunk_budget_s": 0.4,
+                "realtime_20hz": 0,
+                "policy_in_clock": 0,
+                "clock": "sensor_only_frames_2_end"
+              },
+              "itof": {
+                "median_s": 6.999894347507507,
+                "p95_s": 7.055894851381891,
+                "p99_s": 7.164388867120724,
+                "fps": 0.14285929906300313,
+                "frames": "2-end",
+                "step_budget_s": 0.05,
+                "chunk_budget_s": 0.4,
+                "realtime_20hz": 0,
+                "policy_in_clock": 0,
+                "clock": "sensor_only_frames_2_end"
+              },
+              "events": {
+                "median_s": 7.002014058991335,
+                "p95_s": 7.07033974370861,
+                "p99_s": 7.223843614770158,
+                "fps": 0.14281605143535708,
+                "frames": "2-end",
+                "step_budget_s": 0.05,
+                "chunk_budget_s": 0.4,
+                "realtime_20hz": 0,
+                "policy_in_clock": 0,
+                "clock": "sensor_only_frames_2_end"
+              },
+              "imu": {
+                "median_s": 2.0301617730001453,
+                "p95_s": 2.052349640709872,
+                "p99_s": 2.0614370145922294,
+                "fps": 0.49257158385078526,
+                "frames": "2-end",
+                "step_budget_s": 0.05,
+                "chunk_budget_s": 0.4,
+                "realtime_20hz": 0,
+                "policy_in_clock": 0,
+                "clock": "sensor_only_frames_2_end"
+              }
+            }
+          },
+          "dual_gates": null,
+          "policy_forward": {
+            "median_s": 0.011252513009821996,
+            "p95_s": 0.013601530806045047,
+            "p99_s": 0.013612266681739128,
+            "fps": 88.86903744320301,
+            "frames": "2-end",
+            "step_budget_s": 0.05,
+            "chunk_budget_s": 0.4,
+            "realtime_20hz": 1,
+            "policy_in_clock": 0,
+            "clock": "sensor_only_frames_2_end"
+          }
+        },
+        "diffusion": {
+          "reason": "sensor_missing"
+        }
+      }
+    },
+    "diningroom": {
+      "policies": {
+        "act": {
+          "reason": "sensor_missing"
+        },
+        "diffusion": {
+          "reason": "sensor_missing"
+        }
+      }
+    },
+    "ultramodern": {
+      "policies": {
+        "act": {
+          "reason": "sensor_missing"
+        },
+        "diffusion": {
+          "reason": "sensor_missing"
+        }
+      }
+    }
+  }
+}

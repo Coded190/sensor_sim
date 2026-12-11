@@ -1,0 +1,290 @@
+"""The ``sensor-sim`` command line.
+
+    sensor-sim list                                 registered robots, backends, sensors, tasks, policies
+    sensor-sim scenes build|read|export|fit-check   Blender layout -> placement -> scene bundle
+    sensor-sim sensors check                        one static film per sensor (no physics)
+    sensor-sim smoke                                8 scripted steps under Isaac at 1 spp
+    sensor-sim collect                              expert episodes with both sensor stacks
+    sensor-sim train                                fit the policy on collected episodes
+    sensor-sim eval                                 closed-loop evaluation with streamed sensors
+    sensor-sim report                               latency, physical-vs-fast and sensor-gain tables
+    sensor-sim publish-run                          copy a finished run to SENSOR_SIM_RESULTS_DIR
+
+Every command reads an experiment config (``--config``, default
+``configs/experiments/place-t-sensor-comparison.yaml``) and accepts
+``--set key=value`` overrides. Commands that write create or reuse a run
+directory under ``SENSOR_SIM_OUTPUT_DIR`` (default ``outputs/``).
+"""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from sensor_sim.paths import repo_path
+
+DEFAULT_CONFIG = repo_path("configs", "experiments", "place-t-sensor-comparison.yaml")
+# Commands that start a new run directory unless --run-dir is given.
+NEW_RUN = {"collect", "smoke", "sensors"}
+# Commands that step the physics backend (and may need Isaac's interpreter).
+STEPS_PHYSICS = {"collect", "smoke", "eval"}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--config", type=Path, help="experiment YAML (default: place-t-sensor-comparison.yaml)")
+    common.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE")
+    common.add_argument("--scenes", help="comma-separated rooms; overrides scenes in the config")
+    common.add_argument("--backend", help="overrides sim.type in the config")
+    common.add_argument("--seed", type=int, help="overrides seed in the config")
+    common.add_argument("--run-dir", type=Path, help="existing run directory (default: new run, or the latest)")
+    common.add_argument("--output-dir", type=Path, help="root containing experiment run directories")
+    common.add_argument("--log-level", default="INFO")
+
+    policy = argparse.ArgumentParser(add_help=False)
+    policy.add_argument("--condition", help="sensor condition, e.g. s0_rgb, stokes, all (sets policy.condition)")
+    policy.add_argument("--version", choices=("physical", "fast"), help="sensor stack (sets policy.version)")
+
+    parser = argparse.ArgumentParser(prog="sensor-sim", description="Closed-loop robot sensor simulation.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("list", help="show registered components")
+    scenes = sub.add_parser("scenes", parents=[common], help="author and export scene bundles")
+    scenes.add_argument("action", choices=("build", "read", "export", "fit-check"))
+    sensors = sub.add_parser("sensors", parents=[common], help="sensor checks")
+    sensors.add_argument("action", choices=("check",))
+    for name, text in (
+        ("smoke", "8 scripted steps under the physics backend at 1 spp"),
+        ("collect", "record expert episodes with both sensor stacks"),
+    ):
+        sub.add_parser(name, parents=[common], help=text)
+    sub.add_parser("train", parents=[common, policy], help="train the policy on collected episodes")
+    sub.add_parser("eval", parents=[common, policy], help="closed-loop evaluation")
+    sub.add_parser("report", parents=[common], help="write the report tables and charts")
+    sub.add_parser("publish-run", parents=[common], help="copy a run to SENSOR_SIM_RESULTS_DIR (no raw episodes)")
+    return parser
+
+
+def _config(args):
+    from sensor_sim.config import load_config, replace
+
+    path = args.config if args.config is not None else (DEFAULT_CONFIG if DEFAULT_CONFIG.is_file() else None)
+    config = load_config(path, args.overrides)
+    if args.scenes:
+        config = replace(config, scenes=tuple(part for part in args.scenes.split(",") if part))
+    if args.backend:
+        config = replace(config, sim={"type": args.backend})
+    if args.seed is not None:
+        config = replace(config, seed=args.seed)
+    policy = {}
+    if getattr(args, "condition", None):
+        policy["condition"] = args.condition
+    if getattr(args, "version", None):
+        policy["version"] = args.version
+    if policy:
+        config = replace(config, policy=policy)
+    return config
+
+
+def _run_dir(args, config) -> Path:
+    from sensor_sim.utils.run_metadata import latest_run_dir, new_run_dir
+
+    if args.run_dir is not None:
+        args.run_dir.mkdir(parents=True, exist_ok=True)
+        return args.run_dir.resolve()
+    if args.command in NEW_RUN:
+        return new_run_dir(config.name, args.output_dir, select_latest=args.command == "collect")
+    return latest_run_dir(config.name, args.output_dir)
+
+
+def _save_run_config(run_dir: Path, config) -> None:
+    import yaml
+
+    from sensor_sim.config import to_dict
+
+    config_file = run_dir / "config.yaml"
+    try:
+        with config_file.open("x", encoding="utf-8") as handle:
+            yaml.safe_dump(to_dict(config), handle, sort_keys=False)
+    except FileExistsError:
+        pass
+
+
+def _list() -> int:
+    from sensor_sim.policies.base import POLICIES
+    from sensor_sim.robots.base import ROBOTS
+    from sensor_sim.scenes.base import SCENE_SOURCES
+    from sensor_sim.sensors.base import SENSOR_BACKENDS, SENSOR_NAMES, SENSORS
+    from sensor_sim.sim.base import SIMS
+    from sensor_sim.tasks.base import TASKS
+
+    for title, registry in (
+        ("robots", ROBOTS),
+        ("physics backends", SIMS),
+        ("scene sources", SCENE_SOURCES),
+        ("sensor backends", SENSOR_BACKENDS),
+        ("tasks", TASKS),
+        ("policies", POLICIES),
+    ):
+        print(f"{title}: {', '.join(registry.names())}")
+    print(f"sensors: {', '.join(sorted(set(SENSOR_NAMES) | set(SENSORS.names())))}")
+    return 0
+
+
+def _publish(run_dir: Path, experiment: str) -> int:
+    from sensor_sim.paths import results_root
+
+    destination = results_root() / experiment / run_dir.name
+    if not (run_dir / "run.json").is_file() or not (run_dir / "report").is_dir():
+        raise FileNotFoundError(f"publish-run requires run.json and report/ in {run_dir}")
+    destination.mkdir(parents=True, exist_ok=True)
+    rsync = shutil.which("rsync")
+    if rsync is None:
+        raise FileNotFoundError("rsync is required for publish-run")
+    # -rlt, not -a: shared NAS mounts cannot keep owners. Raw episodes and frames stay behind.
+    command = [
+        rsync,
+        "-rlt",
+        "--include=/run.json",
+        "--include=/config.yaml",
+        "--include=/report/***",
+        "--include=/checkpoints/",
+        "--exclude=/checkpoints/**/steps/***",
+        "--include=/checkpoints/**/",
+        "--include=/checkpoints/**/final/***",
+        "--include=/checkpoints/**/seed*/config.json",
+        "--include=/checkpoints/**/seed*/model.pt",
+        "--include=/checkpoints/**/seed*/stats.json",
+        "--include=/checkpoints/**/seed*/run.json",
+        "--exclude=*",
+        "--prune-empty-dirs",
+    ]
+    subprocess.run([*command, "--partial", "--info=progress2", f"{run_dir}/", f"{destination}/"], check=True)
+    check = subprocess.run(
+        [*command, "--dry-run", "--itemize-changes", f"{run_dir}/", f"{destination}/"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    if check.stdout.strip():
+        print(check.stdout)
+        raise RuntimeError("publish-run: destination differs from the run after copying")
+    print(f"event=run_published path={destination}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    args = build_parser().parse_args(argv)
+    if args.command == "list":
+        return _list()
+
+    from sensor_sim.utils.events import configure_logging
+
+    configure_logging(args.log_level)
+    config = _config(args)
+
+    if args.command in STEPS_PHYSICS:
+        from sensor_sim.cli.launch import in_isaac, isaac_environment, reexec_under_isaac
+        from sensor_sim.envs.factory import needs_isaac
+
+        if needs_isaac(config) and not in_isaac():
+            if len(config.scenes) == 1:
+                reexec_under_isaac(argv)
+            # Kit owns process-global state. Give each room its own Isaac process.
+            run_dir = _run_dir(args, config)
+            _save_run_config(run_dir, config)
+            isaac, env = isaac_environment()
+            for scene in config.scenes:
+                command = [str(isaac), "-m", "sensor_sim", *argv, "--run-dir", str(run_dir), "--scenes", scene]
+                result = subprocess.run(command, env=env, check=False)
+                if result.returncode:
+                    return result.returncode
+            return 0
+
+    if args.command == "scenes":
+        from sensor_sim.scenes.base import SCENE_SOURCES
+
+        layout = SCENE_SOURCES.get(config.scene_source)()
+
+        for scene in config.scenes:
+            if args.action == "build":
+                layout.build(scene)
+            elif args.action == "read":
+                layout.read(scene)
+            elif args.action == "export":
+                layout.export(scene)
+            else:
+                from sensor_sim.paths import output_root
+
+                layout.fit_check(scene, (args.output_dir or output_root()) / "fit_check")
+        return 0
+
+    from sensor_sim.config import to_dict
+    from sensor_sim.runs import RunLayout
+    from sensor_sim.utils.run_metadata import RunRecord
+    from sensor_sim.utils.seeding import seed_everything
+
+    run_dir = _run_dir(args, config)
+    run = RunLayout(run_dir)
+    print(f"event=run_dir path={run_dir}", flush=True)
+    if args.command == "publish-run":
+        return _publish(run_dir, config.name)
+    _save_run_config(run_dir, config)
+
+    command = f"{args.command} {getattr(args, 'action', '')}".strip()
+    checkpoints = []
+    with RunRecord(run_dir, command, to_dict(config), config.seed):
+        seed_everything(config.seed)
+        if args.command == "report":
+            from sensor_sim.eval.report import write_report
+
+            write_report(config, run)
+            return 0
+        for scene in config.scenes:
+            if args.command == "sensors":
+                from sensor_sim.envs.rollouts import sensor_check
+
+                sensor_check(config, run, scene)
+            elif args.command == "smoke":
+                from sensor_sim.envs.rollouts import smoke
+
+                smoke(config, run, scene)
+            elif args.command == "collect":
+                from sensor_sim.envs.rollouts import collect
+
+                collect(config, run, scene)
+            elif args.command == "train":
+                from sensor_sim.training.trainer import train
+
+                checkpoints.append(train(config, run, scene))
+            elif args.command == "eval":
+                from sensor_sim.eval.evaluate import evaluate
+
+                evaluate(config, run, scene)
+    for checkpoint in checkpoints:
+        shutil.copyfile(run_dir / "run.json", checkpoint / "run.json")
+    return 0
+
+
+def entry() -> None:
+    """Console-script entry point: expected failures print ``reason=...`` and exit non-zero."""
+    from sensor_sim.config import ConfigError
+    from sensor_sim.errors import ClosedLoopError
+    from sensor_sim.scenes.placement import PlacementError
+    from sensor_sim.utils.registry import RegistryError
+
+    try:
+        sys.exit(main())
+    except (
+        ClosedLoopError,
+        PlacementError,
+        ConfigError,
+        RegistryError,
+        FileNotFoundError,
+        NotImplementedError,
+    ) as exc:
+        print(f"error: {exc}", file=sys.stderr, flush=True)
+        sys.exit(1)

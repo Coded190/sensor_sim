@@ -1,0 +1,3 @@
+# Mechanical ruff format and safe autofix; skip in git blame.
+# git config blame.ignoreRevsFile .git-blame-ignore-revs
+01b6419a0d9a9e4132bd9c7aa4cc4267be031f1d

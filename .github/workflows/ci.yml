@@ -1,0 +1,41 @@
+name: ci
+
+on:
+  push:
+    branches: [main, refactor/core]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # CI has no GPU, Isaac Sim or Blender, and cannot build the vendored Mitsuba fork.
+  # The test environment uses the upstream Mitsuba wheel and CPU torch.
+  UV_NO_INSTALL: "--no-install-package mitsuba --no-install-package visionsim --no-install-package torch"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uvx ruff@0.17.7 check
+      - run: uvx ruff@0.17.7 format --check
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Install locked dependencies without the GPU stack
+        run: |
+          uv sync --locked --group dev $UV_NO_INSTALL
+          uv pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.15.0"
+          uv pip install "mitsuba==3.9.1"
+      - name: Type check
+        run: uv run --no-sync pyright
+      - name: CPU tests
+        run: uv run --no-sync pytest -m "not gpu and not isaac and not blender and not data"

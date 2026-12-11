@@ -2,7 +2,7 @@
 
 import math
 
-from sensor_sim.policy.scene_artifacts import PANEL_AREA_M2, PANEL_POWER_W, PANEL_RADIANCE, panel_record
+from sensor_sim.scenes.artifacts import PANEL_AREA_M2, PANEL_POWER_W, PANEL_RADIANCE, panel_record
 
 
 def test_panel_power_is_lambertian():

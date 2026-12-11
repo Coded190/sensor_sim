@@ -4,29 +4,20 @@ import numpy as np
 import pytest
 import torch
 
-from sensor_sim.policy.closed_loop import (
-    PANDA_STATE_NAMES,
-    ClosedLoopError,
-    FakeFrankaEnv,
-    abort_if_bundle_missing,
-    bootstrap_interval,
-    bundle_meshes,
-    disparity_from_depth,
-    event_records,
-    fast_depth,
-    imu_signal,
-    itof_taps,
-    measure_packet,
-    pinch_world,
-    measurements_from_products,
-    release_sensors,
-    stereo_eyes,
-    stokes_from_film,
-    write_bundle,
-)
-from sensor_sim.policy.nets import PolicyNet
-from sensor_sim.policy.tasks import place_t_episode_success
-from sensor_sim.scene_gen.metric_audit import CHANNEL_NAMES
+from sensor_sim.errors import ClosedLoopError
+from sensor_sim.eval.stats import bootstrap_interval
+from sensor_sim.paths import data_root
+from sensor_sim.policies.act.modeling_act import PolicyNet
+from sensor_sim.robots.franka.spec import PANDA_STATE_NAMES
+from sensor_sim.scenes.bundle import abort_if_bundle_missing, bundle_meshes, write_bundle
+from sensor_sim.sensors.emulated import event_records, fast_depth, imu_signal, itof_taps, stereo_eyes
+from sensor_sim.sensors.measurements import measurements_from_products, release_sensors
+from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES
+from sensor_sim.sensors.polarization import stokes_from_film
+from sensor_sim.sensors.stream import measure_packet
+from sensor_sim.sim.fake import FakeFrankaEnv
+from sensor_sim.tasks.place_t.expert import pinch_world
+from sensor_sim.tasks.place_t.task import place_t_episode_success
 
 
 def _measurement(snapshot: str, start: float = 0.0, end: float = 0.05) -> dict:
@@ -91,7 +82,10 @@ def test_step_changes_the_next_packet():
     ticks = nxt["physics_step"] - first["physics_step"]
     assert ticks > 0 and ticks % 25 == 0
     assert nxt["snapshot_id"] != first["snapshot_id"]
-    assert np.linalg.norm(pinch_world(nxt["hand_pose"]) - (pinch_world(first["hand_pose"]) + np.array([0.02, 0.0, 0.0]))) < 5e-3
+    assert (
+        np.linalg.norm(pinch_world(nxt["hand_pose"]) - (pinch_world(first["hand_pose"]) + np.array([0.02, 0.0, 0.0])))
+        < 5e-3
+    )
     assert not np.allclose(nxt["t_position"], first["t_position"])
 
 
@@ -151,20 +145,24 @@ def test_physical_measurements_come_from_the_wrist_film():
     assert measured["imu"]["definition"] == "visionsim_emulate_imu"
     assert measured["itof"]["taps"].shape[0] == 4
     assert measured["events"]["packet"].shape[1] == 4
-    assert np.linalg.norm(measured["stereo"]["right_origin"] - measured["stereo"]["left_origin"]) == pytest.approx(0.065)
+    assert np.linalg.norm(measured["stereo"]["right_origin"] - measured["stereo"]["left_origin"]) == pytest.approx(
+        0.065
+    )
     assert float(np.max(measured["policy"]["images"]["rgb"])) > 0.0
     zeros = np.zeros((4, 4, 15), dtype=np.float32)
     itof, events, imu = _calls()
     with pytest.raises(ClosedLoopError, match="zero_image"):
-        measurements_from_products(packet, _bundle(zeros, np.ones((4, 4))), itof=itof, events=events, imu_emulate=imu, luma_history=[])
+        measurements_from_products(
+            packet, _bundle(zeros, np.ones((4, 4))), itof=itof, events=events, imu_emulate=imu, luma_history=[]
+        )
 
 
 def test_panda_mesh_and_depth_aov_are_the_physical_arm():
     import inspect
 
-    from sensor_sim.policy.franka_placement import PANDA_URDF
-    from sensor_sim.policy.mitsuba_step import enable_distance_aov, load_kitchen_scene
-    from sensor_sim.policy.robot_meshes import mesh_file
+    from sensor_sim.robots.franka.meshes import mesh_file
+    from sensor_sim.robots.franka.spec import PANDA_URDF
+    from sensor_sim.sensors.mitsuba.backend import enable_distance_aov, load_kitchen_scene
 
     resolved = mesh_file("package://franka_description/meshes/visual/link0.dae", PANDA_URDF)
     assert resolved.name == "link0.stl"
@@ -178,7 +176,7 @@ def test_panda_mesh_and_depth_aov_are_the_physical_arm():
 
 
 def test_counter_collision_keeps_the_island_and_drops_the_base_footprint():
-    from sensor_sim.policy.franka_isaac import BASE_CLEARANCE_M, faces_clear_of_base
+    from sensor_sim.sim.isaac.backend import BASE_CLEARANCE_M, faces_clear_of_base
 
     vertices = np.array(
         [[0.0, 0.0, 0.0], [0.05, 0.0, 0.0], [0.0, 0.05, 0.0], [1.0, 0.0, 0.8], [1.1, 0.0, 0.8], [1.0, 0.1, 0.8]],
@@ -194,7 +192,11 @@ def test_counter_collision_keeps_the_island_and_drops_the_base_footprint():
     assert split
     centroids = [split_points[face][:, :2].mean(axis=0) for face in split]
     assert all(float(np.linalg.norm(centroid)) >= BASE_CLEARANCE_M for centroid in centroids)
-    assert any(float(np.linalg.norm(split_points[index, :2] - np.array([0.0, 1.2])).min()) < 0.2 for face in split for index in face)
+    assert any(
+        float(np.linalg.norm(split_points[index, :2] - np.array([0.0, 1.2])).min()) < 0.2
+        for face in split
+        for index in face
+    )
 
 
 def test_bundle_meshes_keep_the_room_and_skip_the_arm_and_t(tmp_path):
@@ -230,7 +232,7 @@ def test_bundle_roundtrip_records_panda_and_t(tmp_path):
         "kitchen1",
         {"panda_hand": (vertices, faces, "panda_hand"), "policy_t": (vertices, faces, "t")},
     )
-    from sensor_sim.policy.closed_loop import require_bundle
+    from sensor_sim.scenes.bundle import require_bundle
 
     manifest = require_bundle(tmp_path, "kitchen1")
     roles = {item["dynamic_role"] for item in manifest["instances"]}
@@ -238,7 +240,7 @@ def test_bundle_roundtrip_records_panda_and_t(tmp_path):
 
 
 def test_proprioception_is_the_panda_and_rejects_so101():
-    from sensor_sim.policy.closed_loop import require_panda_state
+    from sensor_sim.robots.franka.spec import require_panda_state
 
     require_panda_state(PANDA_STATE_NAMES)
     with pytest.raises(ClosedLoopError, match="panda_state"):
@@ -246,7 +248,7 @@ def test_proprioception_is_the_panda_and_rejects_so101():
 
 
 def test_scripted_push_contacts_and_moves_the_t_toward_the_goal():
-    from sensor_sim.policy.closed_loop import CONTACT_FORCE_N, PUSH_DISTANCE_M, scripted_push
+    from sensor_sim.tasks.place_t.expert import CONTACT_FORCE_N, PUSH_DISTANCE_M, scripted_push
 
     env = FakeFrankaEnv()
     start = env.t_position.copy()
@@ -297,9 +299,6 @@ def test_bootstrap_interval_matches_the_percentile_of_four_resamples():
 def test_stereo_baseline_and_event_order():
     left, right = stereo_eyes(np.zeros(3), np.array([1.0, 0.0, 0.0]))
     assert np.linalg.norm(right - left) == pytest.approx(0.065)
-    near = disparity_from_depth(np.array([1.0]))
-    far = disparity_from_depth(np.array([2.0]))
-    assert near[0] == pytest.approx(2.0 * far[0])
 
     def generate(frame, stamp):
         if stamp < 0.05:
@@ -324,18 +323,26 @@ def _gradient_film() -> tuple[np.ndarray, np.ndarray]:
 
 
 def test_fast_and_physical_are_one_wrist_view():
-    from sensor_sim.policy.closed_loop import CONTROL_TICKS, SensorSession, collect_episode, paired_from_products, require_same_view, rq1_summary
-    from sensor_sim.policy.sensor_methods import FAST, PHYSICAL
+    from sensor_sim.envs.closed_loop import collect_episode
+    from sensor_sim.envs.timing import CONTROL_TICKS
+    from sensor_sim.eval.stats import latency_summary
+    from sensor_sim.sensors.measurements import paired_from_products, require_same_view
+    from sensor_sim.sensors.methods import FAST, PHYSICAL
+    from sensor_sim.sensors.stream import SensorSession
 
     packet = FakeFrankaEnv().packet()
     film, distance = _gradient_film()
     itof, events, imu = _calls()
-    pair = paired_from_products(packet, _bundle(film, distance), itof=itof, events=events, imu_emulate=imu, luma_history=[])
+    pair = paired_from_products(
+        packet, _bundle(film, distance), itof=itof, events=events, imu_emulate=imu, luma_history=[]
+    )
     assert pair["view"]["snapshot_id"] == packet["snapshot_id"]
     assert pair["fast"]["view"]["camera_origin_m"] == pair["physical"]["view"]["camera_origin_m"]
     assert pair["fast"]["polarization"]["definition"] == FAST["polarization"]
     assert pair["physical"]["polarization"]["definition"] == PHYSICAL["polarization"]
-    difference = np.max(np.abs(pair["fast"]["policy"]["images"]["polarization"] - pair["physical"]["policy"]["images"]["polarization"]))
+    difference = np.max(
+        np.abs(pair["fast"]["policy"]["images"]["polarization"] - pair["physical"]["policy"]["images"]["polarization"])
+    )
     assert difference > 0.0
     moved = {"view": dict(pair["fast"]["view"])}
     moved["view"]["camera_origin_m"] = [value + 1.0 for value in pair["fast"]["view"]["camera_origin_m"]]
@@ -350,7 +357,12 @@ def test_fast_and_physical_are_one_wrist_view():
             rgb = np.roll(rgb, 1, axis=1)
         if camera == "polarization":
             return {"stokes": film, "distance_m": distance}
-        return {"rgb": rgb, "distance_m": distance, "albedo": np.full(distance.shape, 0.5), "intensity": rgb.mean(axis=-1)}
+        return {
+            "rgb": rgb,
+            "distance_m": distance,
+            "albedo": np.full(distance.shape, 0.5),
+            "intensity": rgb.mean(axis=-1),
+        }
 
     session = SensorSession(render, itof=itof, events=events, imu=imu, spp=1)
     rows, images = collect_episode(
@@ -368,18 +380,18 @@ def test_fast_and_physical_are_one_wrist_view():
     assert float(np.max(images["physical_rgb"])) > 1e-8
     assert rows[0]["policy_in_clock"] == 0
     assert rows[0]["fast_seconds"] >= 0.0 and rows[0]["physical_seconds"] >= rows[0]["render_seconds"]
-    summary = rq1_summary([1.0, 0.01, 0.02, 0.03, 0.04])
+    summary = latency_summary([1.0, 0.01, 0.02, 0.03, 0.04])
     assert summary["policy_in_clock"] == 0
     assert summary["clock"] == "sensor_only_frames_2_end"
     assert summary["realtime_20hz"] == 1
     assert summary["median_s"] == pytest.approx(0.025)
     assert summary["step_budget_s"] == pytest.approx(0.05)
-    assert rq1_summary([0.01, 0.2, 0.2])["realtime_20hz"] == 0
+    assert latency_summary([0.01, 0.2, 0.2])["realtime_20hz"] == 0
 
 
 def test_each_condition_selects_one_sensor_and_the_report_is_finite():
-    from sensor_sim.policy.closed_loop import condition_spec, paired_from_products, sensor_report
-    from sensor_sim.policy.sensor_methods import FAST, PHYSICAL
+    from sensor_sim.sensors.measurements import condition_spec, paired_from_products, sensor_report
+    from sensor_sim.sensors.methods import FAST, PHYSICAL
 
     assert condition_spec("s0_rgb") == ((), False)
     assert condition_spec("stokes") == (("polarization",), False)
@@ -391,7 +403,9 @@ def test_each_condition_selects_one_sensor_and_the_report_is_finite():
     packet = FakeFrankaEnv().packet()
     film, distance = _gradient_film()
     itof, events, imu = _calls()
-    pair = paired_from_products(packet, _bundle(film, distance), itof=itof, events=events, imu_emulate=imu, luma_history=[])
+    pair = paired_from_products(
+        packet, _bundle(film, distance), itof=itof, events=events, imu_emulate=imu, luma_history=[]
+    )
     physical = sensor_report(pair["physical"])
     fast = sensor_report(pair["fast"])
     assert physical["polarization"]["definition"] == PHYSICAL["polarization"]
@@ -402,7 +416,8 @@ def test_each_condition_selects_one_sensor_and_the_report_is_finite():
 
 def test_imu_uses_the_control_interval():
     """Physical IMU is VisionSIM. The fast finite difference uses the pose interval stored on the packet."""
-    from sensor_sim.policy.closed_loop import CONTROL_TICKS, PHYSICS_DT, fast_from_products
+    from sensor_sim.envs.timing import CONTROL_TICKS, PHYSICS_DT
+    from sensor_sim.sensors.measurements import fast_from_products
 
     packet = FakeFrankaEnv().packet()
     seen = {}
@@ -420,6 +435,7 @@ def test_imu_uses_the_control_interval():
     )
     assert measured["imu"]["definition"] == "visionsim_emulate_imu"
     assert seen["dt"] == pytest.approx(PHYSICS_DT)
+    assert seen["count"] >= 4
     assert measured["imu"]["imu"][2] == pytest.approx(-9.8)
     moved = packet["pose_history"].copy()
     moved[-1, 2, 3] += 0.05
@@ -432,7 +448,7 @@ def test_imu_uses_the_control_interval():
 
 def test_scripted_push_approaches_a_distant_t():
     """The far move stays at the current height. The descent starts over the T."""
-    from sensor_sim.policy.closed_loop import (
+    from sensor_sim.tasks.place_t.expert import (
         APPROACH_CLEARANCE_M,
         DEFAULT_PARK_OFFSET_M,
         beside_point,
@@ -461,12 +477,11 @@ def test_scripted_push_approaches_a_distant_t():
 
 
 def test_setup_tee_has_more_than_three_vertices_and_the_support_clears_the_base():
-    from pathlib import Path
 
-    from sensor_sim.policy.franka_isaac import load_setup_tee, support_clears_base, support_under_tee
+    from sensor_sim.scenes.layout import load_setup_tee
+    from sensor_sim.sim.isaac.backend import support_clears_base, support_under_tee
 
-    root = Path(__file__).resolve().parents[1]
-    tee = load_setup_tee(root, "kitchen1")
+    tee = load_setup_tee(data_root(), "kitchen1")
     assert tee["vertex_count"] > 3
     assert tee["face_count"] > 3
     box = support_under_tee(tee["vertices"], tee["position"], tee["yaw"])
@@ -477,12 +492,11 @@ def test_setup_tee_has_more_than_three_vertices_and_the_support_clears_the_base(
 
 def test_park_offset_is_one_mm_outside_kitchen1_hull():
     """Park uses the convex-hull support radius plus 1 mm, not a fixed 4 cm."""
-    from pathlib import Path
 
-    from sensor_sim.policy.closed_loop import PARK_CLEARANCE_M, beside_point, park_offset_m
-    from sensor_sim.policy.franka_isaac import load_setup_tee
+    from sensor_sim.scenes.layout import load_setup_tee
+    from sensor_sim.tasks.place_t.expert import PARK_CLEARANCE_M, beside_point, park_offset_m
 
-    tee = load_setup_tee(Path(__file__).resolve().parents[1], "kitchen1")
+    tee = load_setup_tee(data_root(), "kitchen1")
     goal = np.asarray(tee["position"], dtype=np.float64) + np.array([0.0, 0.2, 0.0])
     offset = park_offset_m(tee["vertices"], tee["yaw"], tee["position"], goal)
     park = beside_point(tee["position"], goal, offset)
@@ -494,7 +508,7 @@ def test_park_offset_is_one_mm_outside_kitchen1_hull():
 
 
 def test_scripted_push_commands_through_centroid_after_contact_force():
-    from sensor_sim.policy.closed_loop import CONTACT_FORCE_N, PUSH_DISTANCE_M, pinch_world, scripted_push
+    from sensor_sim.tasks.place_t.expert import CONTACT_FORCE_N, PUSH_DISTANCE_M, pinch_world, scripted_push
 
     packet = FakeFrankaEnv().packet()
     pinch = pinch_world(packet["hand_pose"])
@@ -502,7 +516,9 @@ def test_scripted_push_commands_through_centroid_after_contact_force():
     packet["goal"] = packet["t_position"] + np.array([0.10, 0.0, 0.0])
     packet["park_offset_m"] = 0.026
     packet["hand_pose"] = packet["hand_pose"].copy()
-    packet["hand_pose"][:3, 3] = packet["t_position"] - np.array([0.026, 0.0, 0.0]) - packet["hand_pose"][:3, 2] * 0.1123
+    packet["hand_pose"][:3, 3] = (
+        packet["t_position"] - np.array([0.026, 0.0, 0.0]) - packet["hand_pose"][:3, 2] * 0.1123
+    )
     # Without force, stay in the overlap phase (command toward the face).
     cold = scripted_push(packet)
     assert float(cold[0]) > 0.0
@@ -514,7 +530,7 @@ def test_scripted_push_commands_through_centroid_after_contact_force():
 
 
 def test_rgb_film_keeps_depth_and_albedo_when_alpha_is_omitted():
-    from sensor_sim.policy.mitsuba_step import rgb_channel_map
+    from sensor_sim.sensors.mitsuba.backend import rgb_channel_map
 
     aov = [
         "integrator.R",
@@ -533,7 +549,8 @@ def test_rgb_film_keeps_depth_and_albedo_when_alpha_is_omitted():
 
 
 def test_episode_reset_clears_the_event_clock_and_a_dark_fast_image_is_kept():
-    from sensor_sim.policy.closed_loop import SensorSession, require_policy_rgb
+    from sensor_sim.sensors.measurements import require_policy_rgb
+    from sensor_sim.sensors.stream import SensorSession
 
     session = SensorSession(render=lambda *_args, **_kwargs: None)
     session._emulator = object()
@@ -547,7 +564,7 @@ def test_episode_reset_clears_the_event_clock_and_a_dark_fast_image_is_kept():
 
 
 def test_fast_spp1_miss_is_kept():
-    from sensor_sim.policy.closed_loop import fast_from_products
+    from sensor_sim.sensors.measurements import fast_from_products
 
     packet = FakeFrankaEnv().packet()
     film = np.zeros((4, 4, 15), dtype=np.float32)
@@ -560,20 +577,20 @@ def test_fast_spp1_miss_is_kept():
 
 
 def test_collect_refuses_a_scripted_command():
-    from sensor_sim.policy.closed_loop import collect_episode
+    from sensor_sim.envs.closed_loop import collect_episode
 
     with pytest.raises(ClosedLoopError, match="scripted_rejected"):
         collect_episode(FakeFrankaEnv(), version="physical", steps=1, seed=0, session=object())
 
 
-def test_action_queue_horizons_differ_for_act_and_diffusion():
+def test_act_action_queue_and_realtime_budgets():
     from collections import deque
 
-    from sensor_sim.policy.closed_loop import (
+    from sensor_sim.envs.timing import (
         POLICY_BUDGET_S,
         action_steps_for_policy,
         chunk_budget_s,
-        condition_spec,
+        free_sensor_s,
         model_call_hz,
         net_forwards_per_chunk,
         observation_budget_s,
@@ -581,29 +598,27 @@ def test_action_queue_horizons_differ_for_act_and_diffusion():
         realtime_chunk_ok,
         realtime_replan_ok,
     )
+    from sensor_sim.sensors.measurements import condition_spec
 
     assert action_steps_for_policy("act") == 8
-    assert action_steps_for_policy("diffusion") == 4
     assert model_call_hz("act") == 2.5
-    assert model_call_hz("diffusion") == 5.0
     assert observation_budget_s("act") == 0.4
-    assert observation_budget_s("diffusion") == 0.2
     assert chunk_budget_s("act") == 0.4
-    assert chunk_budget_s("diffusion") == 0.2
     assert policy_budget_s() == POLICY_BUDGET_S == 0.05
+    assert free_sensor_s("act", 0.022) == pytest.approx(0.378)
+    assert free_sensor_s("act", 0.5) < 0.0
     assert realtime_chunk_ok(0.39, "act") == 1
     assert realtime_chunk_ok(0.41, "act") == 0
     assert realtime_replan_ok(0.04) == 1
     assert realtime_replan_ok(0.06) == 0
     assert net_forwards_per_chunk("act") == 1
-    assert net_forwards_per_chunk("diffusion") == 8
     sensors, use_imu = condition_spec("stereo_imu")
     assert sensors == ("stereo",) and use_imu is True
     all_sensors, all_imu = condition_spec("all")
     assert "polarization" in all_sensors and all_imu is True
 
     chunk = np.arange(40, dtype=np.float32).reshape(8, 5)
-    for kind, expected in (("act", 8), ("diffusion", 4)):
+    for kind, expected in (("act", 8),):
         queue = deque()
         for action in chunk[: action_steps_for_policy(kind)]:
             queue.append(action)
@@ -638,7 +653,7 @@ def _stream_packet(snapshot_id: str, physics_step: int = 0) -> dict:
 
 
 def _stream_session(film, distance):
-    from sensor_sim.policy.closed_loop import SensorSession
+    from sensor_sim.sensors.stream import SensorSession
 
     itof, events, imu = _calls()
 
@@ -665,7 +680,7 @@ def _stream_session(film, distance):
 
 def test_sensor_stream_same_snapshot_and_newest_preferred():
     """Fast S1 films must not fuse with slow S0; pending keeps only the newest id."""
-    from sensor_sim.policy.closed_loop import SensorStream
+    from sensor_sim.sensors.stream import SensorStream
 
     film, distance = _gradient_film()
     session = _stream_session(film, distance)
@@ -698,7 +713,7 @@ def test_sensor_stream_same_snapshot_and_newest_preferred():
 
 def test_sensor_stream_no_cross_snapshot_fuse_on_partial_pumps():
     """Pumping across submits never publishes a mixed-snapshot ObsPacket."""
-    from sensor_sim.policy.closed_loop import SensorStream
+    from sensor_sim.sensors.stream import SensorStream
 
     film, distance = _gradient_film()
     session = _stream_session(film, distance)
@@ -720,18 +735,17 @@ def test_sensor_stream_no_cross_snapshot_fuse_on_partial_pumps():
     assert latest.pair["physical"]["imu"]["snapshot_id"] == latest.snapshot_id
 
 
-def test_rq2_rq3_use_distance_not_binary_success(tmp_path, monkeypatch):
-    """write_rq metrics are median ||T-goal|| and RGB-baseline deltas."""
+def test_report_uses_distance_to_goal_not_binary_success(tmp_path):
+    """Report metrics are the median final ||T-goal|| and deltas against the RGB-only baseline."""
     import json
-    from pathlib import Path
 
-    import scripts.policy.run_closed_loop as runner
+    from sensor_sim.config import ExperimentConfig, replace
+    from sensor_sim.eval.report import write_report
+    from sensor_sim.runs import RunLayout
 
-    root = tmp_path / "closed_loop"
-    monkeypatch.setattr(runner, "OUT", root)
-    monkeypatch.setattr(runner, "SCENES", ("kitchen1",))
-    for policy in ("act", "diffusion"):
-        collect = root / "collect" / "isaac" / "kitchen1" / "paired" / policy
+    run = RunLayout(tmp_path / "run")
+    for _policy in ("act",):
+        collect = run.episodes("kitchen1")
         collect.mkdir(parents=True)
         collect.joinpath("transitions.json").write_text(
             json.dumps(
@@ -767,18 +781,18 @@ def test_rq2_rq3_use_distance_not_binary_success(tmp_path, monkeypatch):
         )
     for version in ("physical", "fast"):
         for condition, err in (("s0_rgb", 0.20), ("stokes", 0.10), ("stereo_imu", 0.15), ("all", 0.05)):
-            for policy in ("act", "diffusion"):
-                folder = root / "eval" / "isaac" / "kitchen1" / version / condition / policy
-                folder.mkdir(parents=True)
-                folder.joinpath("seed0.json").write_text(
+            for policy in ("act",):
+                path = run.eval_file("kitchen1", version, condition, policy, 0)
+                path.parent.mkdir(parents=True)
+                path.write_text(
                     json.dumps({"episodes": [{"success": 0, "position_error_m": err, "view_matched": 1}]}) + "\n",
                     encoding="utf-8",
                 )
-    # Eval replan rows with dual gates so RQ1 charts can annotate stall/age.
-    for policy in ("act", "diffusion"):
-        folder = root / "eval" / "isaac" / "kitchen1" / "physical" / "s0_rgb" / policy
-        folder.mkdir(parents=True, exist_ok=True)
-        folder.joinpath("seed0.json").write_text(
+    # Eval replan rows with both real-time gates so the latency chart can annotate stall and age.
+    for policy in ("act",):
+        path = run.eval_file("kitchen1", "physical", "s0_rgb", policy, 0)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
             json.dumps(
                 {
                     "policy": policy,
@@ -817,21 +831,20 @@ def test_rq2_rq3_use_distance_not_binary_success(tmp_path, monkeypatch):
             + "\n",
             encoding="utf-8",
         )
-    runner.write_rq()
-    rq1 = json.loads((root / "rq" / "rq1_latency.json").read_text(encoding="utf-8"))
-    assert rq1["policy_budget_s"] == 0.05
-    gates = rq1["scenes"]["kitchen1"]["policies"]["act"]["dual_gates"]
+    write_report(replace(ExperimentConfig(), scenes=("kitchen1",)), run)
+    latency = json.loads((run.report / "latency.json").read_text(encoding="utf-8"))
+    assert latency["policy_budget_s"] == 0.05
+    gates = latency["scenes"]["kitchen1"]["policies"]["act"]["dual_gates"]
     assert gates["realtime_chunk"] == 1
     assert gates["realtime_replan"] == 1
     assert gates["age_s"]["median_s"] == pytest.approx(0.3)
-    rq2 = json.loads((root / "rq" / "rq2_physical_minus_fast.json").read_text(encoding="utf-8"))
-    stokes = rq2["scenes"]["kitchen1"]["policies"]["act"]["conditions"]["stokes"]
+    physical_vs_fast = json.loads((run.report / "physical_vs_fast.json").read_text(encoding="utf-8"))
+    stokes = physical_vs_fast["scenes"]["kitchen1"]["policies"]["act"]["conditions"]["stokes"]
     assert stokes["physical_position_error_m"] == 0.10
     assert stokes["fast_position_error_m"] == 0.10
     assert "paired_mean" not in stokes
-    rq3 = json.loads((root / "rq" / "rq3_marginal.json").read_text(encoding="utf-8"))
-    assert rq3["scenes"]["kitchen1"]["act"]["stokes"]["delta_m"] == pytest.approx(0.10)
-    assert rq3["scenes"]["kitchen1"]["act"]["all"]["delta_m"] == pytest.approx(0.15)
-    assert (root / "rq" / "charts" / "rq1_latency.png").is_file()
-    assert (root / "rq" / "charts" / "rq2_physical_minus_fast.png").is_file()
-    assert (root / "rq" / "charts" / "rq3_marginal.png").is_file()
+    gain = json.loads((run.report / "sensor_gain.json").read_text(encoding="utf-8"))
+    assert gain["scenes"]["kitchen1"]["act"]["stokes"]["delta_m"] == pytest.approx(0.10)
+    assert gain["scenes"]["kitchen1"]["act"]["all"]["delta_m"] == pytest.approx(0.15)
+    for chart in ("latency.png", "physical_vs_fast.png", "sensor_gain.png"):
+        assert (run.report / "charts" / chart).is_file()

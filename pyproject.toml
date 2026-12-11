@@ -1,7 +1,7 @@
 [project]
 name = "sensor-sim"
 version = "0.1.0"
-description = "Mitsuba 3 computational-imaging sensor simulator"
+description = "Closed-loop robot policy learning with physically rendered versus fast sensors"
 authors = [
     { name = "Christian Moore", email = "moorechristian15@yahoo.com" }
 ]
@@ -9,29 +9,65 @@ requires-python = ">=3.12"
 dependencies = [
     "matplotlib>=3.11.2",
     "mitsuba==3.9.1",
-    "mujoco>=4.0.1",
     "numpy>=2.5.4",
-    "pytest>=9.2.0",
     "pyyaml>=6.0.3",
-    "scikit-learn>=1.9.1",
+    "scipy>=1.18.1",
     "torch==2.15.0",
     "visionsim",
 ]
 
 [project.scripts]
-phase0 = "sensor_sim.render:main"
-phase1 = "sensor_sim.phase1:main"
-phase2 = "sensor_sim.phase2:main"
-phase3 = "sensor_sim.phase3:main"
-phase4 = "sensor_sim.phase4:main"
-film-sample = "sensor_sim.film.sample:main"
-film-dataset = "sensor_sim.film.dataset:main"
-film-train = "sensor_sim.film.train:main"
-film-sfp = "sensor_sim.film.sfp:main"
-scene-gen = "sensor_sim.scene_gen.cli:main"
+sensor-sim = "sensor_sim.cli:entry"
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.0",
+    "pyright==1.1.407",
+    "pytest>=9.2.0",
+    "ruff==0.17.7",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers"]
+markers = [
+    "gpu: needs an NVIDIA GPU and the CUDA Mitsuba variants",
+    "isaac: needs Isaac Sim (SENSOR_SIM_ISAAC or the Isaac interpreter)",
+    "blender: needs a Blender binary (SENSOR_SIM_BLENDER or tools/)",
+    "data: needs local scene data that is not in git",
+]
+
+[tool.ruff]
+line-length = 120
+# The package is imported by Isaac Sim's Python 3.11 as well as the 3.12 project venv.
+target-version = "py311"
+src = ["src", "tests"]
+extend-exclude = ["third_party", "data", "outputs", "tools"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "PTH", "NPY", "RUF100", "TID252"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["sensor_sim"]
+
+[tool.pyright]
+include = [
+    "src/sensor_sim/config.py", "src/sensor_sim/paths.py", "src/sensor_sim/runs.py",
+    "src/sensor_sim/utils", "src/sensor_sim/cli", "src/sensor_sim/eval",
+    "src/sensor_sim/training", "src/sensor_sim/policies", "src/sensor_sim/sensors",
+    "src/sensor_sim/scenes", "src/sensor_sim/envs/factory.py",
+    "src/sensor_sim/robots/base.py", "src/sensor_sim/sim/base.py", "src/sensor_sim/tasks/base.py",
+]
+exclude = [
+    "src/sensor_sim/sim/isaac",
+    "src/sensor_sim/sensors/mitsuba/backend.py",
+    "src/sensor_sim/scenes/sources/blender_layout/bpy",
+]
+extraPaths = ["third_party/visionsim"]
+pythonVersion = "3.11"
+typeCheckingMode = "basic"
+reportMissingImports = "warning"
+reportMissingModuleSource = "none"
 
 [tool.uv]
 environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]

@@ -42,7 +42,8 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 DEST="${MITSUBA_SRC:-"$ROOT/third_party/mitsuba3"}"
 PATCH="$ROOT/third_party/mitsuba-reuse-graph.patch"
 VARIANT_PATCH="$ROOT/third_party/mitsuba-variants.patch"
-TAG="v3.9.1"
+OPENEXR_PATCH="$ROOT/third_party/mitsuba-openexr-cstdint.patch"
+BASE="$(cat "$ROOT/third_party/mitsuba3_COMMIT")"
 REMOTE="https://github.com/mitsuba-renderer/mitsuba3.git"
 REQUIRED_VARIANT="cuda_ad_spectral_polarized"
 PULSE_PID=""
@@ -86,8 +87,10 @@ fi
 
 if [[ ! -d "$DEST/.git" && ! -f "$DEST/include/mitsuba/render/integrator.h" ]]; then
   mkdir -p "$(dirname "$DEST")"
-  echo "event=mitsuba_clone_start dest=$DEST tag=$TAG"
-  git clone --progress --branch "$TAG" --depth 1 "$REMOTE" "$DEST"
+  echo "event=mitsuba_clone_start dest=$DEST commit=$BASE"
+  git init "$DEST"
+  git -C "$DEST" fetch --progress --depth 1 "$REMOTE" "$BASE"
+  git -C "$DEST" checkout --detach FETCH_HEAD
   echo "event=mitsuba_clone_done dest=$DEST"
 fi
 
@@ -126,6 +129,16 @@ fi
 if [[ ! -d "$NEED" || ! -d "$IOR" ]]; then
   echo "event=mitsuba_submodules_missing cmake_defaults=$NEED ior=$IOR" >&2
   exit 1
+fi
+
+# OpenEXR 2.x uses uint64_t without <cstdint>; GCC 13+ rejects that. The file
+# lives in a submodule, so apply with patch(1) after the submodules exist.
+TILED="$DEST/ext/openexr/OpenEXR/IlmImf/ImfTiledMisc.cpp"
+if ! grep -q "#include <cstdint>" "$TILED"; then
+  patch -d "$DEST" -p1 --forward --silent < "$OPENEXR_PATCH"
+  echo "event=mitsuba_openexr_patch_applied dest=$DEST"
+else
+  echo "event=mitsuba_openexr_patch_present dest=$DEST"
 fi
 
 # The generated mitsuba.conf names every variant in a dictionary. Only the
@@ -172,14 +185,14 @@ export MITSUBA_SRC="$DEST"
 echo "event=mitsuba_compile_start detail=uv_sync_compiles_mitsuba expected_quiet_gaps_during_one_compiler_invocation stale=$stale"
 pulse_start "event=mitsuba_compile_still_running dest=$DEST"
 if [[ "$stale" == 1 ]]; then
-  uv sync -v --reinstall-package mitsuba
+  uv sync --locked -v --reinstall-package mitsuba
 else
-  uv sync -v
+  uv sync --locked -v
 fi
 pulse_stop
 echo "event=mitsuba_compile_done"
 
-uv run python - <<PY
+uv run --no-sync python - <<PY
 import json
 import os
 from pathlib import Path
@@ -204,8 +217,9 @@ header = dest / "include" / "mitsuba" / "render" / "integrator.h"
 if not header.is_file() or "m_reuse_graph" not in header.read_text(encoding="utf-8"):
     raise SystemExit("event=mitsuba_wrong_tree detail=reuse_graph_missing")
 print(f"event=mitsuba_header path={header}")
-dist = loaded.parent.parent / "mitsuba-3.9.1.dist-info" / "direct_url.json"
-record = json.loads(dist.read_text(encoding="utf-8")) if dist.is_file() else {}
+from importlib.metadata import distribution
+
+record = json.loads(distribution("mitsuba").read_text("direct_url.json") or "{}")
 source = record.get("url", "")
 print(
     "event=mitsuba_direct_url url="

@@ -1,40 +1,25 @@
+# Python and tooling
 .venv/
-.vendor/
-.missing_external/
-outputs/
 __pycache__/
 *.py[cod]
-.pytest_cache/
 *.egg-info/
-tools/
-dataset/
-# Local visual-review handoffs (zip and blend). Do not commit.
-local_review/
+.pytest_cache/
+.ruff_cache/
+.cache/
 
-# Generated experiment trees. Canonical scene/RQ slices stay tracked below.
-reports/**
-!reports/README.md
-!reports/rss_place_t/
-reports/rss_place_t/**
-!reports/rss_place_t/README.md
-!reports/rss_place_t/placement.json
-!reports/rss_place_t/setup/
-!reports/rss_place_t/setup/**
-# Local Blender scenes/backups; keep _mesh exports only in git.
-reports/rss_place_t/setup/*.blend
-reports/rss_place_t/setup/*.blend1
+# Editors
+.vscode/
+.idea/
+
+# Local installs, caches and run outputs; never committed (see docs/setup.md).
+# Anchored with a leading / so they do not match folders inside third_party/.
+/tools/
+/.vendor/
+/outputs/
+/build/
+/meshes/
+/textures/
+
+# Blender files are large; room layouts stay local in data/scenes/<room>/.
 *.blend
 *.blend1
-!reports/rss_place_t/bundles/
-!reports/rss_place_t/bundles/**
-!reports/rss_place_t/closed_loop/
-reports/rss_place_t/closed_loop/**
-!reports/rss_place_t/closed_loop/arm_fit/
-!reports/rss_place_t/closed_loop/arm_fit/**
-!reports/rss_place_t/closed_loop/rq/
-!reports/rss_place_t/closed_loop/rq/**
-!reports/rss_place_t/closed_loop/superseded.json
-!reports/rss_place_t/deliverables/
-reports/rss_place_t/deliverables/**
-!reports/rss_place_t/deliverables/rq_figures/
-!reports/rss_place_t/deliverables/rq_figures/**

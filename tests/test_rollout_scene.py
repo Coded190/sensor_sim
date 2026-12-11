@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from sensor_sim.policy.rollout_scene import approach_start, t_centers, t_triangles, write_obj
+from sensor_sim.scenes.preview_geometry import approach_start, t_centers, t_triangles, write_obj
 
 
 def test_start_is_four_centimetres_before_the_mark():
@@ -43,7 +43,7 @@ def test_collada_node_matrix_moves_the_mesh_into_the_link_frame(tmp_path):
         </COLLADA>""",
         encoding="utf-8",
     )
-    from sensor_sim.policy.rollout_scene import _read_collada
+    from sensor_sim.scenes.preview_geometry import _read_collada
 
     points = _read_collada(path)
     assert points.shape == (3, 3)
