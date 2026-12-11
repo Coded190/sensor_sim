@@ -7,6 +7,7 @@ eyes are the same camera shifted by ``offset``.
 
 from __future__ import annotations
 
+import gc
 import json
 import threading
 from hashlib import sha256
@@ -103,7 +104,21 @@ class MitsubaWrist:
         self.folder.mkdir(parents=True, exist_ok=True)
         self._last_rgb_snapshot: dict[int, object] = {}
         self._force_eye = threading.local()
+        self._closed = False
         event_line("mitsuba_wrist", scene=scene, spp=self.spp, bundle=str(bundle), urdf="panda_arm_hand", tee=str(obj))
+
+    def close(self) -> None:
+        """Free the loaded scenes. Later sessions in this process record only their own scenes."""
+        if self._closed:
+            return
+        from sensor_sim.sensors.mitsuba.backend import release_scene
+
+        self._closed = True
+        for render_scene in (self.scene, self.rgb_scene, self.rgb_scene_right, self.rgb_scene_fast):
+            release_scene(render_scene)
+        self._last_rgb_snapshot.clear()
+        gc.collect()
+        event_line("mitsuba_wrist_close")
 
     @staticmethod
     def _policy_res_film(scene: dict) -> None:
@@ -122,6 +137,9 @@ class MitsubaWrist:
         event_line("stereo_policy_res", width=POLICY_IMAGE, height=POLICY_IMAGE)
 
     def __call__(self, packet: dict, camera: str = "polarization", spp: int | None = None, offset=None) -> dict:
+        if self._closed:
+            # A render would load the scenes again and nothing would free them.
+            raise RuntimeError("reason=wrist_closed")
         snapshot = packet["mitsuba_snapshot"]
         payload = {key: snapshot[key] for key in ("wrist_camera", "link_matrices", "t_matrix")}
         if offset is not None:

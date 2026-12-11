@@ -179,12 +179,10 @@ def sensor_times(pair: dict) -> dict[str, dict[str, float]]:
 # Phases
 
 
-def run_isolated(config, run, scene, env, policies, options: ProfileOptions, steps: int, out: Path) -> dict:
+def run_isolated(config, env, session, scene, policies, options: ProfileOptions, steps: int, out: Path) -> dict:
     """Serial, synchronized stages; see the module docstring."""
     from sensor_sim.envs.closed_loop import clip_policy_action
-    from sensor_sim.envs.factory import make_sensor_session
 
-    session = make_sensor_session(config, scene, run=run)
     env.reset(config.seed)
     session.begin_episode()
     for policy in policies:
@@ -266,13 +264,11 @@ def run_isolated(config, run, scene, env, policies, options: ProfileOptions, ste
     return record
 
 
-def run_closed_loop(config, run, scene, env, policy, version: str, steps: int, out: Path) -> dict:
+def run_closed_loop(config, env, session, policy, version: str, steps: int, out: Path) -> dict:
     """The evaluation loop with one stack streamed. Writes the Gantt timeline and replan rows."""
     from sensor_sim.envs.closed_loop import clip_policy_action
-    from sensor_sim.envs.factory import make_sensor_session
     from sensor_sim.sensors.stream import SensorStream
 
-    session = make_sensor_session(config, scene, run=run)
     env.reset(config.seed)
     policy.reset()
     session.begin_episode()
@@ -370,15 +366,12 @@ def run_closed_loop(config, run, scene, env, policy, version: str, steps: int, o
     return record
 
 
-def run_torch(config, run, scene, env, policies, out: Path, raw: Path) -> dict:
+def run_torch(config, env, session, policies, out: Path, raw: Path) -> dict:
     """torch.profiler over the forward passes of each policy, on one measured snapshot per stack."""
     import torch
     from torch._C._profiler import _ExperimentalConfig
     from torch.profiler import ProfilerActivity, profile, schedule
 
-    from sensor_sim.envs.factory import make_sensor_session
-
-    session = make_sensor_session(config, scene, run=run)
     env.reset(config.seed)
     session.begin_episode()
     packet = env.packet()
@@ -446,12 +439,25 @@ def run_torch(config, run, scene, env, policies, out: Path, raw: Path) -> dict:
 
 def run_pass(config: ExperimentConfig, run: RunLayout, scene: str, name: str, options: ProfileOptions) -> dict:
     """Run the phases of pass ``name`` in this process."""
-    from sensor_sim.envs.factory import make_env
+    from sensor_sim.envs.factory import make_env, make_sensor_session
 
     out = profile_root(run) / name
     out.mkdir(parents=True, exist_ok=True)
     raw = profile_root(run) / "raw"
     summary: dict = {"pass": name, "scene": scene, "started": time.time(), "versions": _versions()}
+
+    def new_session():
+        # One per phase, closed at its end: a phase must not pay for the scenes of an earlier one.
+        return closing(make_sensor_session(config, scene, run=run))
+
+    def isolated(steps: int) -> None:
+        with new_session() as session:
+            run_isolated(config, env, session, scene, policies, options, steps, out)
+
+    def closed_loop(policy, version: str, steps: int) -> None:
+        with new_session() as session:
+            run_closed_loop(config, env, session, policy, version, steps, out)
+
     with closing(make_env(config, scene)) as env:
         policies = load_profile_policies(config, run, scene, options)
         try:
@@ -459,7 +465,7 @@ def run_pass(config: ExperimentConfig, run: RunLayout, scene: str, name: str, op
                 if _done(options, out / "isolated.json"):
                     event_line("profile_phase_skip", phase="isolated", reason="output_exists")
                 else:
-                    run_isolated(config, run, scene, env, policies, options, options.steps, out)
+                    isolated(options.steps)
                 for policy in policies:
                     for version in VERSIONS:
                         if _done(options, out / f"closed_loop_{policy.name}_{version}" / "closed_loop.json"):
@@ -469,16 +475,15 @@ def run_pass(config: ExperimentConfig, run: RunLayout, scene: str, name: str, op
                                 reason="output_exists",
                             )
                             continue
-                        run_closed_loop(config, run, scene, env, policy, version, options.closed_loop_steps, out)
+                        closed_loop(policy, version, options.closed_loop_steps)
             elif name == "torch":
-                run_torch(config, run, scene, env, policies, out, raw / "torch")
+                with new_session() as session:
+                    run_torch(config, env, session, policies, out, raw / "torch")
             elif name == "pyspy":
-                run_isolated(config, run, scene, env, policies, options, min(options.steps, 16), out)
+                isolated(min(options.steps, 16))
             elif name == "nsys":
-                run_isolated(config, run, scene, env, policies, options, min(options.steps, 8), out)
-                run_closed_loop(
-                    config, run, scene, env, policies[0], config.policy.version, min(options.closed_loop_steps, 16), out
-                )
+                isolated(min(options.steps, 8))
+                closed_loop(policies[0], config.policy.version, min(options.closed_loop_steps, 16))
             else:
                 raise ValueError(f"unknown profile pass {name}")
         finally:

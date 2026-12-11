@@ -186,27 +186,25 @@ def test_gap_table_compares_sense_plus_inference_with_the_chunk():
     assert budgets(("act",))["T_fwd_s"] == POLICY_BUDGET_S
 
 
-def test_profile_phases_and_report_on_the_fake_backend(tmp_path, monkeypatch):
+def test_profile_phases_and_report_on_the_fake_backend(tmp_path):
     pytest.importorskip("matplotlib")
-    from sensor_sim.envs import factory
     from sensor_sim.eval.profile import ProfileOptions, profile_root, run_closed_loop, run_isolated
     from sensor_sim.eval.profile_report import write_profile_report
     from sensor_sim.policies.factory import make_policy
     from sensor_sim.runs import RunLayout
     from sensor_sim.sim.fake import FakeFrankaEnv
 
-    monkeypatch.setattr(factory, "make_sensor_session", lambda *_a, **_k: _session())
     config = ExperimentConfig(scenes=("kitchen1",))
     run = RunLayout(tmp_path / "run")
     policies = [make_policy("act").eval(), make_policy("diffusion").eval()]
     options = ProfileOptions(policies=("act", "diffusion"), sense_every=2, forward_repeats=2, warmup=1, device="cpu")
     out = profile_root(run) / "spans"
     env = FakeFrankaEnv()
-    isolated = run_isolated(config, run, "kitchen1", env, policies, options, 4, out)
+    isolated = run_isolated(config, env, _session(), "kitchen1", policies, options, 4, out)
     assert len(isolated["snapshots"]) == 2
     assert len(isolated["snapshots"][0]["forwards"]["diffusion"]["fast"]) == 2
     assert len(isolated["actions"]) == 4
-    closed = run_closed_loop(config, run, "kitchen1", env, policies[0], "fast", 3, out)
+    closed = run_closed_loop(config, env, _session(), policies[0], "fast", 3, out)
     assert closed["replans"] and closed["realtime_factor"] > 0
     report = write_profile_report(config, run, "kitchen1", options)
     summary = json.loads((report / "profile_summary.json").read_text())

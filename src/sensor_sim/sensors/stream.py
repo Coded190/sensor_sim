@@ -354,6 +354,12 @@ class SensorSession:
         self._event_prev: np.ndarray | None = None
         self.extra_sensors: dict[str, Sensor] = {}
 
+    def close(self) -> None:
+        """Free the renderer's scenes. Wrap a session in ``contextlib.closing``."""
+        close = getattr(self.render, "close", None)
+        if close is not None:
+            close()
+
     def begin_episode(self) -> None:
         """Drop the event clock and the IMU bias. Each episode starts at time 0."""
         self._emulator = None

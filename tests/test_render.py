@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import gc
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +13,7 @@ from sensor_sim.paths import mitsuba_source_root, repo_path
 from sensor_sim.robots.franka.meshes import material_rgb, visual_matrix
 from sensor_sim.robots.franka.spec import PANDA_URDF
 from sensor_sim.robots.kinematics import load_urdf, visual_world
+from sensor_sim.sensors.mitsuba import backend
 from sensor_sim.sensors.mitsuba.backend import (
     _t_piece_matrices,
     arm_visuals,
@@ -19,10 +22,13 @@ from sensor_sim.sensors.mitsuba.backend import (
     ensure_dynamic,
     fill_dark_albedo,
     load_bound_scene,
+    release_scene,
     source_mitsuba_build,
     split_stokes_and_guides,
 )
 from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES, require_variant
+from sensor_sim.sensors.mitsuba.wrist import MitsubaWrist
+from sensor_sim.sensors.stream import SensorSession
 
 
 def test_reuse_graph_is_only_set_for_the_source_build():
@@ -140,3 +146,40 @@ def test_instance_move_changes_the_image_and_the_copper_t_has_s1():
     params.update()
     after = np.array(mi.render(loaded, spp=8, seed=1))
     assert float(np.mean(np.abs(before - after))) > 0.0
+
+
+@pytest.mark.gpu
+def test_release_scene_frees_the_loaded_scene():
+    # A scene kept after its session stays in the Dr.Jit registry and is traced by every later record.
+    pytest.importorskip("mitsuba")
+    require_variant()
+    scene = {"type": "scene", "integrator": {"type": "path"}, "light": {"type": "constant"}}
+    load_bound_scene(scene)
+    # mitsuba.Scene takes no weak reference; the traversed parameters hold the scene and do.
+    params = weakref.ref(backend._BOUND[id(scene)][1])
+    assert params() is not None
+    release_scene(scene)
+    gc.collect()
+    assert id(scene) not in backend._BOUND
+    assert params() is None
+    release_scene(scene)
+
+
+def test_closing_a_session_releases_every_wrist_scene():
+    wrist = object.__new__(MitsubaWrist)
+    names = ("scene", "rgb_scene", "rgb_scene_right", "rgb_scene_fast")
+    for name in names:
+        scene = {}
+        setattr(wrist, name, scene)
+        backend._BOUND[id(scene)] = (None, None)
+        backend._TEE_MESH.add(id(scene))
+    wrist._last_rgb_snapshot = {}
+    wrist._closed = False
+    session = SensorSession(wrist)
+    session.close()
+    session.close()
+    for name in names:
+        assert id(getattr(wrist, name)) not in backend._BOUND
+        assert id(getattr(wrist, name)) not in backend._TEE_MESH
+    with pytest.raises(RuntimeError, match="wrist_closed"):
+        session.render({}, camera="rgb")

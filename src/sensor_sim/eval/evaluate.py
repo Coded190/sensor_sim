@@ -33,7 +33,7 @@ from sensor_sim.envs.timing import (
 )
 from sensor_sim.runs import RunLayout
 from sensor_sim.sensors.measurements import release_sensors
-from sensor_sim.sensors.stream import SensorStream
+from sensor_sim.sensors.stream import SensorSession, SensorStream
 from sensor_sim.sim.base import PhysicsBackend
 from sensor_sim.utils.events import event_line
 from sensor_sim.utils.timeline import TimelineRecorder, set_timeline
@@ -76,16 +76,17 @@ def evaluate(config: ExperimentConfig, run: RunLayout, scene: str) -> dict:
     condition = config.policy.condition
     checkpoint = run.checkpoint(scene, version, condition, config.policy.type, config.seed)
     policy = load_policy(checkpoint)
-    with closing(make_env(config, scene)) as env:
-        return _evaluate(config, run, scene, policy, env)
+    with closing(make_env(config, scene)) as env, closing(make_sensor_session(config, scene, run=run)) as session:
+        return _evaluate(config, run, scene, policy, env, session)
 
 
-def _evaluate(config: ExperimentConfig, run: RunLayout, scene: str, policy: Policy, env: PhysicsBackend) -> dict:
+def _evaluate(
+    config: ExperimentConfig, run: RunLayout, scene: str, policy: Policy, env: PhysicsBackend, session: SensorSession
+) -> dict:
     version = config.policy.version
     condition = config.policy.condition
     kind = policy.name
     task = make_task(config)
-    session = make_sensor_session(config, scene, run=run)
     ta = action_steps_for_policy(kind)
     budget_chunk = chunk_budget_s(kind)
     budget_policy = policy_budget_s()

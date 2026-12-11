@@ -208,6 +208,20 @@ def load_bound_scene(scene: dict):
     return loaded
 
 
+def release_scene(scene: dict) -> None:
+    """Forget the loaded scene and the per-dict records of ``scene``.
+
+    Dr.Jit keeps every live shape, BSDF and emitter in one registry per
+    process, and a graph record covers the whole registry. A scene that stays
+    in ``_BOUND`` after its session makes every later record and replay
+    slower. The tables are keyed by ``id(scene)``, so an entry that outlives
+    its dict could also be matched by a new scene at the same address.
+    """
+    _BOUND.pop(id(scene), None)
+    _VISUALS.pop(id(scene), None)
+    _TEE_MESH.discard(id(scene))
+
+
 def enable_distance_aov(scene: dict) -> None:
     """Append a depth AOV. The channel name on the film is ``depth.T``."""
     integrator = scene.get("integrator")
