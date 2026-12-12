@@ -258,8 +258,12 @@ def main() -> None:
         f"trainable={sum(param.numel() for param in trainable)}",
         flush=True,
     )
-    optimizer = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=1e-10)
-    clip = 10.0
+    # SmolVLA's own preset: AdamW with betas (0.9, 0.95), then a linear warmup and a cosine decay
+    # to 2.5e-6, which LeRobot shortens in proportion when the run has fewer than 30 000 steps.
+    config.optimizer_lr = args.lr
+    optimizer = config.get_optimizer_preset().build(trainable)
+    schedule = config.get_scheduler_preset().build(optimizer, args.steps)
+    clip = float(config.optimizer_grad_clip_norm)
 
     folder = (
         args.run_dir
@@ -297,8 +301,9 @@ def main() -> None:
             )
             sys.exit(OUT_OF_MEMORY_EXIT)
         norm = float(torch.nn.utils.clip_grad_norm_(trainable, clip))
-        lr = args.lr
+        lr = float(optimizer.param_groups[0]["lr"])
         optimizer.step()
+        schedule.step()
         last = float(loss.detach())
         done = step + 1 == args.steps
         if not np.isfinite(last):
