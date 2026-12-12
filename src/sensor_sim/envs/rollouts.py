@@ -288,7 +288,7 @@ def _smoke(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBac
         and physical_defs["itof"] == "visionsim_simulate_measurements"
         and physical_defs["events"] == "visionsim_generate_events"
         and physical_defs["stereo"] == "mitsuba_stereo_pair_noisy"
-        and int(images["physical_itof"].shape[1]) == 4
+        and int(images["physical_itof"].shape[1]) == 3  # (I/A, Q/A, A) from sensors/policy_inputs.py
         and int(images["physical_events_packet"].shape[-1]) == 4
         and abs(float(report["stereo_baseline_m"]) - 0.065) < 1e-6
         and report["imu_max_abs"] > 0.0
