@@ -85,7 +85,7 @@ data/robots/franka_description/   Panda URDF and meshes (Apache-2.0, unmodified)
 data/scenes/<room>/               placement.json, bundle/ (manifest + PLY), layout_mesh/, arm_fit.json
                                   room.blend and setup.blend are local authoring inputs
 outputs/<experiment>/<run-id>/    one run: run.json, config.yaml, episodes/, checkpoints/,
-                                  eval/, timelines/, checks/, frames/, report/
+                                  eval/, traces/, timelines/, checks/, frames/, report/
 ```
 
 `<run-id>` is `YYYYMMDD-HHMMSS-<git short sha>`. `run.json` records the git

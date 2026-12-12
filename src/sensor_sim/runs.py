@@ -4,14 +4,18 @@
   run.json                     git commit, config, versions, one entry per command
   config.yaml                  resolved experiment config of the first command
   episodes/<scene>/            transitions.json + observations.npz (both sensor stacks)
+  episodes_heldout/<scene>/    the same files for demos that no policy trains on (optional)
   checkpoints/<scene>/<version>/<condition>/<policy>/seed<k>/
-    final/                     config.json, model.pt, stats.json, metrics.json, run.json
+    final/                     config.json, model.pt, stats.json, metrics.json, run.json,
+                               train_log.jsonl, model.json, architecture.txt
     steps/                     intermediate checkpoints when training.save_every is set
   eval/<scene>/<version>/<condition>/<policy>/seed<k>.json
+  traces/<scene>/<version>/<condition>/<policy>/seed<k>.npz   what the arm and the T did at every eval step
   timelines/                   per-eval sensor/policy timing intervals
   checks/<scene>/              smoke.json, sensors.json
   frames/<scene>/              rendered Stokes films (EXR)
-  report/                      latency.json, physical_vs_fast.json, sensor_gain.json, charts/
+  report/                      results.md, results.csv, results.json, dataset.json, latency.json,
+                               physical_vs_fast.json, sensor_gain.json, charts/
 """
 
 from __future__ import annotations
@@ -27,11 +31,17 @@ class RunLayout:
     def episodes(self, scene: str) -> Path:
         return self.root / "episodes" / scene
 
+    def heldout(self, scene: str) -> Path:
+        return self.root / "episodes_heldout" / scene
+
     def checkpoint(self, scene: str, version: str, condition: str, policy: str, seed: int) -> Path:
         return self.root / "checkpoints" / scene / version / condition / policy / f"seed{seed}"
 
     def eval_file(self, scene: str, version: str, condition: str, policy: str, seed: int) -> Path:
         return self.root / "eval" / scene / version / condition / policy / f"seed{seed}.json"
+
+    def trace_file(self, scene: str, version: str, condition: str, policy: str, seed: int) -> Path:
+        return self.root / "traces" / scene / version / condition / policy / f"seed{seed}.npz"
 
     def timeline(self, scene: str, policy: str, version: str, condition: str) -> Path:
         # One file per eval cell: evals of different conditions may run at the same time.

@@ -31,18 +31,18 @@ collect:
   # The expert finished in 76-102 control steps in 20 of 20 physics-only
   # episodes (expert_probe.py --config this file, seeds 0-19); 125 = slowest + 20, rounded up.
   steps: 125
-  episodes: 20
+  episodes: 50  # 20 demos gave 0 of 10 successes for ACT and Diffusion; 50 gave 4 and 2
   require_success: true
-  max_attempts: 40
+  max_attempts: 100
   disturb_m: 0.04  # sideways shoves in the approach; labels stay the expert's
 train:
-  steps: 12500
+  steps: 31250  # 40 passes over 50 demos; 12 500 steps gave fewer successes (docs/experiments)
   batch_size: 8
   lr: 1.0e-4
   save_every: 0
   keep_last: 3
 eval:
-  episodes: 5
+  episodes: 10
   mode: sync
   steps: 125
   conditions: [s0_rgb, stokes, stereo, imu, itof, events, stereo_imu, all]

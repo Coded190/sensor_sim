@@ -70,17 +70,18 @@ OOM_PATTERNS = re.compile(
 # kind plus, for trainers and evals, the condition, because memory grows with the
 # number of images a condition feeds. Fitted on an RTX 5080 at 32 spp on a 256
 # film (docs/experiments/kitchen1-push-t-preliminary.md, "Cost"):
-#   ACT       1588 MiB with 1 image, 2728 with 6 (2 demos); Diffusion 7166 with 6
+#   ACT       1588 MiB with 1 image, 2728 with 6 (2 demos); 2130 and 6218 (50 demos)
+#   Diffusion 5918 MiB with 1 image, 6518 with 2 (20 demos); 6210 with 1 (50 demos)
 #   SmolVLA   frozen SigLIP 3058 MiB (1 camera), 7026 (6); trainable 6108 (1), > 15.5 GB (6)
 #   collect 2290 MiB; eval 2120-2252 MiB
-# The ACT and Diffusion trainers hold the dataset on the GPU: about 300 MiB per
-# image for 20 demos (3100 frames x 3 x 128 x 128 x fp16).
+# The ACT and Diffusion trainers hold the dataset on the GPU: about 600 MiB per
+# image for 50 demos (6250 frames x 3 x 128 x 128 x fp16).
 IMAGES = {"s0_rgb": 1, "imu": 1, "polarization": 2, "stokes": 2, "itof": 2, "events": 2, "stereo": 3, "stereo_imu": 3}
-DATA_MIB_PER_IMAGE = 300
+DATA_MIB_PER_IMAGE = 600
 GPU_MIB_FIT = {  # kind: (MiB with one image, MiB per extra image)
     "collect": (3000, 0),
     "train_act": (1600 + DATA_MIB_PER_IMAGE, 230 + DATA_MIB_PER_IMAGE),
-    "train_diffusion": (3000 + DATA_MIB_PER_IMAGE, 830 + DATA_MIB_PER_IMAGE),
+    "train_diffusion": (5700 + DATA_MIB_PER_IMAGE, 350 + DATA_MIB_PER_IMAGE),
     "train_smolvla": (6200, 2800),
     "train_smolvla_frozen": (3100, 800),
     "eval_act": (2600, 0),
@@ -280,6 +281,10 @@ class Grid:
                             str(self.config.train.batch_size),
                             "--seed",
                             str(self.seed),
+                            "--log-every",
+                            str(self.config.train.log_every),
+                            "--probe-every",
+                            str(self.config.train.probe_every),
                         ]
                         if self.freeze_vision:
                             argv.append("--freeze-vision")
@@ -408,7 +413,11 @@ class Grid:
         job.attempts += 1
         job.peak_gpu_mib = job.peak_ram_mib = 0.0
         job.reserved_gpu_mib = self.need_gpu(job)
-        print(f"event=grid_start job={job.name} gpu={gpu} reserve_mib={job.reserved_gpu_mib:.0f}", flush=True)
+        print(
+            f"event=grid_start job={job.name} gpu={gpu} reserve_mib={job.reserved_gpu_mib:.0f} "
+            f"time={time.strftime('%Y-%m-%dT%H:%M:%S')}",
+            flush=True,
+        )
         self.save()
 
     def sample(self) -> None:
@@ -457,9 +466,11 @@ class Grid:
                 self.learn(job)
                 print(
                     f"event=grid_done job={job.name} seconds={seconds:.0f} peak_gpu_mib={job.peak_gpu_mib:.0f} "
-                    f"peak_ram_mib={job.peak_ram_mib:.0f}",
+                    f"peak_ram_mib={job.peak_ram_mib:.0f} {self.progress()}",
                     flush=True,
                 )
+                if job.family == "eval":
+                    self.report_cell(job)
             elif self.oom(job):
                 total = next((d["total"] for d in devices if d["index"] == job.gpu), 0.0)
                 grown = max(self.need_gpu(job), job.peak_gpu_mib) * OOM_GROWTH
@@ -489,6 +500,20 @@ class Grid:
                 if job.kind != "report":
                     job.status = "failed"
                     job.note = "dependency failed"
+
+    def progress(self) -> str:
+        wanted = [job for job in self.jobs.values() if job.status != "skipped"]
+        done = sum(job.status == "done" for job in wanted)
+        return f"finished={done}/{len(wanted)} time={time.strftime('%Y-%m-%dT%H:%M:%S')}"
+
+    def report_cell(self, job: Job) -> None:
+        """The cell's scores and fault flags in the driver's log. A fault here must not stop the grid."""
+        try:
+            from sensor_sim.eval.results import cell_line
+
+            print(cell_line(self.run, self.scene, job.policy, job.condition, job.version, self.seed), flush=True)
+        except Exception as error:  # the report is extra; the jobs are the point
+            print(f"event=grid_cell_failed job={job.name} error={error!r}", flush=True)
 
     def switch_to_frozen(self) -> None:
         self.freeze_vision = True

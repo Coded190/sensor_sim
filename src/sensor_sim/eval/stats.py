@@ -53,3 +53,14 @@ def percentile_summary(samples: list[float]) -> dict:
         "fps": 1.0 / median if median > 0.0 else None,
         "frames": "2-end" if len(samples) > 1 else "all",
     }
+
+
+def wilson_interval(successes: int, count: int, z: float = 1.959964) -> tuple[float, float]:
+    """95 % Wilson score interval of a success rate. Unlike the normal interval it stays useful at 0 of n and n of n."""
+    if count <= 0:
+        return 0.0, 1.0
+    rate = successes / count
+    scale = 1.0 + z * z / count
+    centre = (rate + z * z / (2 * count)) / scale
+    half = z * float(np.sqrt(rate * (1 - rate) / count + z * z / (4 * count * count))) / scale
+    return max(0.0, centre - half), min(1.0, centre + half)

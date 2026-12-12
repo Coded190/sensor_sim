@@ -32,6 +32,7 @@ from sensor_sim.envs.timing import (
     realtime_chunk_ok,
     realtime_replan_ok,
 )
+from sensor_sim.eval.trace import EvalTrace
 from sensor_sim.runs import RunLayout
 from sensor_sim.sensors.measurements import release_sensors
 from sensor_sim.sensors.stream import ObsPacket, SensorSession, SensorStream
@@ -167,6 +168,7 @@ def _evaluate(
     sync = mode == "sync"
     scores = []
     timeline = TimelineRecorder()
+    trace = EvalTrace()
     set_timeline(timeline)
     for episode in range(int(config.eval.episodes)):
         seed = eval_seed(config, episode)
@@ -184,6 +186,7 @@ def _evaluate(
         for step_i in range(int(config.eval.steps)):
             with timeline.span("main_loop", f"step_{step_i}"):
                 live = env.packet()
+                replanned = not queue
                 arrived = arrived or arrival(live, step_i)
                 if sync:
                     # Measured every step, so events and IMU see the same history as in collect.
@@ -296,13 +299,17 @@ def _evaluate(
                     )
                 action = queue.popleft()
                 action_t0 = time.perf_counter()
-                env.step(clip_policy_action(action))
+                after = env.step(clip_policy_action(action))
                 timeline.add("action_chunk", f"step_{step_i}", action_t0, time.perf_counter())
+                # In stream mode the newest image belongs to an earlier step, so none is kept.
+                seen = (current.pair[version].get("policy") or {}).get("images", {}).get("rgb") if sync else None
+                trace.step(step_i, live, action, after, image=seen, replan=replanned)
                 if not sync:
                     stream.pump(max_grabs=1)
         pose = env.predicate_pose()
         success = task.success(pose)
         position_error = task.position_error_m(pose)
+        ended = trace.finish(pose, seed)
         scores.append(
             {
                 "episode": episode,
@@ -311,6 +318,7 @@ def _evaluate(
                 "sync_snapshots": sync_snapshots,
                 "success": int(success),
                 "arrival": arrived,
+                **ended,
                 **task.metrics(pose),
                 "position_error_m": position_error,
                 "sensor_seconds": sensor_seconds,
@@ -337,6 +345,8 @@ def _evaluate(
             scene=scene,
             episode=episode,
             success=int(success),
+            outcome=ended["outcome"],
+            coverage=scores[-1].get("coverage"),
             position_error_m=position_error,
             backend=config.sim.type,
             version=version,
@@ -350,6 +360,8 @@ def _evaluate(
     timeline_path = run.timeline(scene, kind, version, condition)
     timeline.write(timeline_path)
     event_line("timeline_write", path=str(timeline_path), intervals=len(timeline.intervals))
+    trace_path = trace.write(run.trace_file(scene, version, condition, kind, config.seed))
+    event_line("trace_write", path=str(trace_path), episodes=len(trace.episodes))
     record = {
         "episodes": scores,
         "backend": config.sim.type,

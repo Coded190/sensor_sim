@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from sensor_sim.config import load_config
 from sensor_sim.paths import repo_path
 
 CONFIG = repo_path("configs", "experiments", "push-t-kitchen1-prelim.yaml")
@@ -65,7 +66,7 @@ def test_the_full_grid_has_one_collect_48_trains_48_evals_and_a_report(tmp_path)
 def test_smolvla_trains_in_the_lerobot_environment_with_the_config_steps(tmp_path):
     job = grid.Grid(_args(tmp_path)).jobs["train-smolvla-stereo-fast"]
     assert job.argv[1].endswith("train_smolvla.py")
-    assert job.argv[job.argv.index("--steps") + 1] == "12500"
+    assert job.argv[job.argv.index("--steps") + 1] == str(load_config(CONFIG).train.steps)
     assert "--freeze-vision" not in job.argv
     frozen = grid.Grid(_args(tmp_path, freeze_vision=True)).jobs["train-smolvla-stereo-fast"]
     assert "--freeze-vision" in frozen.argv and frozen.kind == "train_smolvla_frozen"
@@ -134,7 +135,7 @@ def test_a_smolvla_checkpoint_counts_only_with_the_current_vision_recipe(tmp_pat
 def test_resume_marks_finished_jobs_done(tmp_path):
     episodes = tmp_path / "episodes" / "kitchen1"
     episodes.mkdir(parents=True)
-    (episodes / "collect_summary.json").write_text(json.dumps({"kept": 20}))
+    (episodes / "collect_summary.json").write_text(json.dumps({"kept": load_config(CONFIG).collect.episodes}))
     jobs = grid.Grid(_args(tmp_path)).jobs
     assert jobs["collect"].status == "done"
     assert jobs["train-act-all-fast"].status == "pending"

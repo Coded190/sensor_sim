@@ -91,6 +91,8 @@ class TrainConfig:
     lr: float = 1e-4
     save_every: int = 0  # 0 saves only the final checkpoint
     keep_last: int = 3  # intermediate checkpoints kept when save_every > 0
+    log_every: int = 100  # steps per line of train_log.jsonl
+    probe_every: int = 2500  # steps between offline checks (training/probe.py); 0 is off
 
 
 @dataclass(frozen=True)
@@ -270,11 +272,12 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
         ("training.steps", config.train.steps),
         ("training.batch_size", config.train.batch_size),
         ("training.lr", config.train.lr),
+        ("training.log_every", config.train.log_every),
         ("eval.steps", config.eval.steps),
         ("eval.episodes", config.eval.episodes),
     ):
         if not value > 0:
             raise ConfigError(f"{key} must be positive")
-    if config.train.save_every < 0 or config.train.keep_last < 0:
-        raise ConfigError("training.save_every and training.keep_last must be nonnegative")
+    if min(config.train.save_every, config.train.keep_last, config.train.probe_every) < 0:
+        raise ConfigError("training.save_every, training.keep_last and training.probe_every must be nonnegative")
     return config

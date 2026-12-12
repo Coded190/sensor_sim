@@ -10,6 +10,9 @@ Three tables, each written as JSON with a chart under ``report/charts``:
 - ``sensor_gain.json``: for each sensor condition, the error reduction versus
   the RGB-only policy on the physical stack (positive means the sensor helps).
 
+``results.py`` adds one table over every cell (``results.md``) and checks on the
+demos (``dataset.json``).
+
 A missing collect or eval is reported as null with a reason, never as zero.
 """
 
@@ -34,6 +37,7 @@ from sensor_sim.envs.timing import (
     policy_budget_s,
 )
 from sensor_sim.eval.evaluate import sensor_latency_map
+from sensor_sim.eval.results import found_cells, write_results
 from sensor_sim.eval.stats import latency_summary
 from sensor_sim.runs import RunLayout
 from sensor_sim.utils.events import event_line
@@ -297,7 +301,9 @@ def write_report(config: ExperimentConfig, run: RunLayout) -> Path:
     out = run.report
     out.mkdir(parents=True, exist_ok=True)
     scenes = tuple(config.scenes)
-    policies = (config.policy.type,)
+    # Every policy that was evaluated in this run; the configured one when there is none yet.
+    evaluated = {policy for scene in scenes for policy, _condition, _version in found_cells(run, scene, config.seed)}
+    policies = tuple(sorted(evaluated)) or (config.policy.type,)
     latency = latency_table(run, scenes, policies, config.seed)
     physical_vs_fast = physical_vs_fast_table(run, scenes, policies, tuple(config.eval.conditions), config.seed)
     gain = sensor_gain_table(run, scenes, policies, config.seed)
@@ -308,5 +314,6 @@ def write_report(config: ExperimentConfig, run: RunLayout) -> Path:
     ):
         (out / name).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     write_charts(out, latency, physical_vs_fast, gain, policies)
+    write_results(config, run)
     event_line("report_written", path=str(out))
     return out

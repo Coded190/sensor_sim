@@ -14,7 +14,9 @@ one camera (``policies/smolvla/cameras.py``) and the IMU extends the state.
 vision encoder and its connector train (unless ``--freeze-vision``), so they can
 adapt to images that are not RGB. A CUDA out-of-memory error exits with code 3.
 Writes the LeRobot checkpoint to ``<checkpoint>/final/lerobot`` and, next to it,
-the ``config.json`` that ``sensor_sim.policies.factory.load_policy`` reads.
+the ``config.json`` that ``sensor_sim.policies.factory.load_policy`` reads, plus
+the same ``metrics.json``, ``train_log.jsonl``, ``model.json`` and
+``architecture.txt`` as the other policies (``training/log.py``).
 """
 
 from __future__ import annotations
@@ -32,18 +34,23 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT_OF_MEMORY_EXIT = 3
+GRAD_CLIP_NORM = 10.0
 
 
-def _cameras_module():
-    path = ROOT / "src" / "sensor_sim" / "policies" / "smolvla" / "cameras.py"
-    spec = importlib.util.spec_from_file_location("smolvla_cameras", path)
+def _module(name: str, *parts: str):
+    path = ROOT.joinpath("src", "sensor_sim", *parts)
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-CAMERAS = _cameras_module()
+CAMERAS = _module("smolvla_cameras", "policies", "smolvla", "cameras.py")
+LOG = _module("sensor_sim_training_log", "training", "log.py")
+PROBE_SAMPLES = 64  # one pass over them takes seconds: ten flow steps through the whole model
+PROBE_BATCH = 32
+CONTACT_N = 1.0e-4
 
 
 def _task_text() -> str:
@@ -60,8 +67,7 @@ def _episodes(run: Path, scene: str) -> Path:
     return folder
 
 
-def load_samples(run: Path, scene: str, version: str, condition: str, horizon: int):
-    folder = _episodes(run, scene)
+def load_samples(folder: Path, version: str, condition: str, horizon: int):
     rows = json.loads((folder / "transitions.json").read_text(encoding="utf-8"))
     observations = np.load(folder / "observations.npz")
     sensors, use_imu = CAMERAS.CONDITIONS[condition]
@@ -85,7 +91,84 @@ def load_samples(run: Path, scene: str, version: str, condition: str, horizon: i
             chunks.append(chunk)
             pads.append(pad)
         offset += length
-    return cameras, states, np.stack(chunks), np.stack(pads), actions, len(rows)
+    return cameras, states, np.stack(chunks), np.stack(pads), actions, rows
+
+
+class Probe:
+    """Offline checks on fixed frames, the SmolVLA counterpart of ``training/probe.py``.
+
+    The input swaps run only after the last step, because each one costs a full pass.
+    """
+
+    def __init__(self, samples: tuple, use_imu: bool) -> None:
+        self.cameras, self.states, self.chunks, self.pads, _actions, rows = samples
+        self.use_imu = use_imu
+        episodes = np.array([row.get("episode", 0) for row in rows])
+        names = list(dict.fromkeys(episodes.tolist()))
+        members = [np.flatnonzero(episodes == name) for name in names]
+        partner = np.zeros(len(rows), dtype=np.int64)
+        touched = np.zeros(len(rows), dtype=bool)
+        for index, mine in enumerate(members):
+            other = members[(index + 1) % len(members)]
+            partner[mine] = other[np.minimum(np.arange(len(mine)), len(other) - 1)]
+            force = np.array([float(rows[i].get("hand_contact_n", 0.0)) for i in mine])
+            touched[mine] = np.maximum.accumulate(force > CONTACT_N)
+        self.several = len(members) > 1
+        count = min(PROBE_SAMPLES, len(rows))
+        self.picked = np.unique(np.linspace(0, len(rows) - 1, count).round().astype(np.int64))
+        self.partner, self.touched = partner[self.picked], touched[self.picked]
+
+    def _predict(self, policy, pre, post, task: str, executed: int, swap: str | None = None) -> np.ndarray:
+        torch.manual_seed(0)  # the same flow noise for every pass
+        out = []
+        for start in range(0, len(self.picked), PROBE_BATCH):
+            mine, other = self.picked[start : start + PROBE_BATCH], self.partner[start : start + PROBE_BATCH]
+            batch = {
+                CAMERAS.IMAGE_PREFIX + name: torch.from_numpy(frames[other if swap == name else mine])
+                for name, frames in self.cameras.items()
+            }
+            state = self.states[mine].copy()
+            joints = state.shape[1] - 6 if self.use_imu else state.shape[1]
+            if swap == "state":
+                state[:, :joints] = self.states[other][:, :joints]
+            if swap == "imu":
+                state[:, joints:] = self.states[other][:, joints:]
+            batch["observation.state"] = torch.from_numpy(state)
+            batch["task"] = [task] * len(mine)
+            chunk = policy.predict_action_chunk(pre(batch))[:, :executed]
+            out.append(post(chunk).detach().float().cpu().numpy())
+        return np.concatenate(out)
+
+    def measure(self, policy, pre, post, task: str, executed: int, sensitivity: bool) -> dict:
+        axes = ("x_mm", "y_mm", "z_mm", "yaw_mrad")
+        predicted = self._predict(policy, pre, post, task, executed)
+        valid = ~self.pads[self.picked, :executed]
+        error = predicted - self.chunks[self.picked, :executed]
+
+        def summary(mask: np.ndarray) -> dict:
+            picked = error[mask][:, :4] * 1e3
+            if not len(picked):
+                return {}
+            return {
+                "mae": dict(zip(axes, np.abs(picked).mean(axis=0).round(4).tolist(), strict=True)),
+                "bias": dict(zip(axes, picked.mean(axis=0).round(4).tolist(), strict=True)),
+                "n": len(picked),
+            }
+
+        report = {
+            "all": summary(valid),
+            "approach": summary(valid & ~self.touched[:, None]),
+            "push": summary(valid & self.touched[:, None]),
+        }
+        if sensitivity and self.several:
+            report["sensitivity"] = {}
+            for name in (*self.cameras, *(("imu",) if self.use_imu else ()), "state"):
+                change = np.abs(self._predict(policy, pre, post, task, executed, name) - predicted)[valid] * 1e3
+                report["sensitivity"]["rgb" if name == "wrist" else name] = {
+                    "xy_mm": round(float(change[:, :2].mean()), 4),
+                    "yaw_mrad": round(float(change[:, 3].mean()), 4),
+                }
+        return report
 
 
 def unfreeze_vision(policy) -> int:
@@ -128,6 +211,8 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--base", default="lerobot/smolvla_base")
     parser.add_argument("--n-action-steps", type=int, default=8)
+    parser.add_argument("--log-every", type=int, default=100)
+    parser.add_argument("--probe-every", type=int, default=2500, help="steps between offline checks; 0 is off")
     args = parser.parse_args()
 
     from lerobot.configs.types import FeatureType, PolicyFeature
@@ -142,9 +227,14 @@ def main() -> None:
     policy = SmolVLAPolicy.from_pretrained(args.base)
     config = policy.config
     horizon = int(config.chunk_size)
-    cameras, states, chunks, pads, actions, transitions = load_samples(
-        args.run_dir, args.scene, args.version, args.condition, horizon
-    )
+    samples = load_samples(_episodes(args.run_dir, args.scene), args.version, args.condition, horizon)
+    cameras, states, chunks, pads, actions, rows = samples
+    transitions = len(rows)
+    use_imu = CAMERAS.CONDITIONS[args.condition][1]
+    probes = {"train": Probe(samples, use_imu)} if args.probe_every else {}
+    held = args.run_dir / "episodes_heldout" / args.scene
+    if probes and (held / "transitions.json").is_file():
+        probes["heldout"] = Probe(load_samples(held, args.version, args.condition, horizon), use_imu)
     config.input_features = {"observation.state": PolicyFeature(type=FeatureType.STATE, shape=(states.shape[1],))}
     for name, frames in cameras.items():
         config.input_features[CAMERAS.IMAGE_PREFIX + name] = PolicyFeature(
@@ -166,6 +256,19 @@ def main() -> None:
         flush=True,
     )
     optimizer = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=1e-10)
+
+    folder = (
+        args.run_dir
+        / "checkpoints"
+        / args.scene
+        / args.version
+        / args.condition
+        / "smolvla"
+        / f"seed{args.seed}"
+        / "final"
+    )
+    log = LOG.TrainLog(folder / LOG.LOG_NAME, every=args.log_every)
+    report: dict = {}
 
     count = states.shape[0]
     started = time.perf_counter()
@@ -189,22 +292,42 @@ def main() -> None:
                 flush=True,
             )
             sys.exit(OUT_OF_MEMORY_EXIT)
-        torch.nn.utils.clip_grad_norm_(trainable, 10.0)
+        norm = float(torch.nn.utils.clip_grad_norm_(trainable, GRAD_CLIP_NORM))
         optimizer.step()
         last = float(loss.detach())
+        done = step + 1 == args.steps
+        if not np.isfinite(last):
+            log.write("train", step + 1, loss=last, grad_norm=norm, lr=args.lr)
+            raise SystemExit(f"event=smolvla_loss_not_finite step={step} loss={last} grad_norm={norm}")
+        if not log.step(step, {"loss": last}, grad_norm=norm, lr=args.lr, clip=GRAD_CLIP_NORM) and done:
+            log.flush(step, args.lr)
+        if probes and (done or step == 0 or (step + 1) % args.probe_every == 0):
+            policy.eval()
+            probe_started = time.perf_counter()
+            with log.paused(), LOG.isolated_rng(), torch.no_grad():
+                report = {
+                    name: probe.measure(
+                        policy,
+                        preprocessor,
+                        postprocessor,
+                        task,
+                        args.n_action_steps,
+                        done and name == list(probes)[-1],
+                    )
+                    for name, probe in probes.items()
+                }
+            policy.train()
+            log.write("probe", step + 1, seconds=round(time.perf_counter() - probe_started, 2), **report)
+            print(f"event=train_probe step={step + 1} report={json.dumps(report, separators=(',', ':'))}", flush=True)
         if step % 100 == 0 or step + 1 == args.steps:
             print(f"event=smolvla_train step={step} loss={last:.6g}", flush=True)
 
     policy.eval()
-    folder = (
-        args.run_dir
-        / "checkpoints"
-        / args.scene
-        / args.version
-        / args.condition
-        / "smolvla"
-        / f"seed{args.seed}"
-        / "final"
+    LOG.write_model(
+        folder,
+        policy,
+        inputs={name: list(frames.shape[1:]) for name, frames in cameras.items()},
+        training_horizon=horizon,
     )
     lerobot_dir = folder / "lerobot"
     lerobot_dir.mkdir(parents=True, exist_ok=True)
@@ -239,6 +362,17 @@ def main() -> None:
         "chunk_size": horizon,
         "trainable_parameters": int(sum(param.numel() for param in trainable)),
         "base": args.base,
+        "parameters": int(sum(param.numel() for param in policy.parameters())),
+        "hyperparameters": {
+            "lr": args.lr,
+            "batch_size": args.batch_size,
+            "seed": args.seed,
+            "grad_clip_norm": GRAD_CLIP_NORM,
+            "optimizer": LOG.optimizer_summary(optimizer),
+            "policy": json.loads(json.dumps(vars(config), default=str)),
+        },
+        "environment": LOG.environment(),
+        "probe": report,
     }
     (folder / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
     print(f"event=smolvla_checkpoint path={folder} loss={last:.6g}", flush=True)

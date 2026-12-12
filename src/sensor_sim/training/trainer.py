@@ -14,12 +14,18 @@ import torch
 from sensor_sim.config import ExperimentConfig
 from sensor_sim.errors import ClosedLoopError
 from sensor_sim.policies.base import ACTION, OBS_IMAGE
+from sensor_sim.policies.encoders.data import FRAME_INDEX, FRAMES
 from sensor_sim.runs import RunLayout
+from sensor_sim.training.log import LOG_NAME, TrainLog, environment, grad_norm, optimizer_summary, write_model
+from sensor_sim.training.probe import Probe, run_probes
 from sensor_sim.utils.events import event_line
 
 
 def load_episodes(run: RunLayout, scene: str) -> tuple[list[dict], np.lib.npyio.NpzFile]:
-    folder = run.episodes(scene)
+    return _load_folder(run.episodes(scene), scene)
+
+
+def _load_folder(folder: Path, scene: str) -> tuple[list[dict], np.lib.npyio.NpzFile]:
     source = folder / "transitions.json"
     arrays = folder / "observations.npz"
     if not source.is_file() or not arrays.is_file():
@@ -34,23 +40,54 @@ def load_episodes(run: RunLayout, scene: str) -> tuple[list[dict], np.lib.npyio.
     return rows, np.load(arrays)
 
 
-def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
-    """Fit ``config.policy`` on ``config.policy.version`` sensors; return the checkpoint directory."""
-    from sensor_sim.policies.factory import make_policy
-
-    rows, observations = load_episodes(run, scene)
-    policy = make_policy(config.policy.type, condition=config.policy.condition, **config.policy.options)
+def _samples(policy, rows: list[dict]) -> list[dict]:
     samples = []
     offset = 0
     for _, episode in groupby(rows, key=lambda row: row.get("episode", 0)):
         episode_rows = list(episode)
         samples.extend(policy.training_samples(episode_rows, offset=offset))
         offset += len(episode_rows)
+    return samples
+
+
+def _probes(config: ExperimentConfig, run: RunLayout, scene: str, policy, data: dict, rows: list[dict]) -> list[Probe]:
+    """The training demos and, when the run has them, the held-out demos."""
+    if not config.train.probe_every or FRAME_INDEX not in data:
+        return []
+    probes = [Probe("train", data, rows)]
+    folder = run.heldout(scene)
+    if not (folder / "transitions.json").is_file():
+        event_line("heldout_missing", path=str(folder))
+        return probes
+    held_rows, observations = _load_folder(folder, scene)
+    with observations:
+        held = policy.episode_dataset(observations, _samples(policy, held_rows), version=config.policy.version)
+    return [*probes, Probe("heldout", held, held_rows)]
+
+
+def _probe_line(step: int, report: dict) -> None:
+    fields = {}
+    for name, block in report.items():
+        for axis, value in (block["all"].get("mae") or {}).items():
+            fields[f"{name}_{axis}"] = value
+    last = report[list(report)[-1]]
+    for name, change in (last.get("sensitivity") or {}).items():
+        fields[f"uses_{name}_mm"] = change["xy_mm"]
+    event_line("train_probe", step=step, **fields)
+
+
+def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
+    """Fit ``config.policy`` on ``config.policy.version`` sensors; return the checkpoint directory."""
+    from sensor_sim.policies.factory import make_policy
+
+    rows, observations = load_episodes(run, scene)
+    policy = make_policy(config.policy.type, condition=config.policy.condition, **config.policy.options)
+    samples = _samples(policy, rows)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     event_line("train_device", device=str(device))
     with observations:
         data = policy.episode_dataset(observations, samples, version=config.policy.version)
-    rgb = data.get(f"{OBS_IMAGE}.rgb")
+    rgb = data.get(f"{OBS_IMAGE}.rgb", data.get(f"{FRAMES}{OBS_IMAGE}.rgb"))
     rgb_max = None if rgb is None else float(rgb.abs().max())
     data = {key: value.to(device) for key, value in data.items()}
     policy.to(device)
@@ -66,7 +103,11 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     seed = int(np.random.SeedSequence(config.seed).generate_state(1, dtype=np.uint64)[0])
     sampler = torch.Generator().manual_seed(seed)
     clip = float(getattr(policy.config, "grad_clip_norm", 0.0))
+    probes = _probes(config, run, scene, policy, data, rows)
+    final = folder / "final"
+    log = TrainLog(final / LOG_NAME, every=int(config.train.log_every))
     policy.train()
+    report: dict = {}
     for step in range(int(config.train.steps)):
         draw = torch.randint(0, count, (batch_size,), generator=sampler)
         batch = policy.gather(data, draw)
@@ -74,18 +115,43 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
         if images is not None and float(images.abs().max()) <= 1e-8:
             event_line("zero_image", step=step)
             raise ClosedLoopError("reason=zero_image")
-        loss, _info = policy(batch)
+        loss, info = policy(batch)
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         if clip > 0.0:
-            torch.nn.utils.clip_grad_norm_(policy.parameters(), clip)
+            norm = float(torch.nn.utils.clip_grad_norm_(policy.parameters(), clip))
+        else:
+            norm = grad_norm(policy.parameters())
+        lr = float(optimizer.param_groups[0]["lr"])
         optimizer.step()
         schedule.step()
         last = float(loss.detach())
+        done = step + 1 == int(config.train.steps)
+        if not np.isfinite(last):
+            log.write("train", step + 1, loss=last, grad_norm=norm, lr=lr)
+            event_line("loss_not_finite", step=step, loss=last, grad_norm=norm)
+            raise ClosedLoopError(f"reason=loss_not_finite step={step}")
+        if not log.step(step, {"loss": last, **info}, grad_norm=norm, lr=lr, clip=clip) and done:
+            log.flush(step, lr)
+        if (step + 1) % (10 * log.every) == 0:
+            event_line("train_step", step=step + 1, loss=last, grad_norm=norm, lr=lr)
+        if probes and (done or step == 0 or (step + 1) % int(config.train.probe_every) == 0):
+            probe_started = time.perf_counter()
+            with log.paused():
+                report = run_probes(policy, probes)
+            log.write("probe", step + 1, seconds=round(time.perf_counter() - probe_started, 2), **report)
+            _probe_line(step + 1, report)
         if config.train.save_every and (step + 1) % int(config.train.save_every) == 0:
             _save_intermediate(policy, folder, step + 1, int(config.train.keep_last))
     policy.eval()
-    folder = policy.save_pretrained(folder / "final")
+    folder = policy.save_pretrained(final)
+    summary = write_model(
+        folder,
+        policy,
+        inputs={key: list(value.shape[1:]) for key, value in data.items()},
+        observation_keys=list(getattr(policy, "frame_keys", ())),
+        training_horizon=int(policy.training_chunk_size()),
+    )
     metrics = {
         "policy": config.policy.type,
         "scene": scene,
@@ -98,6 +164,18 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
         "transitions": len(rows),
         "chunks": len(samples),
         "rgb_max": rgb_max,
+        "parameters": summary["parameters"],
+        "trainable_parameters": summary["trainable_parameters"],
+        "hyperparameters": {
+            "lr": float(config.train.lr),
+            "batch_size": batch_size,
+            "seed": int(config.seed),
+            "grad_clip_norm": clip,
+            "optimizer": optimizer_summary(optimizer),
+            "policy": vars(policy.config),
+        },
+        "environment": environment(),
+        "probe": report,
     }
     (folder / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
     event_line(

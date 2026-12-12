@@ -72,7 +72,7 @@ budget, both recorded per replan in the eval files.
 sensor-sim collect   episodes/<scene>/         expert actions + both sensor stacks per step
 sensor-sim train     checkpoints/<scene>/...   one policy per (version, condition)
 sensor-sim eval      eval/<scene>/...          closed-loop episodes, final distance to goal
-sensor-sim report    report/                   latency, physical vs fast, sensor gain
+sensor-sim report    report/                   results table, demo checks, latency, physical vs fast, sensor gain
 ```
 
 All four write into one run directory (`sensor_sim/runs.py`), which also holds

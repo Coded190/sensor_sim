@@ -3,7 +3,7 @@
 Config: [`configs/experiments/push-t-kitchen1-prelim.yaml`](../../configs/experiments/push-t-kitchen1-prelim.yaml).
 Driver: [`scripts/experiments/kitchen1_grid.sh`](../../scripts/experiments/kitchen1_grid.sh), which calls [`grid.py`](../../scripts/experiments/grid.py).
 
-**Status (2026-12-12): first grid stopped, demos changed, two-cell check pending.** The first grid reached 1 success in 190 eval episodes (38 of 48 cells). Its scores say nothing about the sensors, for the reason below.
+**Status (2026-12-12): recipe fixed on `s0_rgb`; the full grid has not finished.** The first grid reached 1 success in 190 eval episodes (38 of 48 cells). Its scores say nothing about the sensors, for the reason below. With new demos, 50 of them, and longer training, ACT and Diffusion each reach 5 of 10.
 
 ## Why the first grid failed
 
@@ -14,6 +14,24 @@ The expert read the T pose from the simulator and flew over the T in the first 4
 
 Changes: the hand starts behind the T with the T and the goal in the wrist image (`task.start_view`), with ±2 cm and ±0.1 rad of hand jitter; expert translations are at most 5 cm per action; collect adds sideways shoves during the approach (`collect.disturb_m`), and the label stays the expert's action. The expert succeeded in 20 of 20 physics-only episodes with these settings. `scripts/experiments/follow_check.py <run>` measures whether the hand follows the T.
 
+## Fixing the recipe on one cell
+
+Physical `s0_rgb`, the same 10 eval start poses in every row, one training seed. Ten episodes separate 0 from 5 successes, but not 4 from 5 (the 95 % interval of 5 of 10 is 24–76 %).
+
+| Policy | Demos | Training steps | Change | Successes | Median coverage | Median position error |
+|---|---|---|---|---|---|---|
+| ACT | 20 | 12 500 | new demos | 0 | 48 % | 10.6 mm |
+| ACT | 20 | 12 500 | + warmup, cosine decay, clipping | 0 | 50 % | 9.7 mm |
+| ACT | 50 | 12 500 | + 30 demos | 4 | 74 % | 5.7 mm |
+| ACT | 50 | 31 250 | + longer training | 5 | 80 % | 3.8 mm |
+| Diffusion | 20 | 12 500 | new demos | 0 | 34 % | 14.5 mm |
+| Diffusion | 50 | 12 500 | + 30 demos | 0 | 47 % | 11.2 mm |
+| Diffusion | 50 | 12 500 | + fresh noise at each replan | 2 | 27 % | 20.7 mm |
+| Diffusion | 50 | 31 250 | + longer training | 5 | 79 % | 3.9 mm |
+
+- **ACT's image stem collapsed** at a constant learning rate of 1e-4: its features stopped varying with the image, and swapping the image changed the action by 0.0 mm. With warmup, decay and clipping the swap changes it by 4.9 mm.
+- **Diffusion repeated one noise sample** at every replan. With seed 0 that added 1.9 mrad of yaw per step on held-out demos, and the T ended 10–16° turned in 9 of 10 episodes.
+
 ## Design
 
 The grid is 3 policies × 8 conditions × 2 sensor versions = 48 cells, in kitchen1, with one training seed (0).
@@ -21,9 +39,9 @@ The grid is 3 policies × 8 conditions × 2 sensor versions = 48 cells, in kitch
 - **Policies.** ACT and Diffusion Policy are faithful ports with a ResNet-18 stem per sensor, trained from scratch. SmolVLA gets one camera per image sensor. Its SigLIP encoder is trainable for every condition. If that runs out of memory, it is frozen for every condition, and the run records that.
 - **Conditions.** `s0_rgb`, `stokes`, `stereo`, `imu`, `itof`, `events`, `stereo_imu`, `all`.
 - **Versions.** Physical: Mitsuba renders at 32 spp, VisionSIM iToF, events and IMU, and a camera noise model. Fast: 1 spp renders and idealized sensors. Both feed the same policy input layout.
-- **Data.** 20 successful expert demos, each 125 control steps at 20 Hz. T start jitter is ±2 cm in xy and ±0.17 rad in yaw, seeded.
-- **Training.** 12 500 steps at batch 8 for every policy.
-- **Eval.** 5 episodes per cell in synchronous mode. Eval seeds are offset by 10 000 from collect seeds.
+- **Data.** 50 successful expert demos (seeds 0–49) and 6 held-out demos (seeds 500–505) that no policy trains on, each 125 control steps at 20 Hz. T start jitter is ±2 cm in xy and ±0.17 rad in yaw, seeded.
+- **Training.** 31 250 steps at batch 8 (40 passes over the demos).
+- **Eval.** 10 episodes per cell in synchronous mode. Eval seeds are offset by 10 000 from collect seeds.
 - **Success.** The T covers at least 80 % of the goal outline at the last step.
 - **Rendering.** Every wrist camera renders a 256 × 256 film, box-averaged to the 128 × 128 policy input. The film was 512 until 2026-12-12; it was halved to save render time.
 - **Scene.** The room is matte (bundle materials). The T is half diffuse orange, half smooth copper. Each room has a calibrated area light (`docs/sensors.md`, Lighting). Physical polarization is therefore weak in kitchen1 (`docs/sensors.md`, open issue 1).
@@ -42,7 +60,25 @@ scripts/experiments/kitchen1_grid.sh                # collect, 48 trains, 48 eva
 - **Where output goes.** The run lives in `$SENSOR_SIM_OUTPUT_DIR/push-t-kitchen1-prelim/grid/`. Rerun the same command to resume. Logs are in `grid/logs/<job>.log`. Status, wall time and peak memory per job are in `grid/state.json`.
 - **GPU use.** The driver uses every visible GPU and fills up to 90 % of each card's memory (`--gpu-fraction`).
 - **SmolVLA recipe.** SmolVLA runs out of memory with a trainable SigLIP on a 16 GB card. There, pass `--freeze-vision` to skip the attempt. Otherwise the driver switches to frozen by itself when SmolVLA runs out of memory alone on the GPU, then retrains the SmolVLA cells.
+- **Held-out demos.** Put `transitions.json` and `observations.npz` of demos with other seeds in `<run>/episodes_heldout/kitchen1/`. Make them with `sensor-sim collect --config <config> --run-dir <other run> --set collect.episodes=6 --seed 500`. Without them the probe runs on the training demos only.
 - **Report.** `report` writes `report/` at the end. Copy the finished run with `make publish-run RUN=<run dir>`.
+
+## What a run records, and where to look
+
+| Question | File |
+|---|---|
+| Are the demos sound? | `report/dataset.json`: start-pose range, motion per episode, action ranges, each sensor's range, constant or repeated frames, fast-to-physical difference |
+| Did training work? | `checkpoints/.../final/train_log.jsonl`, plotted in `report/charts/kitchen1/training/` |
+| Which model and settings? | `checkpoints/.../final/`: `model.json` (parameters per module), `architecture.txt` (every layer), `metrics.json` (optimizer, batch, seed, versions), `config.json`; git commit in `run.json` |
+| What did the arm do? | `traces/.../seed0.npz`, every step; pictures in `report/charts/kitchen1/rollouts/` |
+| How did each cell do? | `report/results.md`, `.csv`, `.json`; one `event=grid_cell` line per cell in the driver's output while the grid runs |
+
+- **Training log.** Every 100 steps: loss and its parts, gradient norm before clipping, share of clipped steps, learning rate, steps per second, GPU memory. Every 2500 steps (`train.probe_every`): action error on training and held-out demos, split into approach and push, with its signed mean; how far the action moves when one input comes from another demo; how much each image stem varies. The probe does not change the trained weights (`tests/test_run_logs.py`). SmolVLA swaps inputs only after the last step, because each swap costs a full pass.
+- **Outcome labels.** `success`, `near_miss` (coverage 70–80 %), `never_touched`, `touched_not_pushed`, `lost_contact` (moved less than half the way), `rotated` (over 12°), `off_line`, `short`, `overshoot`. They are rules in `eval/trace.py`. Check them against the rollout pictures.
+- **Flags.** `stem_collapsed`, `ignores:<input>`, `yaw_bias`, `overfit`, `still_improving`, `gradient_spike`, `loss_not_finite`, `often_not_pushed`. The thresholds are rules of thumb in `eval/results.py`. With many sensors, `ignores:<input>` can also mean that the other inputs carry the same information.
+- **Comparisons** are paired by start pose, with bootstrap intervals. They do not cover the spread between training seeds.
+
+These choices follow published advice: [log the gradient norm before clipping](https://developers.google.com/machine-learning/guides/deep-learning-tuning-playbook/faq); [report intervals, continuous metrics and failure modes, not only success](https://arxiv.org/html/2409.09491v1); [do not pick a policy by offline action error](https://huggingface.co/blog/m1b/validation-loss-robotics); [check demos for coverage and action consistency](https://ar5iv.labs.arxiv.org/html/2306.02437).
 
 ## Cost: measured on one RTX 5080
 
@@ -71,6 +107,8 @@ How parallel jobs on one GPU scale:
 - **Crash at 8 evals.** Eight evals at once on the 16 GB card crashed two of them with a Dr.Jit `CUDA_ERROR_LAUNCH_FAILED`, because the card was full. The driver's memory budget allows 5 on this card, and it treats that message as out-of-memory.
 
 ## Time estimates
+
+These tables are for the first recipe: 20 demos, 12 500 steps, 5 eval episodes. The current recipe trains 2.5 times as many steps and evaluates twice as many episodes.
 
 The 5080 totals come from the per-step times above, summed over the conditions. They assume ACT and Diffusion step time grows linearly with the number of images, and SmolVLA's with the number of cameras. Diffusion at one image was not measured; it is assumed to scale like ACT.
 
