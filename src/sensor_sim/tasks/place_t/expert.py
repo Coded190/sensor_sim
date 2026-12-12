@@ -97,11 +97,13 @@ JOINT7_WORLD_YAW_SIGN = -1.0
 # The T locks to the finger face: once flush, it turns with the hand (hand Y
 # stayed exactly 90 deg from the crossbar for a whole push). A hand 15 deg off
 # flush at contact turned the T 15 deg to meet the face, against the steering.
-# So before contact the hand turns until a side of the closed fingertips (a
-# 17.6 x 33 mm rectangle) lies along the crossbar, whichever side is nearer
-# (hand Y at the T's yaw - 90 deg, modulo 90 deg). In kitchen1 that is hand X
-# along the bar.
-FLUSH_OFFSET_RAD = -np.pi / 2
+# So before contact the hand turns until the closed fingertips' 33 mm side
+# lies along the crossbar with hand -X pointing along the push (hand Y at the
+# T's yaw). The wrist camera looks toward hand -X, so it then sees the T and
+# the goal ahead; with hand X along the bar it saw the counter beside the T.
+# In kitchen1 that turn is +90 deg of world yaw from the start pose
+# (panda_joint7 -0.70 -> -2.27 rad, limit -2.90 rad).
+FLUSH_OFFSET_RAD = 0.0
 # In contact, a T more than FLUSH_LOST_RAD off flush has slipped off the lock:
 # turning the hand then pushes it the other way, so the hand re-flushes first.
 FLUSH_LOST_RAD = float(np.deg2rad(8.0))
@@ -241,16 +243,16 @@ def target_yaw(position: np.ndarray, goal: np.ndarray, goal_yaw: float, rects=No
 
 
 def flush_error(hand: np.ndarray, t_yaw: float) -> float:
-    """World-yaw turn of the hand that makes a fingertip side flush with the crossbar, in [-pi/4, pi/4)."""
+    """World-yaw turn of the hand that puts its 33 mm fingertip side on the crossbar, camera forward, in [-pi, pi)."""
     axis = np.asarray(hand, dtype=np.float64)[:2, 1]
     if float(np.linalg.norm(axis)) < 1e-6:
         return 0.0
     error = float(t_yaw) + FLUSH_OFFSET_RAD - float(np.arctan2(axis[1], axis[0]))
-    return float((error + np.pi / 4) % (np.pi / 2) - np.pi / 4)
+    return float((error + np.pi) % (2 * np.pi) - np.pi)
 
 
 def align_command(hand: np.ndarray, t_yaw: float) -> float:
-    """Joint-7 yaw step that turns a fingertip side flush with the crossbar."""
+    """Joint-7 yaw step that turns the fingertips flush with the crossbar, camera forward."""
     error = flush_error(hand, t_yaw)
     return JOINT7_WORLD_YAW_SIGN * float(np.clip(error, -HAND_YAW_STEP_RAD, HAND_YAW_STEP_RAD))
 
@@ -362,7 +364,9 @@ def scripted_push(packet: dict) -> np.ndarray:
         target[2] = clearance_z
     else:
         target = beside.copy()
-        if float(np.linalg.norm(remaining[:2])) > ARRIVE_M:
+        if float(np.linalg.norm(remaining[:2])) > ARRIVE_M or abs(flush_error(hand, t_yaw)) > FLUSH_LOST_RAD:
+            # Far, or not yet flush: stay at the clearance height. Meeting the
+            # bar off flush turns the T to the fingertips.
             target[2] = max(float(pinch[2]), clearance_z)
         elif float(pinch[2]) > clearance_z + ARRIVE_M:
             # ARRIVE_M, not 0.1 mm: the physical arm creeps the last

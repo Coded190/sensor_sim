@@ -299,7 +299,8 @@ def test_scripted_push_contacts_and_moves_the_t_toward_the_goal():
     start = env.t_position.copy()
     env.goal = start + np.array([0.10, 0.0, 0.0])
     env.t_yaw = env.goal_yaw = np.pi / 2  # stem along the push
-    for _ in range(15):
+    # The fake hand starts 175 deg from flush and turns 2.9 deg per step before it descends.
+    for _ in range(100):
         env.step(scripted_push(env.packet()), log=False)
     delta = env.t_position - start
     assert float(delta[0]) >= 0.5 * PUSH_DISTANCE_M
@@ -543,6 +544,10 @@ def test_scripted_push_approaches_a_distant_t():
     lift = beside - pinch
     lift[2] += APPROACH_CLEARANCE_M + 0.10
     packet["hand_pose"][:3, 3] = packet["hand_pose"][:3, 3] + lift
+    # Flush with the crossbar, camera along the push: the hand may descend.
+    pinch_above = pinch_world(packet["hand_pose"])
+    packet["hand_pose"][:3, :3] = np.array([[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]).T
+    packet["hand_pose"][:3, 3] = pinch_above - packet["hand_pose"][:3, 2] * 0.1123
     descent = scripted_push(packet)
     assert float(descent[2]) < -0.05
     assert abs(float(descent[0])) < 0.02
@@ -660,7 +665,9 @@ def _contact_packet(goal_offset):
     # Stem along +x (the push), crossbar facing the hand.
     packet["t_yaw"], packet["goal_yaw"] = np.pi / 2, np.pi / 2
     packet["park_offset_m"] = 0.026
-    packet["hand_pose"] = packet["hand_pose"].copy()
+    # Hand pointing down, fingertips flush with the crossbar, camera (hand -X) along the push.
+    packet["hand_pose"] = np.eye(4)
+    packet["hand_pose"][:3, :3] = np.array([[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]).T
     packet["hand_pose"][:3, 3] = (
         packet["t_position"] - np.array([0.026, 0.0, 0.0]) - packet["hand_pose"][:3, 2] * 0.1123
     )
