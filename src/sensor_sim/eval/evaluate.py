@@ -34,13 +34,42 @@ from sensor_sim.envs.timing import (
 )
 from sensor_sim.runs import RunLayout
 from sensor_sim.sensors.measurements import release_sensors
-from sensor_sim.sensors.stream import SensorSession, SensorStream
+from sensor_sim.sensors.stream import ObsPacket, SensorSession, SensorStream
 from sensor_sim.sim.base import PhysicsBackend
 from sensor_sim.utils.events import event_line
 from sensor_sim.utils.timeline import TimelineRecorder, set_timeline
 
 if TYPE_CHECKING:
     from sensor_sim.policies.base import Policy
+
+
+# Eval episode seeds start here, so eval start poses never repeat a collect seed
+# (collect uses ``config.seed + attempt`` with attempt < ``collect.max_attempts``).
+EVAL_SEED_OFFSET = 10_000
+EVAL_MODES = ("stream", "sync")
+
+
+def eval_seed(config: ExperimentConfig, episode: int) -> int:
+    return int(config.seed) + EVAL_SEED_OFFSET + int(episode)
+
+
+def sync_observation(session: SensorSession, packet: dict, version: str) -> ObsPacket:
+    """Measure ``packet`` now, before physics advances, and wrap it like a stream result."""
+    started = time.perf_counter()
+    pair = session.measure_pair(packet, versions=(version,))
+    ready = time.perf_counter()
+    sensor_seconds = dict(pair.get("sensor_seconds") or {})
+    return ObsPacket(
+        packet=packet,
+        pair=pair,
+        snapshot_id=str(packet["snapshot_id"]),
+        physics_step=int(packet["physics_step"]),
+        time_s=float(packet["time_s"]),
+        kick_wall_s=started,
+        ready_wall_s=ready,
+        produce_s=float(max(sensor_seconds.values())) if sensor_seconds else 0.0,
+        sensor_seconds=sensor_seconds,
+    )
 
 
 def sensor_latency_map(sensor_seconds: dict) -> dict[str, dict[str, float]]:
@@ -108,14 +137,20 @@ def _evaluate(
     ta = action_steps_for_policy(kind)
     budget_chunk = chunk_budget_s(kind)
     budget_policy = policy_budget_s()
+    mode = str(config.eval.mode)
+    if mode not in EVAL_MODES:
+        raise ValueError(f"eval.mode={mode!r} expected one of {EVAL_MODES}")
+    sync = mode == "sync"
     scores = []
     timeline = TimelineRecorder()
     set_timeline(timeline)
     for episode in range(int(config.eval.episodes)):
-        env.reset(config.seed + episode)
+        seed = eval_seed(config, episode)
+        env.reset(seed)
         policy.reset()
-        session.begin_episode(config.seed + episode)
+        session.begin_episode(seed)
         stream = SensorStream(session, versions=("fast", "physical"))
+        sync_snapshots: list[str] = []
         queue: deque[np.ndarray] = deque()
         sensor_seconds = []
         policy_seconds = []
@@ -124,15 +159,23 @@ def _evaluate(
         for step_i in range(int(config.eval.steps)):
             with timeline.span("main_loop", f"step_{step_i}"):
                 live = env.packet()
-                stream.submit(live)
-                stream.pump(max_grabs=1)
+                if sync:
+                    # Measured every step, so events and IMU see the same history as in collect.
+                    current = sync_observation(session, live, version)
+                    sync_snapshots.append(current.snapshot_id)
+                else:
+                    stream.submit(live)
+                    stream.pump(max_grabs=1)
                 if not queue:
                     t_need = time.perf_counter()
-                    obs = stream.latest_complete()
                     used_finish = 0
-                    if obs is None:
-                        obs = stream.finish_until_complete()
-                        used_finish = 1
+                    if sync:
+                        obs = current
+                    else:
+                        obs = stream.latest_complete()
+                        if obs is None:
+                            obs = stream.finish_until_complete()
+                            used_finish = 1
                     pair = obs.pair
                     measurements = pair[version]
                     released = release_sensors(
@@ -222,13 +265,17 @@ def _evaluate(
                 action_t0 = time.perf_counter()
                 env.step(clip_policy_action(action))
                 timeline.add("action_chunk", f"step_{step_i}", action_t0, time.perf_counter())
-                stream.pump(max_grabs=1)
+                if not sync:
+                    stream.pump(max_grabs=1)
         pose = env.predicate_pose()
         success = task.success(pose)
         position_error = task.position_error_m(pose)
         scores.append(
             {
                 "episode": episode,
+                "seed": seed,
+                "eval_mode": mode,
+                "sync_snapshots": sync_snapshots,
                 "success": int(success),
                 **task.metrics(pose),
                 "position_error_m": position_error,
@@ -282,7 +329,9 @@ def _evaluate(
         "chunk_budget_s": budget_chunk,
         "policy_budget_s": budget_policy,
         "net_forwards_per_chunk": net_forwards_per_chunk(kind),
-        "stream": "continuous_same_snapshot",
+        "stream": "same_step_sync" if sync else "continuous_same_snapshot",
+        "eval_mode": mode,
+        "eval_seed_offset": EVAL_SEED_OFFSET,
     }
     destination = run.eval_file(scene, version, condition, kind, config.seed)
     destination.parent.mkdir(parents=True, exist_ok=True)

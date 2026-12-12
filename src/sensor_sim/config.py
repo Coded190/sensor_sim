@@ -86,6 +86,10 @@ class TrainConfig:
 class EvalConfig:
     episodes: int = 1
     steps: int = 100
+    # "stream": the policy reads the newest finished snapshot while renders run
+    # behind the arm. "sync": every step is measured from its own snapshot before
+    # physics advances, as in collect, so the emulators see every step.
+    mode: str = "stream"
     conditions: tuple[str, ...] = ("s0_rgb", "stokes", "stereo", "imu", "itof", "events", "stereo_imu", "all")
 
 
