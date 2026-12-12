@@ -15,11 +15,13 @@ from sensor_sim.policies.factory import load_policy, make_policy
 from sensor_sim.runs import RunLayout
 from sensor_sim.sensors.measurements import SENSOR_CONDITIONS, condition_spec
 from sensor_sim.sensors.policy_inputs import (
+    LAYOUT_VERSION,
     events_input,
     itof_input_from_phase,
     itof_input_from_taps,
     polarization_input,
 )
+from sensor_sim.training.log import dataset_identity
 
 TINY = {
     "act": {
@@ -49,8 +51,24 @@ def test_itof_iq_from_taps_matches_the_ideal_phase():
     fast = itof_input_from_phase(phase)
     assert physical.shape == fast.shape == (3, 3, 4)
     np.testing.assert_allclose(physical[:2], fast[:2], atol=1e-6)
-    np.testing.assert_allclose(physical[2], amplitude / amplitude.max(), atol=1e-6)
+    np.testing.assert_allclose(physical[2], 0.5 + np.log10(amplitude / 0.25) / 8, atol=1e-6)
     np.testing.assert_array_equal(fast[2], 1.0)
+
+
+def test_itof_amplitude_is_not_scaled_by_the_brightest_pixel():
+    # The hand 0.33 mm from the lens must not change what the counter and the T read.
+    distance, albedo = np.array([[0.23, 0.10, 0.23]]), np.array([[0.1, 0.1, 0.5]])
+    angles = 2 * np.pi * np.arange(4) / 4
+    phase = 2 * np.pi * distance / 7.4948
+
+    def read(d, rho, angle):
+        return itof_input_from_taps(np.stack([0.25 * rho / d**2 * np.cos(a - angle) for a in angles]))
+
+    scene = read(distance, albedo, phase)[2]
+    with_hand = read(np.append(distance, 0.00033).reshape(1, 4), np.append(albedo, 0.5).reshape(1, 4), np.zeros((1, 4)))
+    np.testing.assert_allclose(with_hand[2, 0, :3], scene[0], atol=1e-6)
+    assert with_hand[2, 0, 3] == 1.0
+    assert np.ptp(scene) > 0.08  # distance and albedo are both visible
 
 
 def test_polarization_input_is_dolp_and_normalized_linear_stokes():
@@ -258,6 +276,7 @@ def test_the_trainer_fits_a_collected_run(kind, tmp_path):
     folder.mkdir(parents=True)
     (folder / "transitions.json").write_text(json.dumps(rows))
     np.savez(folder / "observations.npz", **_observations(len(rows), rng))
+    (folder / "collect_summary.json").write_text(json.dumps({"input_layout": LAYOUT_VERSION}))
     options = [f"policy.options.{key}={json.dumps(value)}" for key, value in TINY[kind].items()]
     config = load_config(
         None,
@@ -274,8 +293,13 @@ def test_the_trainer_fits_a_collected_run(kind, tmp_path):
     metrics = json.loads((checkpoint / "metrics.json").read_text())
     assert metrics["n_obs_steps"] == (2 if kind == "diffusion" else 1)
     assert metrics["chunks"] == 2 * (18 - (7 if kind == "diffusion" else 0))
+    assert metrics["dataset"] == dataset_identity(folder) and metrics["input_layout"] == LAYOUT_VERSION
     policy = load_policy(checkpoint)
     assert policy.stats()[f"{OBS_IMAGE}.rgb:mean"] != [0.0, 0.0, 0.0]
+    # Demos stored with another tensor layout are refused, unless the condition reads only RGB and the IMU.
+    (folder / "collect_summary.json").write_text("{}")
+    with pytest.raises(ValueError, match="input_layout"):
+        train(config, layout, "kitchen1")
 
 
 def test_act_warms_up_decays_and_clips_so_the_image_stem_survives():

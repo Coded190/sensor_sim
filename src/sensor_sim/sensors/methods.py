@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from sensor_sim.sensors.base import STEREO_BASELINE_M, STEREO_FOCAL_PX
+
 PHYSICAL = {
     "rgb": "mitsuba_path_rgb_noisy",
     "polarization": "mitsuba_stokes",
@@ -36,12 +38,6 @@ ITOF_HZ = 20e6
 
 
 SPEED_OF_LIGHT = 299_792_458.0
-
-
-STEREO_BASELINE_M = 0.065
-
-
-STEREO_FOCAL_PX = 512.0
 
 
 EVENT_CONTRAST = 0.2

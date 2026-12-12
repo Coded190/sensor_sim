@@ -10,7 +10,7 @@ layout (``sensors/policy_inputs.py``) the same way for fast and physical:
 - wrist: RGB, clipped to [0, 1];
 - polarization: (DoLP, (S1/S0 + 1)/2, (S2/S0 + 1)/2);
 - stereo_left, stereo_right: the two eyes, clipped;
-- itof: ((I/A + 1)/2, (Q/A + 1)/2, A/max A);
+- itof: ((I/A + 1)/2, (Q/A + 1)/2, log amplitude);
 - events: (n⁺/(1 + n⁺), n⁻/(1 + n⁻), the larger of the two), from the log counts.
 
 The IMU is appended to the 8-D state (14-D; SmolVLA pads the state to 32).

@@ -32,6 +32,20 @@ Physical `s0_rgb`, the same 10 eval start poses in every row, one training seed.
 - **ACT's image stem collapsed** at a constant learning rate of 1e-4: its features stopped varying with the image, and swapping the image changed the action by 0.0 mm. With warmup, decay and clipping the swap changes it by 4.9 mm.
 - **Diffusion repeated one noise sample** at every replan. With seed 0 that added 1.9 mrad of yaw per step on held-out demos, and the T ended 10–16° turned in 9 of 10 episodes.
 
+### Faults found in the code audit (2026-12-12)
+
+All of them were fixed before the grid. The recipe tests above used only RGB, so the two sensor faults did not affect them.
+
+| Fault | Effect | Fix |
+|---|---|---|
+| The stereo eyes were offset along the image's vertical axis | The gripper blocked most of the right eye's view | Horizontal 18 mm baseline, 35 mm in front of the hand |
+| iToF amplitude was divided by the frame's brightest pixel | 99 % of the scene was below 0.00075, so the channel was blank | Log amplitude with a fixed reference |
+| SmolVLA trained at a constant learning rate | Its own preset warms up and decays to 2.5e-6, with AdamW betas (0.9, 0.95) | The trainer uses LeRobot's preset |
+| SmolVLA's sampling noise had no seed | The same checkpoint and start poses gave different results in two runs | Diffusion and SmolVLA noise is seeded per episode |
+| `collect_summary.json` was written before the demos | After a crash while saving, the grid would have counted the demos as complete | The summary is written last, and files replace the old ones only when complete |
+| The grid reused any finished cell | New demos, another step count or another episode count kept old results | Those cells run again |
+| A missing sensor ended an eval episode as a failure | A sensor fault would have counted against the policy | The eval stops with an error |
+
 ## Design
 
 The grid is 3 policies × 8 conditions × 2 sensor versions = 48 cells, in kitchen1, with one training seed (0).
@@ -40,7 +54,7 @@ The grid is 3 policies × 8 conditions × 2 sensor versions = 48 cells, in kitch
 - **Conditions.** `s0_rgb`, `stokes`, `stereo`, `imu`, `itof`, `events`, `stereo_imu`, `all`.
 - **Versions.** Physical: Mitsuba renders at 32 spp, VisionSIM iToF, events and IMU, and a camera noise model. Fast: 1 spp renders and idealized sensors. Both feed the same policy input layout.
 - **Data.** 50 successful expert demos (seeds 0–49) and 6 held-out demos (seeds 500–505) that no policy trains on, each 125 control steps at 20 Hz. T start jitter is ±2 cm in xy and ±0.17 rad in yaw, seeded.
-- **Training.** 31 250 steps at batch 8 (40 passes over the demos).
+- **Training.** 31 250 steps at batch 8 (40 passes over the demos). All three policies warm up and then decay the learning rate. `metrics.json` holds a hash of the demos each checkpoint saw.
 - **Eval.** 10 episodes per cell in synchronous mode. Eval seeds are offset by 10 000 from collect seeds.
 - **Success.** The T covers at least 80 % of the goal outline at the last step.
 - **Rendering.** Every wrist camera renders a 256 × 256 film, box-averaged to the 128 × 128 policy input. The film was 512 until 2026-12-12; it was halved to save render time.

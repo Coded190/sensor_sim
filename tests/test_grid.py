@@ -111,12 +111,33 @@ def test_an_eval_is_done_only_when_newer_than_its_checkpoint(tmp_path):
     metrics.write_text("{}")
     result = scheduler.run.eval_file(scheduler.scene, "fast", "imu", "act", 0)
     result.parent.mkdir(parents=True)
-    result.write_text("{}")
+    episodes = load_config(CONFIG).eval.episodes
+    result.write_text(json.dumps({"episodes": [{}] * episodes}))
     old = time.time() - 100
     os.utime(result, (old, old))
     assert not scheduler.is_done(job)  # the checkpoint was retrained after this eval
     os.utime(result, None)
     assert scheduler.is_done(job)
+    result.write_text(json.dumps({"episodes": [{}] * (episodes - 1)}))
+    assert not scheduler.is_done(job)  # evaluated with another episode count
+
+
+def test_a_checkpoint_is_stale_after_new_demos_or_another_step_count(tmp_path):
+    scheduler = grid.Grid(_args(tmp_path))
+    job = scheduler.jobs["train-act-imu-fast"]
+    metrics = scheduler.checkpoint(job) / "metrics.json"
+    metrics.parent.mkdir(parents=True)
+    steps = load_config(CONFIG).train.steps
+    metrics.write_text(json.dumps({"steps": steps - 1}))
+    assert not scheduler.is_done(job)
+    metrics.write_text(json.dumps({"steps": steps}))
+    assert scheduler.is_done(job)
+    summary = scheduler.run.episodes(scheduler.scene) / "collect_summary.json"
+    summary.parent.mkdir(parents=True)
+    summary.write_text("{}")
+    later = time.time() + 100
+    os.utime(summary, (later, later))
+    assert not scheduler.is_done(job)
 
 
 def test_a_smolvla_checkpoint_counts_only_with_the_current_vision_recipe(tmp_path):
@@ -124,7 +145,9 @@ def test_a_smolvla_checkpoint_counts_only_with_the_current_vision_recipe(tmp_pat
     job = scheduler.jobs["train-smolvla-imu-fast"]
     folder = scheduler.checkpoint(job)
     folder.mkdir(parents=True)
-    (folder / "metrics.json").write_text(json.dumps({"vision_encoder": "trainable"}))
+    (folder / "metrics.json").write_text(
+        json.dumps({"vision_encoder": "trainable", "steps": load_config(CONFIG).train.steps})
+    )
     assert scheduler.is_done(job)
     scheduler.switch_to_frozen()
     assert not scheduler.is_done(job)

@@ -25,8 +25,9 @@ SmolVLA cells already trained with a trainable SigLIP are retrained, so all
 SmolVLA cells share one recipe.
 
 Resumable: a job is skipped when its output exists (collect_summary.json with
-every episode kept; a checkpoint's final/metrics.json; an eval file newer than
-its checkpoint). Rerun the same command after an interruption. Logs:
+every episode kept; a checkpoint's final/metrics.json with this run's step count,
+newer than the demos; an eval file newer than its checkpoint with this run's
+episode count). Rerun the same command after an interruption. Logs:
 ``<run>/grid/logs/<job>.log``. State and timings: ``<run>/grid/state.json``.
 """
 
@@ -327,8 +328,13 @@ class Grid:
             summary = self._load(self.run.episodes(self.scene) / "collect_summary.json")
             return bool(summary) and int(summary.get("kept", 0)) >= int(self.config.collect.episodes)
         if job.family == "train":
-            metrics = self._load(self.checkpoint(job) / "metrics.json")
-            if not metrics:
+            path = self.checkpoint(job) / "metrics.json"
+            metrics = self._load(path)
+            wanted_steps = self.smolvla_steps if job.policy == "smolvla" else int(self.config.train.steps)
+            if not metrics or int(metrics.get("steps", -1)) != wanted_steps:
+                return False
+            # Demos collected after the training make its checkpoint stale.
+            if mtime(path) < mtime(self.run.episodes(self.scene) / "collect_summary.json"):
                 return False
             if job.policy == "smolvla":
                 wanted = "frozen" if self.freeze_vision else "trainable"
@@ -336,7 +342,9 @@ class Grid:
             return True
         if job.family == "eval":
             result = self.run.eval_file(self.scene, job.version, job.condition, job.policy, self.seed)
-            return result.is_file() and mtime(result) >= mtime(self.checkpoint(job) / "metrics.json") > 0
+            if not mtime(result) >= mtime(self.checkpoint(job) / "metrics.json") > 0:
+                return False
+            return len(self._load(result).get("episodes", [])) == int(self.config.eval.episodes)
         if job.kind == "report":
             return False
         return False

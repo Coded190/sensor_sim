@@ -14,7 +14,7 @@ from sensor_sim.paths import mitsuba_source_root, repo_path
 from sensor_sim.robots.franka.meshes import material_rgb, visual_matrix
 from sensor_sim.robots.franka.spec import PANDA_URDF
 from sensor_sim.robots.kinematics import load_urdf, visual_world
-from sensor_sim.sensors.measurements import _stereo_offsets
+from sensor_sim.sensors.emulated import stereo_offsets
 from sensor_sim.sensors.mitsuba import backend
 from sensor_sim.sensors.mitsuba.backend import (
     _t_piece_matrices,
@@ -194,7 +194,7 @@ def test_stereo_eyes_and_snapshots_get_their_own_seed():
     assert len(seeds) == 16
     assert render_seed(7, 3, right_eye=True) == render_seed(7, 3, right_eye=True)
     packet = {"hand_pose": np.diag([-1.0, 1.0, -1.0, 1.0])}
-    left, right = _stereo_offsets(packet)
+    left, right = stereo_offsets(packet["hand_pose"])
     assert not _is_right_eye(packet, None)
     assert not _is_right_eye(packet, left)
     assert _is_right_eye(packet, right)

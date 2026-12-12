@@ -13,7 +13,7 @@ import numpy as np
 
 from sensor_sim.envs.timing import CONTROL_TICKS, PHYSICS_DT
 from sensor_sim.errors import ClosedLoopError
-from sensor_sim.sensors.base import POLICY_IMAGE, POLICY_SENSORS, SENSOR_NAMES, STEREO_BASELINE_M
+from sensor_sim.sensors.base import POLICY_IMAGE, POLICY_SENSORS, SENSOR_NAMES
 from sensor_sim.sensors.emulated import (
     bin_event_packet,
     event_records,
@@ -21,7 +21,7 @@ from sensor_sim.sensors.emulated import (
     imu_signal,
     pad_event_packet,
     phase_from_taps,
-    stereo_eyes,
+    stereo_offsets,
 )
 from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES
 from sensor_sim.sensors.polarization import linear_polarization, stokes_from_film
@@ -203,8 +203,10 @@ def _interval(packet: dict) -> tuple[float, float, dict]:
 
 
 def _stereo_origins(packet: dict) -> tuple[np.ndarray, np.ndarray]:
-    axis = np.asarray(packet["hand_pose"][:3, 0], dtype=np.float64)
-    return stereo_eyes(packet["hand_pose"][:3, 3], axis)
+    """World position of each eye: the RGB lens plus the shift ``grab_jobs`` renders with."""
+    lens = np.asarray(packet["mitsuba_snapshot"]["wrist_camera"]["origin_m"], dtype=np.float64)
+    left, right = stereo_offsets(packet["hand_pose"])
+    return lens + left, lens + right
 
 
 @contextmanager
@@ -569,14 +571,6 @@ def freeze_packet(packet: dict) -> dict:
     return copy.deepcopy(packet)
 
 
-def _stereo_offsets(packet: dict) -> tuple[np.ndarray, np.ndarray]:
-    axis = np.asarray(packet["hand_pose"][:3, 0], dtype=np.float64)
-    axis = axis / np.linalg.norm(axis)
-    left = -0.5 * STEREO_BASELINE_M * axis
-    right = 0.5 * STEREO_BASELINE_M * axis
-    return left, right
-
-
 def grab_jobs(packet: dict, *, spp: int, versions: tuple[str, ...]) -> list[tuple[str, str, int, np.ndarray | None]]:
     """Ordered Mitsuba grabs for one frozen snapshot. Physical then fast.
 
@@ -589,7 +583,7 @@ def grab_jobs(packet: dict, *, spp: int, versions: tuple[str, ...]) -> list[tupl
     polarization (normals) and fast iToF (depth). Events keep their own render
     because its seed is fixed: new Monte Carlo noise per frame would fire as events.
     """
-    left, right = _stereo_offsets(packet)
+    left, right = stereo_offsets(packet["hand_pose"])
     jobs: list[tuple[str, str, int, np.ndarray | None]] = []
     if "physical" in versions:
         jobs.extend(

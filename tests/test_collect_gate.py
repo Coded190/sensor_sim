@@ -91,3 +91,15 @@ def test_without_the_gate_every_episode_is_kept(gated, tmp_path):
     folder = gated(tmp_path, ["collect.episodes=2"])
     rows = json.loads((folder / "transitions.json").read_text())
     assert sorted({row["seed"] for row in rows}) == [0, 1]
+
+
+def test_a_crash_while_saving_leaves_no_summary_and_no_partial_archive(gated, tmp_path, monkeypatch):
+    def crash(path, **_arrays):
+        path.write_bytes(b"half an archive")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(rollouts.np, "savez_compressed", crash)
+    with pytest.raises(OSError, match="disk full"):
+        gated(tmp_path, ["collect.episodes=2"])
+    # The grid reads collect_summary.json as "the demos are complete".
+    assert sorted(path.name for path in (tmp_path / "episodes" / "kitchen1").iterdir()) == ["transitions.json"]

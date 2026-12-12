@@ -16,9 +16,11 @@ from sensor_sim.errors import ClosedLoopError
 from sensor_sim.eval.stats import latency_summary
 from sensor_sim.runs import RunLayout
 from sensor_sim.sensors.measurements import require_policy_rgb, sensor_report
+from sensor_sim.sensors.policy_inputs import LAYOUT_VERSION
 from sensor_sim.sensors.stream import SensorSession, SensorStream
 from sensor_sim.sim.base import PhysicsBackend
 from sensor_sim.utils.events import event_line
+from sensor_sim.utils.files import atomic_path, write_json
 
 # The scripted push first touches the T after 46 to 65 control steps, depending on the room.
 SMOKE_STEPS = 80
@@ -143,6 +145,7 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
     completions = [item["completion_step"] for item in summary if item["completion_step"] is not None]
     report = {
         "scene": scene,
+        "input_layout": LAYOUT_VERSION,
         "require_success": int(require),
         "steps": int(config.collect.steps),
         "wanted": wanted,
@@ -153,8 +156,9 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
         "completion_step_median": float(np.median(completions)) if completions else None,
         "episodes": summary,
     }
-    (folder / "collect_summary.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    summary_file = folder / "collect_summary.json"
     if len(kept_images) < wanted:
+        write_json(summary_file, report, indent=2)
         event_line("collect_short", scene=scene, kept=len(kept_images), wanted=wanted, attempts=len(summary))
         raise CheckFailed(f"reason=collect_success kept={len(kept_images)} wanted={wanted} attempts={len(summary)}")
     stored = {key: np.concatenate([images[key] for images in kept_images]) for key in kept_images[0]}
@@ -164,8 +168,12 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
         raise ClosedLoopError("reason=view_mismatch")
     destination = folder / "transitions.json"
     arrays = folder / "observations.npz"
-    destination.write_text(json.dumps(all_rows) + "\n", encoding="utf-8")
-    np.savez_compressed(arrays, **stored)
+    # The summary is written last: the grid and the report read it as "the demos are complete".
+    summary_file.unlink(missing_ok=True)
+    write_json(destination, all_rows)
+    with atomic_path(arrays) as partial:
+        np.savez_compressed(partial, **stored)
+    write_json(summary_file, report, indent=2)
     event_line(
         "collect_done",
         path=str(destination),

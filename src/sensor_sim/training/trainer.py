@@ -16,7 +16,18 @@ from sensor_sim.errors import ClosedLoopError
 from sensor_sim.policies.base import ACTION, OBS_IMAGE
 from sensor_sim.policies.encoders.data import FRAME_INDEX, FRAMES
 from sensor_sim.runs import RunLayout
-from sensor_sim.training.log import LOG_NAME, TrainLog, environment, grad_norm, optimizer_summary, write_model
+from sensor_sim.sensors.measurements import condition_spec
+from sensor_sim.sensors.policy_inputs import LAYOUT_VERSION
+from sensor_sim.training.log import (
+    LOG_NAME,
+    TrainLog,
+    dataset_identity,
+    environment,
+    grad_norm,
+    optimizer_summary,
+    require_layout,
+    write_model,
+)
 from sensor_sim.training.probe import Probe, run_probes
 from sensor_sim.utils.events import event_line
 
@@ -59,6 +70,8 @@ def _probes(config: ExperimentConfig, run: RunLayout, scene: str, policy, data: 
     if not (folder / "transitions.json").is_file():
         event_line("heldout_missing", path=str(folder))
         return probes
+    sensors, _ = condition_spec(config.policy.condition)
+    require_layout(dataset_identity(folder)["input_layout"], LAYOUT_VERSION, sensors, folder)
     held_rows, observations = _load_folder(folder, scene)
     with observations:
         held = policy.episode_dataset(observations, _samples(policy, held_rows), version=config.policy.version)
@@ -81,6 +94,9 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     from sensor_sim.policies.factory import make_policy
 
     rows, observations = load_episodes(run, scene)
+    dataset = dataset_identity(run.episodes(scene))
+    sensors, _ = condition_spec(config.policy.condition)
+    require_layout(dataset["input_layout"], LAYOUT_VERSION, sensors, run.episodes(scene))
     policy = make_policy(config.policy.type, condition=config.policy.condition, **config.policy.options)
     samples = _samples(policy, rows)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -162,6 +178,8 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
         "loss": last,
         "train_seconds": time.perf_counter() - started,
         "transitions": len(rows),
+        "dataset": dataset,
+        "input_layout": LAYOUT_VERSION,
         "chunks": len(samples),
         "rgb_max": rgb_max,
         "parameters": summary["parameters"],

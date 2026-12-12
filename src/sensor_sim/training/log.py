@@ -17,10 +17,12 @@ instability and where to put the clip threshold (Google's Deep Learning Tuning P
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import platform
 import time
+import zipfile
 from collections import defaultdict
 from collections.abc import Iterable
 from contextlib import contextmanager
@@ -100,6 +102,31 @@ def isolated_rng():
     with torch.random.fork_rng(devices=devices):
         torch.manual_seed(0)
         yield
+
+
+def dataset_identity(folder: Path) -> dict:
+    """Which demos a checkpoint saw: a hash of the transitions and of every stored array's checksum.
+
+    The array checksums come from the zip directory, so the 10 GB archive is not read.
+    ``input_layout`` is ``sensors.policy_inputs.LAYOUT_VERSION`` at collect time; demos from
+    before it was recorded are layout 1.
+    """
+    folder = Path(folder)
+    digest = hashlib.sha256((folder / "transitions.json").read_bytes())
+    with zipfile.ZipFile(folder / "observations.npz") as archive:
+        for item in sorted(archive.infolist(), key=lambda entry: entry.filename):
+            digest.update(f"{item.filename}:{item.CRC}:{item.file_size}".encode())
+    try:
+        layout = int(json.loads((folder / "collect_summary.json").read_text(encoding="utf-8"))["input_layout"])
+    except (OSError, ValueError, KeyError):
+        layout = 1
+    return {"sha256": digest.hexdigest(), "input_layout": layout}
+
+
+def require_layout(found: int, wanted: int, sensors, source) -> None:
+    """Stop when stored sensor tensors mean something else than the live ones. RGB and the IMU never changed."""
+    if sensors and int(found) != int(wanted):
+        raise ValueError(f"reason=input_layout found={found} wanted={wanted} path={source}; collect or train again")
 
 
 def grad_norm(parameters: Iterable[torch.nn.Parameter]) -> float:

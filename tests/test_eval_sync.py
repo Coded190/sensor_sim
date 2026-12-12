@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from sensor_sim.config import load_config
+from sensor_sim.errors import ClosedLoopError
 from sensor_sim.eval import evaluate
 from sensor_sim.runs import RunLayout
 from sensor_sim.sensors.base import SENSOR_NAMES
@@ -114,3 +115,19 @@ def test_unknown_eval_mode_is_rejected(tmp_path):
     config = load_config(None, ["sim.type=fake", "eval.mode=async", "eval.steps=1"])
     with pytest.raises(ValueError, match="eval.mode"):
         evaluate._evaluate(config, RunLayout(tmp_path), "kitchen1", _Policy(), _Env(), _Session())
+
+
+def test_a_sensor_fault_stops_the_eval_instead_of_scoring_a_failure(tmp_path, monkeypatch):
+    config = load_config(None, ["sim.type=fake", "eval.mode=sync", "eval.steps=2", "eval.episodes=1"])
+    monkeypatch.setattr(evaluate, "release_sensors", lambda *_, **__: {"observation": None})
+    with pytest.raises(ClosedLoopError, match="sync_incomplete"):
+        evaluate._evaluate(config, RunLayout(tmp_path), "kitchen1", _Policy(), _Env(), _Session())
+    assert not list(tmp_path.rglob("seed*.json"))
+
+
+def test_a_checkpoint_from_another_input_layout_is_refused(tmp_path):
+    (tmp_path / "metrics.json").write_text("{}")  # written before the layout was recorded
+    evaluate.check_layout(tmp_path, "s0_rgb")
+    evaluate.check_layout(tmp_path, "imu")
+    with pytest.raises(ValueError, match="input_layout"):
+        evaluate.check_layout(tmp_path, "stereo")

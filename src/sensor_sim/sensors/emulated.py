@@ -6,17 +6,23 @@ import numpy as np
 
 from sensor_sim.errors import ClosedLoopError
 from sensor_sim.paths import visionsim_root
-from sensor_sim.sensors.base import EVENT_PACKET_LENGTH, STEREO_BASELINE_M
+from sensor_sim.sensors.base import EVENT_PACKET_LENGTH, STEREO_BASELINE_M, STEREO_FORWARD_M
 from sensor_sim.utils.events import event_line
 
 
-def stereo_eyes(origin: np.ndarray, right: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Left and right camera origins. The baseline is 0.065 m along ``right``."""
-    origin = np.asarray(origin, dtype=np.float64)
-    axis = np.asarray(right, dtype=np.float64)
-    axis = axis / np.linalg.norm(axis)
-    half = 0.5 * STEREO_BASELINE_M * axis
-    return origin - half, origin + half
+def stereo_offsets(hand_pose: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """World shift of the left and right eye from the RGB lens.
+
+    The baseline runs along the image's right axis, hand -Y (``wrist_axes``), so a
+    point has the same row in both eyes and is further right in the left eye. Until
+    2026-12-12 it ran along hand X, the image's vertical: the right eye then looked
+    through the gripper.
+    """
+    rotation = np.asarray(hand_pose, dtype=np.float64)[:3, :3]
+    rotation = rotation / np.linalg.norm(rotation, axis=0)
+    centre = -STEREO_FORWARD_M * rotation[:, 0]
+    half = -0.5 * STEREO_BASELINE_M * rotation[:, 1]
+    return centre - half, centre + half
 
 
 ITOF_BINS = 64

@@ -37,11 +37,11 @@ def render_seed(base: int, physics_step: int, *, right_eye: bool = False) -> int
 
 
 def _is_right_eye(packet: dict, offset) -> bool:
-    """Stereo shifts the camera along the hand's x axis: the right eye is the positive side."""
+    """The right eye is on the image's right side, hand -Y (``emulated.stereo_offsets``)."""
     if offset is None:
         return False
-    axis = np.asarray(packet["hand_pose"], dtype=np.float64)[:3, 0]
-    return float(np.dot(np.asarray(offset, dtype=np.float64).reshape(3), axis)) > 0.0
+    axis = np.asarray(packet["hand_pose"], dtype=np.float64)[:3, 1]
+    return float(np.dot(np.asarray(offset, dtype=np.float64).reshape(3), axis)) < 0.0
 
 
 class MitsubaWrist:

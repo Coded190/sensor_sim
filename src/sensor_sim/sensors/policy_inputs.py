@@ -8,8 +8,8 @@ difference between the two is the measurement.
 Layouts (channels):
 
 - polarization: DoLP, S1/S0, S2/S0. S3 is dropped because fast S3 is always 0.
-- iToF: I/A, Q/A, A/max(A). Physical I and Q are the first-harmonic fit of the
-  four taps; fast uses the ideal phase with A = 1.
+- iToF: I/A, Q/A, log amplitude in [0, 1]. Physical I and Q are the first-harmonic
+  fit of the four taps; fast uses the ideal phase with a constant amplitude of 1.
 - events: log(1 + positive count), log(1 + negative count). Fast events carry
   counts only, with no timestamps, so no time channel is used for either version.
 """
@@ -18,8 +18,18 @@ from __future__ import annotations
 
 import numpy as np
 
+LAYOUT_VERSION = 2
+"""Raise this when a stored sensor tensor changes meaning. Training refuses demos, and eval
+refuses checkpoints, made with another layout. 1: iToF A/max(A) and a vertical stereo
+baseline. 2 (2026-12-12): iToF log amplitude and the horizontal 18 mm stereo rig."""
+
 S0_FLOOR = 1e-4
 AMPLITUDE_FLOOR = 1e-9
+ITOF_UNIT_AMPLITUDE = 0.25
+"""Tap amplitude of an albedo-1 surface at 1 m with ``emulated.itof_codes`` (measured: 0.25000)."""
+ITOF_LOG_DECADES = 4.0
+"""The amplitude channel covers 1e-4 to 1e4 times the unit amplitude. 1/d² needs the range:
+the counter 23 cm away returns a few units, the hand 0.3 mm from the lens about 1e6 (clipped)."""
 
 
 def polarization_input(stokes_s012: np.ndarray) -> np.ndarray:
@@ -50,13 +60,21 @@ def itof_iq(taps: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return i, q
 
 
+def log_amplitude(amplitude: np.ndarray) -> np.ndarray:
+    """log10 of the tap amplitude over the fixed unit amplitude, mapped from ±4 decades to [0, 1].
+
+    Dividing by the frame's maximum instead left 99 % of the scene below 0.00075,
+    because the hand at the top edge of the view is 0.3 mm from the lens.
+    """
+    decades = np.log10(np.maximum(amplitude, AMPLITUDE_FLOOR) / ITOF_UNIT_AMPLITUDE)
+    return np.clip(0.5 + 0.5 * decades / ITOF_LOG_DECADES, 0.0, 1.0)
+
+
 def itof_input_from_taps(taps: np.ndarray) -> np.ndarray:
     i, q = itof_iq(taps)
     amplitude = np.hypot(i, q)
     safe = np.maximum(amplitude, AMPLITUDE_FLOOR)
-    peak = float(np.max(amplitude)) if amplitude.size else 0.0
-    relative = amplitude / peak if peak > 0.0 else np.zeros_like(amplitude)
-    return np.stack([i / safe, q / safe, relative]).astype(np.float32)
+    return np.stack([i / safe, q / safe, log_amplitude(amplitude)]).astype(np.float32)
 
 
 def itof_input_from_phase(phase: np.ndarray) -> np.ndarray:

@@ -22,7 +22,10 @@ import numpy as np
 
 from sensor_sim.utils.registry import Registry
 
-STEREO_BASELINE_M = 0.065
+STEREO_BASELINE_M = 0.018
+"""Distance between the two eyes, along the image's horizontal axis. The RealSense D405 wrist camera has 18 mm."""
+STEREO_FORWARD_M = 0.035
+"""The stereo rig sits this far in front of the RGB lens (hand -X), where no finger blocks either eye."""
 STEREO_FOCAL_PX = 512.0
 POLICY_IMAGE = 128
 POLICY_SENSORS = ("polarization", "stereo", "itof", "events")

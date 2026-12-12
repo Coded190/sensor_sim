@@ -34,7 +34,6 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT_OF_MEMORY_EXIT = 3
-GRAD_CLIP_NORM = 10.0
 
 
 def _module(name: str, *parts: str):
@@ -48,6 +47,7 @@ def _module(name: str, *parts: str):
 
 CAMERAS = _module("smolvla_cameras", "policies", "smolvla", "cameras.py")
 LOG = _module("sensor_sim_training_log", "training", "log.py")
+LAYOUT_VERSION = _module("sensor_sim_policy_inputs", "sensors", "policy_inputs.py").LAYOUT_VERSION
 PROBE_SAMPLES = 64  # one pass over them takes seconds: ten flow steps through the whole model
 PROBE_BATCH = 32
 CONTACT_N = 1.0e-4
@@ -227,7 +227,10 @@ def main() -> None:
     policy = SmolVLAPolicy.from_pretrained(args.base)
     config = policy.config
     horizon = int(config.chunk_size)
-    samples = load_samples(_episodes(args.run_dir, args.scene), args.version, args.condition, horizon)
+    episodes = _episodes(args.run_dir, args.scene)
+    dataset = LOG.dataset_identity(episodes)
+    LOG.require_layout(dataset["input_layout"], LAYOUT_VERSION, CAMERAS.CONDITIONS[args.condition][0], episodes)
+    samples = load_samples(episodes, args.version, args.condition, horizon)
     cameras, states, chunks, pads, actions, rows = samples
     transitions = len(rows)
     use_imu = CAMERAS.CONDITIONS[args.condition][1]
@@ -256,6 +259,7 @@ def main() -> None:
         flush=True,
     )
     optimizer = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=1e-10)
+    clip = 10.0
 
     folder = (
         args.run_dir
@@ -292,15 +296,16 @@ def main() -> None:
                 flush=True,
             )
             sys.exit(OUT_OF_MEMORY_EXIT)
-        norm = float(torch.nn.utils.clip_grad_norm_(trainable, GRAD_CLIP_NORM))
+        norm = float(torch.nn.utils.clip_grad_norm_(trainable, clip))
+        lr = args.lr
         optimizer.step()
         last = float(loss.detach())
         done = step + 1 == args.steps
         if not np.isfinite(last):
-            log.write("train", step + 1, loss=last, grad_norm=norm, lr=args.lr)
+            log.write("train", step + 1, loss=last, grad_norm=norm, lr=lr)
             raise SystemExit(f"event=smolvla_loss_not_finite step={step} loss={last} grad_norm={norm}")
-        if not log.step(step, {"loss": last}, grad_norm=norm, lr=args.lr, clip=GRAD_CLIP_NORM) and done:
-            log.flush(step, args.lr)
+        if not log.step(step, {"loss": last}, grad_norm=norm, lr=lr, clip=clip) and done:
+            log.flush(step, lr)
         if probes and (done or step == 0 or (step + 1) % args.probe_every == 0):
             policy.eval()
             probe_started = time.perf_counter()
@@ -359,6 +364,8 @@ def main() -> None:
         "loss": last,
         "train_seconds": time.perf_counter() - started,
         "transitions": transitions,
+        "dataset": dataset,
+        "input_layout": LAYOUT_VERSION,
         "chunk_size": horizon,
         "trainable_parameters": int(sum(param.numel() for param in trainable)),
         "base": args.base,
@@ -367,7 +374,7 @@ def main() -> None:
             "lr": args.lr,
             "batch_size": args.batch_size,
             "seed": args.seed,
-            "grad_clip_norm": GRAD_CLIP_NORM,
+            "grad_clip_norm": clip,
             "optimizer": LOG.optimizer_summary(optimizer),
             "policy": json.loads(json.dumps(vars(config), default=str)),
         },

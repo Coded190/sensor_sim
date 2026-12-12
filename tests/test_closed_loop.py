@@ -10,7 +10,7 @@ from sensor_sim.eval.stats import bootstrap_interval
 from sensor_sim.paths import data_root
 from sensor_sim.robots.franka.spec import PANDA_STATE_NAMES
 from sensor_sim.scenes.bundle import abort_if_bundle_missing, bundle_meshes, write_bundle
-from sensor_sim.sensors.emulated import event_records, fast_depth, imu_signal, itof_taps, stereo_eyes
+from sensor_sim.sensors.emulated import event_records, fast_depth, imu_signal, itof_taps, stereo_offsets
 from sensor_sim.sensors.measurements import measurements_from_products, release_sensors
 from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES
 from sensor_sim.sensors.polarization import stokes_from_film
@@ -189,7 +189,7 @@ def test_physical_rgb_and_stereo_read_through_the_camera_model():
     assert np.array_equal(measured["itof"]["taps"], clean["itof"]["taps"])
     assert measured["events"]["packet"].shape[1] == 4
     assert np.linalg.norm(measured["stereo"]["right_origin"] - measured["stereo"]["left_origin"]) == pytest.approx(
-        0.065
+        0.018
     )
     assert float(np.max(measured["policy"]["images"]["rgb"])) > 0.0
     zeros = np.zeros((4, 4, 15), dtype=np.float32)
@@ -345,10 +345,25 @@ def test_bootstrap_interval_matches_the_percentile_of_four_resamples():
     assert bootstrap_interval(values, seed=0, n_boot=4) == pytest.approx(expected)
 
 
-def test_stereo_baseline_and_event_order():
-    left, right = stereo_eyes(np.zeros(3), np.array([1.0, 0.0, 0.0]))
-    assert np.linalg.norm(right - left) == pytest.approx(0.065)
+def test_stereo_disparity_is_horizontal_and_larger_up_close():
+    from sensor_sim.robots.franka.placement import project_mark, wrist_camera_world
 
+    hand = np.diag([-1.0, 1.0, -1.0, 1.0])  # fingers down
+    hand[:3, 3] = [0.0, 0.0, 0.4]
+    camera = wrist_camera_world(hand, np.array([0.0, 0.0, 0.05]), 0.0)
+    offsets = stereo_offsets(hand)
+    assert np.linalg.norm(offsets[1] - offsets[0]) == pytest.approx(0.018)
+    disparity = []
+    for distance in (0.1, 0.2):
+        mark = camera["origin_m"] + distance * camera["look"] + 0.01 * camera["right"]
+        left, right = (project_mark({**camera, "origin_m": camera["origin_m"] + shift}, mark) for shift in offsets)
+        assert left[1] == pytest.approx(right[1])  # the same image row
+        disparity.append(left[0] - right[0])
+    assert disparity[0] == pytest.approx(2 * disparity[1])
+    assert disparity[1] > 0.0
+
+
+def test_event_order():
     def generate(frame, stamp):
         if stamp < 0.05:
             return None

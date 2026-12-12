@@ -12,6 +12,7 @@ import json
 import time
 from collections import deque
 from contextlib import closing
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -32,12 +33,16 @@ from sensor_sim.envs.timing import (
     realtime_chunk_ok,
     realtime_replan_ok,
 )
+from sensor_sim.errors import ClosedLoopError
 from sensor_sim.eval.trace import EvalTrace
 from sensor_sim.runs import RunLayout
-from sensor_sim.sensors.measurements import release_sensors
+from sensor_sim.sensors.measurements import condition_spec, release_sensors
+from sensor_sim.sensors.policy_inputs import LAYOUT_VERSION
 from sensor_sim.sensors.stream import ObsPacket, SensorSession, SensorStream
 from sensor_sim.sim.base import PhysicsBackend
+from sensor_sim.training.log import require_layout
 from sensor_sim.utils.events import event_line
+from sensor_sim.utils.files import write_json
 from sensor_sim.utils.timeline import TimelineRecorder, set_timeline
 
 if TYPE_CHECKING:
@@ -140,6 +145,15 @@ def sensor_latency_map(sensor_seconds: dict) -> dict[str, dict[str, float]]:
     }
 
 
+def check_layout(checkpoint: Path, condition: str) -> None:
+    """Refuse a checkpoint trained on sensor tensors that mean something else than the live ones."""
+    for metrics in (checkpoint / "metrics.json", checkpoint / "final" / "metrics.json"):
+        if metrics.is_file():
+            trained = int(json.loads(metrics.read_text(encoding="utf-8")).get("input_layout", 1))
+            require_layout(trained, LAYOUT_VERSION, condition_spec(condition)[0], metrics)
+            return
+
+
 def evaluate(config: ExperimentConfig, run: RunLayout, scene: str) -> dict:
     """Evaluate the trained ``config.policy`` on ``scene``; write and return the eval record."""
     from sensor_sim.policies.factory import load_policy
@@ -147,6 +161,7 @@ def evaluate(config: ExperimentConfig, run: RunLayout, scene: str) -> dict:
     version = config.policy.version
     condition = config.policy.condition
     checkpoint = run.checkpoint(scene, version, condition, config.policy.type, config.seed)
+    check_layout(checkpoint, condition)
     policy = load_policy(checkpoint)
     with closing(make_env(config, scene)) as env, closing(make_sensor_session(config, scene, run=run)) as session:
         return _evaluate(config, run, scene, policy, env, session)
@@ -224,7 +239,8 @@ def _evaluate(
                             reason="sync_incomplete",
                             snapshot_id=obs.snapshot_id,
                         )
-                        break
+                        # A sensor fault is not a policy failure: stop instead of scoring the episode 0.
+                        raise ClosedLoopError(f"reason=sync_incomplete episode={episode} step={step_i}")
                     if pair["view"]["snapshot_id"] != obs.snapshot_id:
                         view_matched = 0
                     # age_s: wall age of the frozen snapshot when it is consumed.
@@ -377,9 +393,9 @@ def _evaluate(
         "net_forwards_per_chunk": net_forwards_per_chunk(kind),
         "stream": "same_step_sync" if sync else "continuous_same_snapshot",
         "eval_mode": mode,
+        "steps": int(config.eval.steps),
         "eval_seed_offset": EVAL_SEED_OFFSET,
     }
     destination = run.eval_file(scene, version, condition, kind, config.seed)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    write_json(destination, record)
     return record

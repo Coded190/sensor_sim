@@ -16,6 +16,7 @@ from sensor_sim.eval.stats import wilson_interval
 from sensor_sim.eval.trace import EvalTrace, describe
 from sensor_sim.policies.encoders.data import POLICY_CHANNELS
 from sensor_sim.runs import RunLayout
+from sensor_sim.sensors.policy_inputs import LAYOUT_VERSION
 from sensor_sim.training.log import TrainLog, read_log
 from sensor_sim.training.probe import frame_table, partner_samples, run_probes, variation
 
@@ -55,6 +56,7 @@ def _demos(folder, episodes: int, steps: int = 18, seed: int = 0) -> None:
     folder.mkdir(parents=True)
     (folder / "transitions.json").write_text(json.dumps(rows))
     np.savez(folder / "observations.npz", **arrays)
+    (folder / "collect_summary.json").write_text(json.dumps({"input_layout": LAYOUT_VERSION}))
 
 
 def _config(kind: str, *extra: str):
