@@ -6,6 +6,7 @@ The kitchen bundle and the USDC are not touched. An instance pose is
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -58,7 +59,9 @@ def cache_obj(stl_path: Path, dest_dir: Path = MESH_DIR) -> Path:
     mesh = load_stl(stl_path)
     faces = [list(map(int, face)) for face in np.asarray(mesh["faces"])]
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(write_obj(np.asarray(mesh["vertices"], dtype=np.float64), faces, name=stl_path.stem))
+    staging = dest.with_name(f".{dest.name}.{os.getpid()}")
+    staging.write_bytes(write_obj(np.asarray(mesh["vertices"], dtype=np.float64), faces, name=stl_path.stem))
+    staging.replace(dest)  # atomic: a parallel process never reads a half-written mesh
     LOGGER.info(f"event=robot_mesh_obj stl={stl_path.name} obj={dest}")
     return dest
 

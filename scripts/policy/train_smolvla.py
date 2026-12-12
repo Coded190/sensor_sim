@@ -217,7 +217,7 @@ def main() -> None:
         "chunk": int(args.n_action_steps),
         "action_dim": int(actions.shape[1]),
         "state_dim": int(states.shape[1]),
-        "checkpoint": str(lerobot_dir),
+        "checkpoint": lerobot_dir.name,  # relative to this folder; load_policy resolves it
         "task": task,
     }
     (folder / "config.json").write_text(json.dumps(client, indent=2) + "\n", encoding="utf-8")

@@ -10,6 +10,8 @@ until ``IsaacFrankaEnv.launch``."""
 
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -37,6 +39,22 @@ from sensor_sim.tasks.place_t.geometry import tee_rects
 from sensor_sim.utils.events import event_line
 
 FRANKA_USD = cache_root() / "franka_usd"
+
+
+def process_usd_dir() -> Path:
+    """``<cache>/franka_usd/pid<pid>``, after removing folders of processes that no longer run."""
+    FRANKA_USD.mkdir(parents=True, exist_ok=True)
+    for folder in FRANKA_USD.glob("pid*"):
+        try:
+            os.kill(int(folder.name[3:]), 0)
+        except ProcessLookupError:
+            shutil.rmtree(folder, ignore_errors=True)
+        except (ValueError, PermissionError):
+            continue
+    folder = FRANKA_USD / f"pid{os.getpid()}"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    return folder
 
 
 T_PRIM = "/World/PolicyT"
@@ -183,8 +201,11 @@ class IsaacFrankaEnv:
             import isaacsim.core.utils.stage as stage_utils
 
         self._torch = torch
-        FRANKA_USD.mkdir(parents=True, exist_ok=True)
-        usd_file = str(FRANKA_USD / "panda_arm_hand.usd")
+        # The importer rewrites the USD on every start. Each process imports into
+        # its own folder, so parallel evals never load a file another one is writing.
+        usd_dir = process_usd_dir()
+        self._usd_dir = usd_dir
+        usd_file = str(usd_dir / "panda_arm_hand.usd")
         status, import_config = omni.kit.commands.execute("URDFCreateImportConfig")
         if not status:
             raise ClosedLoopError("reason=isaac_unavailable detail=urdf_import_config")
@@ -222,7 +243,7 @@ class IsaacFrankaEnv:
 
         # On-disk Isaac Sim 5.1 URDF exporter writes split USDs (base/physics/...)
         # instead of a Physics variant set on one payload.
-        physics_usd = FRANKA_USD / "configuration" / "panda_arm_hand_physics.usd"
+        physics_usd = usd_dir / "configuration" / "panda_arm_hand_physics.usd"
         spawn_usd = str(physics_usd if physics_usd.is_file() else usd_file)
         try:
             spawn_from_usd(
@@ -917,6 +938,9 @@ class IsaacFrankaEnv:
         self._read_t()
 
     def close(self) -> None:
+        usd_dir, self._usd_dir = getattr(self, "_usd_dir", None), None
+        if usd_dir is not None:
+            shutil.rmtree(usd_dir, ignore_errors=True)
         app, self._app = self._app, None
         sim, self._sim = self._sim, None
         self._robot = None

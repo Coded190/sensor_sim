@@ -320,7 +320,7 @@ def _evaluate(
             stream_dropped_pending=stream.dropped_pending,
         )
     set_timeline(None)
-    timeline_path = run.timeline(scene, kind, version)
+    timeline_path = run.timeline(scene, kind, version, condition)
     timeline.write(timeline_path)
     event_line("timeline_write", path=str(timeline_path), intervals=len(timeline.intervals))
     record = {

@@ -33,8 +33,9 @@ class RunLayout:
     def eval_file(self, scene: str, version: str, condition: str, policy: str, seed: int) -> Path:
         return self.root / "eval" / scene / version / condition / policy / f"seed{seed}.json"
 
-    def timeline(self, scene: str, policy: str, version: str) -> Path:
-        return self.root / "timelines" / f"{scene}_{policy}_{version}.json"
+    def timeline(self, scene: str, policy: str, version: str, condition: str) -> Path:
+        # One file per eval cell: evals of different conditions may run at the same time.
+        return self.root / "timelines" / f"{scene}_{policy}_{version}_{condition}.json"
 
     def checks(self, scene: str) -> Path:
         return self.root / "checks" / scene

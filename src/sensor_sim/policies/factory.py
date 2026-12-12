@@ -31,6 +31,10 @@ def load_policy(directory: Path, *, device: str = "cpu") -> Policy:
         raise FileNotFoundError(f"reason=checkpoint_missing path={weights}")
     config = json.loads((directory / CONFIG_FILE).read_text(encoding="utf-8"))
     entry = POLICIES.get(config.pop("type"))
+    local = config.get("checkpoint")
+    if isinstance(local, str) and (directory / local).exists():
+        # SmolVLA stores its LeRobot folder relative to the checkpoint, so runs move between machines.
+        config["checkpoint"] = str(directory / local)
     stats = json.loads((directory / STATS_FILE).read_text(encoding="utf-8"))
     policy = entry.policy(entry.config(**config), stats)
     policy.load_state_dict(torch.load(weights, map_location=device, weights_only=True))

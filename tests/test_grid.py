@@ -1,0 +1,138 @@
+"""The grid scheduler's job list, completion checks, memory estimates and out-of-memory handling."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from sensor_sim.paths import repo_path
+
+CONFIG = repo_path("configs", "experiments", "push-t-kitchen1-prelim.yaml")
+
+
+def _module():
+    spec = importlib.util.spec_from_file_location("grid", repo_path("scripts", "experiments", "grid.py"))
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["grid"] = module  # dataclasses look the module up while the class is built
+    spec.loader.exec_module(module)
+    return module
+
+
+grid = _module()
+
+
+def _args(run_dir: Path, **changes) -> argparse.Namespace:
+    values = {
+        "config": CONFIG,
+        "overrides": [],
+        "run_dir": run_dir,
+        "policies": "act,diffusion,smolvla",
+        "versions": "physical,fast",
+        "conditions": None,
+        "stages": "collect,train,eval,report",
+        "smolvla_steps": None,
+        "freeze_vision": False,
+        "gpu_fraction": 0.9,
+        "max_jobs_per_gpu": 12,
+        "cpu_slots": 16,
+        "stop_on_failure": False,
+        "dry_run": True,
+    }
+    values.update(changes)
+    return argparse.Namespace(**values)
+
+
+def test_the_full_grid_has_one_collect_48_trains_48_evals_and_a_report(tmp_path):
+    jobs = grid.Grid(_args(tmp_path)).jobs
+    assert len(jobs) == 98
+    assert sum(name.startswith("train-") for name in jobs) == 48
+    assert sum(name.startswith("eval-") for name in jobs) == 48
+    assert jobs["eval-act-all-physical"].deps == ["train-act-all-physical"]
+    assert jobs["train-act-all-physical"].deps == ["collect"]
+    assert len(jobs["report"].deps) == 48
+
+
+def test_smolvla_trains_in_the_lerobot_environment_with_the_config_steps(tmp_path):
+    job = grid.Grid(_args(tmp_path)).jobs["train-smolvla-stereo-fast"]
+    assert job.argv[1].endswith("train_smolvla.py")
+    assert job.argv[job.argv.index("--steps") + 1] == "12500"
+    assert "--freeze-vision" not in job.argv
+    frozen = grid.Grid(_args(tmp_path, freeze_vision=True)).jobs["train-smolvla-stereo-fast"]
+    assert "--freeze-vision" in frozen.argv and frozen.kind == "train_smolvla_frozen"
+
+
+def test_memory_guesses_grow_with_the_images_a_condition_feeds():
+    assert grid.default_gpu_mib("train_act", "all") > grid.default_gpu_mib("train_act", "s0_rgb")
+    assert grid.default_gpu_mib("train_smolvla", "all") > 16_000  # > a 16 GB card: measured OOM
+    assert grid.default_gpu_mib("train_smolvla_frozen", "all") < 9_000  # fits: measured 7026 MiB
+    assert grid.default_gpu_mib("eval_act", "all") == grid.default_gpu_mib("eval_act", "imu")
+
+
+def test_a_measured_peak_replaces_the_first_guess(tmp_path):
+    scheduler = grid.Grid(_args(tmp_path))
+    job = scheduler.jobs["train-smolvla-s0_rgb-physical"]
+    job.peak_gpu_mib = 6108.0
+    scheduler.learn(job)
+    assert scheduler.need_gpu(job) == pytest.approx(6108.0 * grid.SAFETY)
+    scheduler.save()
+    again = grid.Grid(_args(tmp_path))
+    assert again.need_gpu(again.jobs[job.name]) == pytest.approx(6108.0 * grid.SAFETY, abs=1)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 20.00 MiB.",
+        '>>> cuda_check(): API error 0719 (CUDA_ERROR_LAUNCH_FAILED): "unspecified launch failure"',
+        "jit_malloc(): out of memory!",
+    ],
+)
+def test_out_of_memory_messages_are_recognized(line):
+    assert grid.OOM_PATTERNS.search(line)
+
+
+def test_an_eval_is_done_only_when_newer_than_its_checkpoint(tmp_path):
+    scheduler = grid.Grid(_args(tmp_path))
+    job = scheduler.jobs["eval-act-imu-fast"]
+    assert not scheduler.is_done(job)
+    metrics = scheduler.checkpoint(job) / "metrics.json"
+    metrics.parent.mkdir(parents=True)
+    metrics.write_text("{}")
+    result = scheduler.run.eval_file(scheduler.scene, "fast", "imu", "act", 0)
+    result.parent.mkdir(parents=True)
+    result.write_text("{}")
+    old = time.time() - 100
+    os.utime(result, (old, old))
+    assert not scheduler.is_done(job)  # the checkpoint was retrained after this eval
+    os.utime(result, None)
+    assert scheduler.is_done(job)
+
+
+def test_a_smolvla_checkpoint_counts_only_with_the_current_vision_recipe(tmp_path):
+    scheduler = grid.Grid(_args(tmp_path))
+    job = scheduler.jobs["train-smolvla-imu-fast"]
+    folder = scheduler.checkpoint(job)
+    folder.mkdir(parents=True)
+    (folder / "metrics.json").write_text(json.dumps({"vision_encoder": "trainable"}))
+    assert scheduler.is_done(job)
+    scheduler.switch_to_frozen()
+    assert not scheduler.is_done(job)
+    assert job.status == "pending" and "--freeze-vision" in job.argv
+    assert grid.Grid(_args(tmp_path)).freeze_vision  # the switch persists in state.json
+
+
+def test_resume_marks_finished_jobs_done(tmp_path):
+    episodes = tmp_path / "episodes" / "kitchen1"
+    episodes.mkdir(parents=True)
+    (episodes / "collect_summary.json").write_text(json.dumps({"kept": 20}))
+    jobs = grid.Grid(_args(tmp_path)).jobs
+    assert jobs["collect"].status == "done"
+    assert jobs["train-act-all-fast"].status == "pending"

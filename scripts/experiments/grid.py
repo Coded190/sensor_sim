@@ -1,0 +1,638 @@
+"""Run a sensor-comparison grid: collect, then train and eval every policy x condition x version, then report.
+
+    uv run python scripts/experiments/grid.py --config configs/experiments/push-t-kitchen1-prelim.yaml
+    uv run python scripts/experiments/grid.py --config ... --dry-run        # list the jobs and exit
+
+Jobs run in parallel on every visible NVIDIA GPU. A job starts when its
+memory estimate fits in ``--gpu-fraction`` of the card minus what is in use,
+and when enough host memory and CPU slots are free. Each running job's peak GPU
+memory (nvidia-smi, per process group) and host memory (/proc) are sampled, and
+the estimate for its kind and condition becomes 1.15 x the largest peak seen,
+so a 16 GB RTX 5080 runs few jobs at once and a 48 or 96 GB RTX 6000 runs many,
+without per-GPU settings. Estimates persist in ``<run>/grid/memory.json``.
+
+Measured on an RTX 5080: one training job already saturates the GPU (2 or 4
+parallel ACT, Diffusion or SmolVLA jobs give 0-9 % more total steps/s), while
+evals wait on CPU physics and render latency (4 parallel evals give 2.7x the
+steps/s of one). Parallelism therefore pays mostly by running evals next to
+training, and by spreading jobs over several GPUs.
+
+A job that runs out of GPU memory is retried with its kind's estimate raised
+by 1.5x. If SmolVLA runs out of memory while it is the only job on its GPU,
+every SmolVLA cell switches to a frozen SigLIP (``--freeze-vision``) and
+SmolVLA cells already trained with a trainable SigLIP are retrained, so all
+SmolVLA cells share one recipe.
+
+Resumable: a job is skipped when its output exists (collect_summary.json with
+every episode kept; a checkpoint's final/metrics.json; an eval file newer than
+its checkpoint). Rerun the same command after an interruption. Logs:
+``<run>/grid/logs/<job>.log``. State and timings: ``<run>/grid/state.json``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "src"))
+
+from sensor_sim.config import load_config  # noqa: E402
+from sensor_sim.paths import lerobot_python, output_root  # noqa: E402
+from sensor_sim.runs import RunLayout  # noqa: E402
+
+POLL_S = 5.0
+SAFETY = 1.15
+OOM_GROWTH = 1.5
+MAX_ATTEMPTS = 3
+SMOLVLA_OOM_EXIT = 3  # train_smolvla.py exits 3 on CUDA out-of-memory
+OOM_PATTERNS = re.compile(
+    r"CUDA out of memory|OutOfMemoryError|CUDA_ERROR_OUT_OF_MEMORY|cudaErrorMemoryAllocation|"
+    r"out of device memory|jit_malloc\(\): out of memory|cuMemAlloc.*failed|"
+    # Dr.Jit aborts with a launch failure, not an out-of-memory message, when the card fills up
+    # (seen with 8 evals on a 16 GB card).
+    r"CUDA_ERROR_LAUNCH_FAILED|unspecified launch failure",
+    re.IGNORECASE,
+)
+
+# First guesses, used until a job with the same memory key has been measured on
+# this machine; the measured peak x SAFETY then replaces them. A key is the job
+# kind plus, for trainers and evals, the condition, because memory grows with the
+# number of images a condition feeds. Fitted on an RTX 5080 at 32 spp on a 256
+# film (docs/experiments/kitchen1-push-t-preliminary.md, "Cost"):
+#   ACT       1588 MiB with 1 image, 2728 with 6 (2 demos); Diffusion 7166 with 6
+#   SmolVLA   frozen SigLIP 3058 MiB (1 camera), 7026 (6); trainable 6108 (1), > 15.5 GB (6)
+#   collect 2290 MiB; eval 2120-2252 MiB
+# The ACT and Diffusion trainers hold the dataset on the GPU: about 300 MiB per
+# image for 20 demos (3100 frames x 3 x 128 x 128 x fp16).
+IMAGES = {"s0_rgb": 1, "imu": 1, "polarization": 2, "stokes": 2, "itof": 2, "events": 2, "stereo": 3, "stereo_imu": 3}
+DATA_MIB_PER_IMAGE = 300
+GPU_MIB_FIT = {  # kind: (MiB with one image, MiB per extra image)
+    "collect": (3000, 0),
+    "train_act": (1600 + DATA_MIB_PER_IMAGE, 230 + DATA_MIB_PER_IMAGE),
+    "train_diffusion": (3000 + DATA_MIB_PER_IMAGE, 830 + DATA_MIB_PER_IMAGE),
+    "train_smolvla": (6200, 2800),
+    "train_smolvla_frozen": (3100, 800),
+    "eval_act": (2600, 0),
+    "eval_diffusion": (2600, 0),
+    "eval_smolvla": (4300, 300),
+    "report": (0, 0),
+}
+RAM_MIB = {"collect": 16000, "train": 10000, "eval": 8000, "report": 2000}
+
+
+def memory_key(kind: str, condition: str) -> str:
+    return f"{kind}:{condition}" if condition else kind
+
+
+def default_gpu_mib(kind: str, condition: str) -> float:
+    one, extra = GPU_MIB_FIT[kind]
+    return float(one + extra * (IMAGES.get(condition, 6) - 1))
+
+
+# CPU slots: Isaac steps physics on the CPU and v2e runs there too.
+CPU_SLOTS = {"collect": 3, "eval": 3, "train": 2, "report": 1}
+
+
+@dataclass
+class Job:
+    name: str
+    kind: str  # key into the memory tables
+    argv: list[str]
+    deps: list[str] = field(default_factory=list)
+    policy: str = ""
+    condition: str = ""
+    version: str = ""
+    # runtime
+    status: str = "pending"  # pending | running | done | failed | skipped
+    attempts: int = 0
+    gpu: int | None = None
+    process: subprocess.Popen | None = None
+    started: float = 0.0
+    peak_gpu_mib: float = 0.0
+    peak_ram_mib: float = 0.0
+    reserved_gpu_mib: float = 0.0
+    peers_at_start: int = 0
+    note: str = ""
+
+    @property
+    def family(self) -> str:
+        return self.kind.split("_")[0]
+
+
+# ---------------------------------------------------------------- GPU / host probes
+
+
+def gpus() -> list[dict]:
+    """Visible GPUs: index (as CUDA_VISIBLE_DEVICES sees it), uuid, name, total and used MiB."""
+    out = subprocess.run(
+        ["nvidia-smi", "--query-gpu=index,uuid,name,memory.total,memory.used", "--format=csv,noheader,nounits"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    rows = []
+    for line in out.strip().splitlines():
+        index, uuid, name, total, used = (part.strip() for part in line.split(","))
+        rows.append({"index": int(index), "uuid": uuid, "name": name, "total": float(total), "used": float(used)})
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    if visible:
+        keep = [part.strip() for part in visible.split(",") if part.strip()]
+        rows = [row for row in rows if str(row["index"]) in keep or row["uuid"] in keep]
+    return rows
+
+
+def gpu_process_mib() -> dict[int, float]:
+    """GPU memory per process id, summed over GPUs."""
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return {}
+    usage: dict[int, float] = {}
+    for line in out.strip().splitlines():
+        try:
+            pid, mib = (part.strip() for part in line.split(","))
+            usage[int(pid)] = usage.get(int(pid), 0.0) + float(mib)
+        except ValueError:
+            continue
+    return usage
+
+
+def group_pids(pgid: int) -> list[int]:
+    pids = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+        except OSError:
+            continue
+        if int(fields[2]) == pgid:  # field 5 of /proc/<pid>/stat is the process group
+            pids.append(int(entry.name))
+    return pids
+
+
+def rss_mib(pids: list[int]) -> float:
+    page = os.sysconf("SC_PAGE_SIZE")
+    total = 0
+    for pid in pids:
+        try:
+            total += int(Path(f"/proc/{pid}/statm").read_text().split()[1]) * page
+        except (OSError, IndexError, ValueError):
+            continue
+    return total / 2**20
+
+
+def available_ram_mib() -> float:
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        if line.startswith("MemAvailable:"):
+            return float(line.split()[1]) / 1024
+    return float("inf")
+
+
+# ---------------------------------------------------------------- the job list
+
+
+def mtime(path: Path) -> float:
+    return path.stat().st_mtime if path.exists() else 0.0
+
+
+class Grid:
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.args = args
+        self.config = load_config(args.config, args.overrides)
+        self.scene = self.config.scenes[0]
+        if len(self.config.scenes) != 1:
+            raise SystemExit("grid.py runs one scene per run directory; pass --set scenes=[<room>] or edit the config")
+        self.run_dir = (args.run_dir or output_root() / self.config.name / "grid").resolve()
+        self.run = RunLayout(self.run_dir)
+        self.grid_dir = self.run_dir / "grid"
+        self.logs = self.grid_dir / "logs"
+        self.state_path = self.grid_dir / "state.json"
+        self.memory_path = self.grid_dir / "memory.json"
+        self.seed = int(self.config.seed)
+        self.policies = [p for p in args.policies.split(",") if p]
+        self.versions = [v for v in args.versions.split(",") if v]
+        self.conditions = [c for c in (args.conditions or ",".join(self.config.eval.conditions)).split(",") if c]
+        self.smolvla_steps = int(args.smolvla_steps or self.config.train.steps)
+        state = self._load(self.state_path)
+        self.freeze_vision = bool(args.freeze_vision or state.get("smolvla_freeze_vision", False))
+        learned = self._load(self.memory_path)
+        self.gpu_mib: dict[str, float] = dict(learned.get("gpu_mib", {}))
+        self.ram_mib: dict[str, float] = dict(learned.get("ram_mib", {}))
+        self.history: dict[str, dict] = state.get("jobs", {})
+        self.jobs: dict[str, Job] = {}
+        self._build()
+
+    @staticmethod
+    def _load(path: Path) -> dict:
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def _sensor_sim(self, command: str, *extra: str) -> list[str]:
+        exe = Path(sys.executable).with_name("sensor-sim")
+        base = [str(exe)] if exe.exists() else [sys.executable, "-m", "sensor_sim.cli"]
+        argv = [*base, command, "--config", str(Path(self.args.config).resolve()), "--run-dir", str(self.run_dir)]
+        for override in self.args.overrides:
+            argv += ["--set", override]
+        return [*argv, *extra]
+
+    def _build(self) -> None:
+        collect = Job("collect", "collect", self._sensor_sim("collect"))
+        self.jobs[collect.name] = collect
+        for policy in self.policies:
+            for condition in self.conditions:
+                for version in self.versions:
+                    cell = f"{policy}-{condition}-{version}"
+                    if policy == "smolvla":
+                        kind = "train_smolvla_frozen" if self.freeze_vision else "train_smolvla"
+                        argv = [
+                            str(lerobot_python()),
+                            str(REPO / "scripts" / "policy" / "train_smolvla.py"),
+                            "--run-dir",
+                            str(self.run_dir),
+                            "--scene",
+                            self.scene,
+                            "--condition",
+                            condition,
+                            "--version",
+                            version,
+                            "--steps",
+                            str(self.smolvla_steps),
+                            "--batch-size",
+                            str(self.config.train.batch_size),
+                            "--seed",
+                            str(self.seed),
+                        ]
+                        if self.freeze_vision:
+                            argv.append("--freeze-vision")
+                    else:
+                        kind = f"train_{policy}"
+                        argv = self._sensor_sim(
+                            "train", "--set", f"policy.type={policy}", "--condition", condition, "--version", version
+                        )
+                    train = Job(f"train-{cell}", kind, argv, ["collect"], policy, condition, version)
+                    evaluate = Job(
+                        f"eval-{cell}",
+                        f"eval_{policy}",
+                        self._sensor_sim(
+                            "eval", "--set", f"policy.type={policy}", "--condition", condition, "--version", version
+                        ),
+                        [train.name],
+                        policy,
+                        condition,
+                        version,
+                    )
+                    self.jobs[train.name] = train
+                    self.jobs[evaluate.name] = evaluate
+        evals = [name for name in self.jobs if name.startswith("eval-")]
+        self.jobs["report"] = Job("report", "report", self._sensor_sim("report"), evals)
+        stages = set(self.args.stages.split(","))
+        for job in self.jobs.values():
+            if job.family not in stages:
+                job.status = "skipped" if not self.is_done(job) else "done"
+            elif self.is_done(job):
+                job.status = "done"
+
+    # ------------------------------------------------------------ completion
+
+    def checkpoint(self, job: Job) -> Path:
+        return self.run.checkpoint(self.scene, job.version, job.condition, job.policy, self.seed) / "final"
+
+    def is_done(self, job: Job) -> bool:
+        if job.kind == "collect":
+            summary = self._load(self.run.episodes(self.scene) / "collect_summary.json")
+            return bool(summary) and int(summary.get("kept", 0)) >= int(self.config.collect.episodes)
+        if job.family == "train":
+            metrics = self._load(self.checkpoint(job) / "metrics.json")
+            if not metrics:
+                return False
+            if job.policy == "smolvla":
+                wanted = "frozen" if self.freeze_vision else "trainable"
+                return metrics.get("vision_encoder") == wanted
+            return True
+        if job.family == "eval":
+            result = self.run.eval_file(self.scene, job.version, job.condition, job.policy, self.seed)
+            return result.is_file() and mtime(result) >= mtime(self.checkpoint(job) / "metrics.json") > 0
+        if job.kind == "report":
+            return False
+        return False
+
+    # ------------------------------------------------------------ memory estimates
+
+    def key(self, job: Job) -> str:
+        return memory_key(job.kind, job.condition)
+
+    def need_gpu(self, job: Job) -> float:
+        return self.gpu_mib.get(self.key(job), default_gpu_mib(job.kind, job.condition))
+
+    def need_ram(self, job: Job) -> float:
+        return self.ram_mib.get(self.key(job), float(RAM_MIB[job.family]))
+
+    # ------------------------------------------------------------ scheduling
+
+    def ready(self) -> list[Job]:
+        out = []
+        for job in self.jobs.values():
+            if job.status != "pending":
+                continue
+            if job.kind == "report":
+                if all(self.jobs[d].status in ("done", "failed", "skipped") for d in job.deps):
+                    out.append(job)
+                continue
+            if all(self.jobs[d].status == "done" for d in job.deps):
+                out.append(job)
+        # Evals first (they free checkpoints into results), then the faster trainers, SmolVLA last.
+        order = {"eval": 0, "collect": 0, "train": 1, "report": 2}
+        policy_order = {"act": 0, "diffusion": 1, "smolvla": 2, "": 0}
+        return sorted(out, key=lambda job: (order[job.family], policy_order.get(job.policy, 3), job.name))
+
+    def running(self) -> list[Job]:
+        return [job for job in self.jobs.values() if job.status == "running"]
+
+    def place(self, job: Job, devices: list[dict]) -> int | None:
+        """The GPU index the job fits on, or None."""
+        need = self.need_gpu(job)
+        cpu_used = sum(CPU_SLOTS[j.family] for j in self.running())
+        if cpu_used + CPU_SLOTS[job.family] > self.args.cpu_slots and self.running():
+            return None
+        ram_reserved = sum(max(self.need_ram(j) - j.peak_ram_mib, 0.0) for j in self.running())
+        if self.need_ram(job) + ram_reserved > available_ram_mib() * 0.9 and self.running():
+            return None
+        if need == 0:
+            return devices[0]["index"]
+        best = None
+        for device in devices:
+            mine = [j for j in self.running() if j.gpu == device["index"]]
+            if len(mine) >= self.args.max_jobs_per_gpu:
+                continue
+            observed = sum(j.peak_gpu_mib for j in mine)
+            reserved = sum(max(j.reserved_gpu_mib, j.peak_gpu_mib) for j in mine)
+            others = max(device["used"] - observed, 0.0)  # memory used by processes outside the grid
+            free = device["total"] * self.args.gpu_fraction - others - reserved
+            if need <= free and (best is None or free > best[1]):
+                best = (device["index"], free)
+        return None if best is None else best[0]
+
+    def launch(self, job: Job, gpu: int) -> None:
+        self.logs.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        env["CUDA_VISIBLE_DEVICES"] = str(gpu)
+        env.setdefault("PYTHONUNBUFFERED", "1")
+        log = (self.logs / f"{job.name}.log").open("a", encoding="utf-8")
+        log.write(f"\n# attempt {job.attempts + 1} on GPU {gpu}: {' '.join(job.argv)}\n")
+        log.flush()
+        job.peers_at_start = len([j for j in self.running() if j.gpu == gpu])
+        job.process = subprocess.Popen(
+            job.argv, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
+        )
+        log.close()
+        job.status, job.gpu, job.started = "running", gpu, time.time()
+        job.attempts += 1
+        job.peak_gpu_mib = job.peak_ram_mib = 0.0
+        job.reserved_gpu_mib = self.need_gpu(job)
+        print(f"event=grid_start job={job.name} gpu={gpu} reserve_mib={job.reserved_gpu_mib:.0f}", flush=True)
+        self.save()
+
+    def sample(self) -> None:
+        usage = gpu_process_mib()
+        for job in self.running():
+            assert job.process is not None
+            pids = group_pids(job.process.pid) or [job.process.pid]
+            job.peak_gpu_mib = max(job.peak_gpu_mib, sum(usage.get(pid, 0.0) for pid in pids))
+            job.peak_ram_mib = max(job.peak_ram_mib, rss_mib(pids))
+
+    def learn(self, job: Job) -> None:
+        # A measured peak replaces the first guess; later peaks only raise it.
+        key = self.key(job)
+        if job.peak_gpu_mib > 0:
+            self.gpu_mib[key] = max(self.gpu_mib.get(key, 0.0), job.peak_gpu_mib * SAFETY)
+        if job.peak_ram_mib > 0:
+            self.ram_mib[key] = max(self.ram_mib.get(key, 0.0), job.peak_ram_mib * SAFETY)
+
+    def oom(self, job: Job) -> bool:
+        if job.policy == "smolvla" and job.family == "train" and job.process and job.process.returncode == 3:
+            return True
+        try:
+            tail = (self.logs / f"{job.name}.log").read_text(encoding="utf-8", errors="replace")[-20000:]
+        except OSError:
+            return False
+        return bool(OOM_PATTERNS.search(tail))
+
+    def reap(self, devices: list[dict]) -> None:
+        for job in self.running():
+            assert job.process is not None
+            code = job.process.poll()
+            if code is None:
+                continue
+            seconds = time.time() - job.started
+            entry = {
+                "gpu": job.gpu,
+                "seconds": round(seconds, 1),
+                "exit": code,
+                "peak_gpu_mib": round(job.peak_gpu_mib),
+                "peak_ram_mib": round(job.peak_ram_mib),
+                "attempts": job.attempts,
+                "gpu_name": next((d["name"] for d in devices if d["index"] == job.gpu), None),
+            }
+            if code == 0 and (job.kind == "report" or self.is_done(job)):
+                job.status = "done"
+                self.learn(job)
+                print(
+                    f"event=grid_done job={job.name} seconds={seconds:.0f} peak_gpu_mib={job.peak_gpu_mib:.0f} "
+                    f"peak_ram_mib={job.peak_ram_mib:.0f}",
+                    flush=True,
+                )
+            elif self.oom(job):
+                total = next((d["total"] for d in devices if d["index"] == job.gpu), 0.0)
+                grown = max(self.need_gpu(job), job.peak_gpu_mib) * OOM_GROWTH
+                self.gpu_mib[self.key(job)] = min(grown, total * self.args.gpu_fraction)
+                alone = job.peers_at_start == 0
+                entry["oom"] = True
+                if alone and job.kind == "train_smolvla":
+                    self.switch_to_frozen()
+                    entry["note"] = "OOM alone on the GPU: all SmolVLA cells now train with --freeze-vision"
+                elif alone or job.attempts >= MAX_ATTEMPTS:
+                    job.status = "failed"
+                    job.note = "out of GPU memory"
+                else:
+                    job.status = "pending"
+                print(f"event=grid_oom job={job.name} alone={int(alone)} next={job.status}", flush=True)
+            else:
+                job.status = "failed"
+                job.note = f"exit {code}"
+                print(f"event=grid_failed job={job.name} exit={code} log={self.logs / (job.name + '.log')}", flush=True)
+            self.history.setdefault(job.name, {}).update(entry)
+            job.process = None
+            self.save()
+            if job.status == "failed" and self.args.stop_on_failure:
+                raise SystemExit(f"stopped: {job.name} failed; see {self.logs / (job.name + '.log')}")
+        for job in self.jobs.values():
+            if job.status == "pending" and any(self.jobs[d].status == "failed" for d in job.deps):
+                if job.kind != "report":
+                    job.status = "failed"
+                    job.note = "dependency failed"
+
+    def switch_to_frozen(self) -> None:
+        self.freeze_vision = True
+        for job in self.jobs.values():
+            if job.policy != "smolvla":
+                continue
+            if job.family == "train":
+                if job.status == "running" and job.process is not None:
+                    os.killpg(job.process.pid, signal.SIGTERM)
+                job.kind = "train_smolvla_frozen"
+                if "--freeze-vision" not in job.argv:
+                    job.argv.append("--freeze-vision")
+                job.status = "pending"
+            elif job.status in ("done", "failed"):
+                job.status = "pending"
+        self.save()
+
+    def save(self) -> None:
+        self.grid_dir.mkdir(parents=True, exist_ok=True)
+        jobs = {}
+        for name, job in self.jobs.items():
+            jobs[name] = {**self.history.get(name, {}), "status": job.status, "note": job.note}
+        payload = {
+            "config": str(self.args.config),
+            "run_dir": str(self.run_dir),
+            "smolvla_freeze_vision": self.freeze_vision,
+            "smolvla_steps": self.smolvla_steps,
+            "updated": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "jobs": jobs,
+        }
+        _atomic_json(self.state_path, payload)
+        _atomic_json(
+            self.memory_path,
+            {
+                "gpu_mib": {k: round(v) for k, v in self.gpu_mib.items()},
+                "ram_mib": {k: round(v) for k, v in self.ram_mib.items()},
+            },
+        )
+
+    def stop_all(self, *_args) -> None:
+        for job in self.running():
+            if job.process is not None:
+                try:
+                    os.killpg(job.process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                job.status = "pending"
+        self.save()
+        raise SystemExit("interrupted; rerun the same command to resume")
+
+    # ------------------------------------------------------------ main loop
+
+    def preflight(self) -> None:
+        devices = gpus()
+        if not devices:
+            raise SystemExit("no visible NVIDIA GPU (nvidia-smi found none)")
+        if "smolvla" in self.policies and not Path(lerobot_python()).exists():
+            raise SystemExit(
+                f"SmolVLA needs the LeRobot interpreter at {lerobot_python()}; run scripts/setup/install_lerobot.sh "
+                "or set SENSOR_SIM_LEROBOT_PYTHON"
+            )
+        if not (os.environ.get("SENSOR_SIM_ISAAC") or os.environ.get("SENSOR_SIM_ISAAC_VENV")):
+            pending = [j for j in self.jobs.values() if j.status == "pending" and j.family in ("collect", "eval")]
+            if pending:
+                raise SystemExit("collect and eval need Isaac Sim: set SENSOR_SIM_ISAAC_VENV or SENSOR_SIM_ISAAC")
+        for device in devices:
+            print(
+                f'event=grid_gpu index={device["index"]} name="{device["name"]}" total_mib={device["total"]:.0f} '
+                f"budget_mib={device['total'] * self.args.gpu_fraction:.0f}",
+                flush=True,
+            )
+
+    def loop(self) -> int:
+        self.preflight()
+        signal.signal(signal.SIGINT, self.stop_all)
+        signal.signal(signal.SIGTERM, self.stop_all)
+        counts = {s: sum(j.status == s for j in self.jobs.values()) for s in ("pending", "done", "skipped")}
+        print(
+            f"event=grid_plan run_dir={self.run_dir} jobs={len(self.jobs)} {counts} freeze_vision={int(self.freeze_vision)}"
+        )
+        self.save()
+        while True:
+            devices = gpus()
+            self.sample()
+            self.reap(devices)
+            for job in self.ready():
+                gpu = self.place(job, devices)
+                if gpu is None:
+                    if self.running():
+                        continue
+                    # Nothing runs and it still does not fit: try it alone on the emptiest GPU; reap handles an OOM.
+                    gpu = max(devices, key=lambda d: d["total"] - d["used"])["index"]
+                self.launch(job, gpu)
+                devices = gpus()
+            if not self.running() and not self.ready():
+                break
+            time.sleep(POLL_S)
+        return self.summary()
+
+    def summary(self) -> int:
+        failed = [job for job in self.jobs.values() if job.status == "failed"]
+        pending = [job for job in self.jobs.values() if job.status == "pending"]
+        done = sum(job.status == "done" for job in self.jobs.values())
+        print(f"event=grid_end done={done} failed={len(failed)} pending={len(pending)} state={self.state_path}")
+        for job in failed:
+            print(f'event=grid_failed_job job={job.name} note="{job.note}" log={self.logs / (job.name + ".log")}')
+        self.save()
+        return 1 if failed or pending else 0
+
+    def dry_run(self) -> int:
+        for job in self.jobs.values():
+            print(f"{job.status:8s} {job.name:40s} gpu_mib={self.need_gpu(job):6.0f}  {' '.join(job.argv)}")
+        counts = {s: sum(j.status == s for j in self.jobs.values()) for s in ("pending", "done", "skipped")}
+        print(f"run_dir={self.run_dir} freeze_vision={int(self.freeze_vision)} {counts}")
+        return 0
+
+
+def _atomic_json(path: Path, payload: dict) -> None:
+    staging = path.with_name(f".{path.name}.{os.getpid()}")
+    staging.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    staging.replace(path)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--config", required=True, type=Path)
+    parser.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE")
+    parser.add_argument("--run-dir", type=Path, default=None, help="default: <SENSOR_SIM_OUTPUT_DIR>/<name>/grid")
+    parser.add_argument("--policies", default="act,diffusion,smolvla")
+    parser.add_argument("--versions", default="physical,fast")
+    parser.add_argument("--conditions", default=None, help="default: eval.conditions from the config")
+    parser.add_argument("--stages", default="collect,train,eval,report", help="job families to run")
+    parser.add_argument("--smolvla-steps", type=int, default=None, help="default: train.steps from the config")
+    parser.add_argument("--freeze-vision", action="store_true", help="train every SmolVLA cell with a frozen SigLIP")
+    parser.add_argument("--gpu-fraction", type=float, default=0.90, help="share of each GPU's memory the grid may fill")
+    parser.add_argument("--max-jobs-per-gpu", type=int, default=12)
+    parser.add_argument("--cpu-slots", type=int, default=os.cpu_count() or 8, help="default: logical CPUs")
+    parser.add_argument("--stop-on-failure", action="store_true")
+    parser.add_argument("--dry-run", action="store_true", help="list jobs and commands, run nothing")
+    args = parser.parse_args()
+    if shutil.which("nvidia-smi") is None and not args.dry_run:
+        raise SystemExit("nvidia-smi not found")
+    grid = Grid(args)
+    return grid.dry_run() if args.dry_run else grid.loop()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

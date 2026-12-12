@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -97,5 +98,8 @@ def write_centered_obj(tee: dict, path: Path) -> Path:
     lines.extend("f " + " ".join(str(int(index) + 1) for index in face) for face in faces)
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # Parallel processes rewrite this cache file: write aside, then rename over it atomically.
+    staging = destination.with_name(f".{destination.name}.{os.getpid()}")
+    staging.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    staging.replace(destination)
     return destination
