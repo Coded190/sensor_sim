@@ -99,23 +99,31 @@ def enable_reuse_graph(scene: dict, module_file: str) -> bool:
 
 
 MATERIALS_FILE = "materials.json"
-COPPER = {"type": "conductor", "material": "Cu"}
+# Half diffuse orange, half smooth copper. Pure smooth copper is a mirror and
+# rendered black under the room's area light (it reflects the dim ceiling);
+# rough copper and polarizing plastic made Stokes pixels non-finite.
+TEE_BSDF = {
+    "type": "blendbsdf",
+    "weight": 0.5,
+    "bsdf_0": {"type": "diffuse", "reflectance": {"type": "rgb", "value": [0.8, 0.35, 0.1]}},
+    "bsdf_1": {"type": "conductor", "material": "Cu"},
+}
 
 
 def scene_materials(bundle: Path) -> dict:
     """``<scene>/materials.json`` next to the bundle: per-instance BSDF overrides and the T's BSDF.
 
-    The bundle tags the whole room ``diffuse``, which depolarizes. The file
-    picks surfaces that a real kitchen would have glossy (counter, cabinets,
-    floor) and makes them polarizing plastic.
+    The bundle tags the whole room ``diffuse``, which depolarizes. The file can
+    make chosen surfaces polarizing plastic and sets the T's BSDF. Without a
+    file the room stays as bundled and the T gets ``TEE_BSDF``.
     """
     path = Path(bundle).parent / MATERIALS_FILE
     if not path.is_file():
-        return {"shapes": {}, "tee": dict(COPPER), "room_face_normals": False}
+        return {"shapes": {}, "tee": dict(TEE_BSDF), "room_face_normals": False}
     record = json.loads(path.read_text(encoding="utf-8"))
     return {
         "shapes": dict(record.get("shapes") or {}),
-        "tee": dict(record.get("tee") or COPPER),
+        "tee": dict(record.get("tee") or TEE_BSDF),
         "room_face_normals": bool(record.get("room_face_normals", False)),
     }
 
@@ -178,12 +186,13 @@ def apply_material_overrides(scene: dict, shapes: dict, *, room_face_normals: bo
 
 
 def load_kitchen_scene(bundle: Path, geometry_dir: Path, link_names: list[str]) -> dict:
-    """Build the kitchen dict once and add the arm meshes, the ceiling panel, and the T."""
+    """Build the kitchen dict once and add the arm meshes, the room lighting (``lighting.json``), and the T."""
     import mitsuba as mi
 
     from sensor_sim.robots.franka.spec import PANDA_URDF
     from sensor_sim.robots.kinematics import load_urdf
     from sensor_sim.scenes.artifacts import add_ceiling_panel
+    from sensor_sim.scenes.lighting import apply_lighting, load_lighting
     from sensor_sim.sensors.mitsuba.scene_dict import build_scene_dict
 
     bundle = Path(bundle)
@@ -196,7 +205,11 @@ def load_kitchen_scene(bundle: Path, geometry_dir: Path, link_names: list[str]) 
     materials = scene_materials(bundle)
     apply_material_overrides(scene, materials["shapes"], room_face_normals=materials["room_face_normals"])
     ensure_dynamic(scene, link_names, model=load_urdf(PANDA_URDF), urdf_path=PANDA_URDF)
-    add_ceiling_panel(scene)
+    lighting = load_lighting(bundle.parent)
+    if lighting is None:
+        add_ceiling_panel(scene)
+    else:
+        apply_lighting(scene, lighting)
     enable_reuse_graph(scene, mi.__file__)
     enable_denoise_guides(scene)
     return scene
@@ -552,12 +565,12 @@ def _write_arm(
 
 
 def install_tee_mesh(scene: dict, obj_path: Path, bsdf: dict | None = None) -> None:
-    """Replace the T cubes with one instance of the centered setup mesh (copper unless ``bsdf``)."""
+    """Replace the T cubes with one instance of the centered setup mesh (``TEE_BSDF`` unless ``bsdf``)."""
     import mitsuba as mi
 
     scene["grp_dyn_t_stem"] = {
         "type": "shapegroup",
-        "mesh": {"type": "obj", "filename": str(obj_path), "face_normals": True, "bsdf": dict(bsdf or COPPER)},
+        "mesh": {"type": "obj", "filename": str(obj_path), "face_normals": True, "bsdf": dict(bsdf or TEE_BSDF)},
     }
     scene["dyn_t_stem"] = {
         "type": "instance",

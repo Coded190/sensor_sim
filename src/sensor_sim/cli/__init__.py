@@ -3,6 +3,7 @@
     sensor-sim list                                 registered robots, backends, sensors, tasks, policies
     sensor-sim scenes build|read|export|fit-check   Blender layout -> placement -> scene bundle
     sensor-sim scenes snap|check                    rest the T on its surface; check the setup
+    sensor-sim scenes light                         place and calibrate each room's area light (GPU)
     sensor-sim sensors check                        one static film per sensor (no physics)
     sensor-sim smoke                                8 scripted steps under Isaac at 1 spp
     sensor-sim collect                              expert episodes with both sensor stacks
@@ -56,7 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("list", help="show registered components")
     scenes = sub.add_parser("scenes", parents=[common], help="author and export scene bundles")
-    scenes.add_argument("action", choices=("build", "read", "export", "fit-check", "snap", "check"))
+    scenes.add_argument("action", choices=("build", "read", "export", "fit-check", "snap", "check", "light"))
     sensors = sub.add_parser("sensors", parents=[common], help="sensor checks")
     sensors.add_argument("action", choices=("check",))
     for name, text in (
@@ -86,7 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _scene_setup(args, config) -> int:
-    """``scenes snap`` rewrites placement.json; ``scenes check`` writes scene_checks/scenes.json."""
+    """``scenes snap`` rewrites placement.json, ``scenes light`` writes lighting.json; ``scenes check`` writes scene_checks/scenes.json."""
     import json
 
     from sensor_sim.paths import output_root
@@ -98,6 +99,12 @@ def _scene_setup(args, config) -> int:
     if args.action == "snap":
         for scene in config.scenes:
             write_placement(scene, snap_placement(scene, load_placement(scene)))
+        return 0
+    if args.action == "light":
+        from sensor_sim.scenes.lighting import calibrate
+
+        for scene in config.scenes:
+            calibrate(scene)
         return 0
     reports = [check_room(scene) for scene in config.scenes]
     destination = (args.output_dir or output_root()) / "scene_checks" / "scenes.json"
@@ -257,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "scenes":
         from sensor_sim.scenes.base import SCENE_SOURCES
 
-        if args.action in ("snap", "check"):
+        if args.action in ("snap", "check", "light"):
             return _scene_setup(args, config)
         layout = SCENE_SOURCES.get(config.scene_source)()
 

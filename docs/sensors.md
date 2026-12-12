@@ -72,11 +72,33 @@ The output is converted back to radiance units, so downstream tensors keep their
 
 S3 is dropped because fast S3 is always 0, so it would only tell the network which version it reads. Events have no time channel for the same reason: fast events are counts without timestamps (and physical timestamps are coarse, see open issue 4). Pixels with S0 ≤ 1e-4 have zero polarization channels. The policies standardize every channel with statistics of their own training set.
 
+## Lighting
+
+The scene bundles carry no lights, only a constant white environment of radiance 1. The old fixed ceiling panel at (14.4, 5.95, 2.2) m lit none of the three setups. Since 2026-12-12 each room has `data/scenes/<room>/lighting.json`, which `sensor-sim scenes light` writes and `sensors/mitsuba/backend.py` applies. Fast and physical renders use the same lights.
+
+- **Placement.** One downward 1 × 1 m area light over the middle of the base, T and goal. It sits 5 cm below the lowest surface above the setup, and at most 1.6 m above the counter.
+- **Calibration.** The command renders a fixed view near the wrist camera's, once with only the environment and once with only the panel. Rendering is linear in each light's radiance, so it then solves for both radiances:
+  - mean luminance 0.30;
+  - the environment gives 30 % of it;
+  - the 99th percentile stays at or below 0.9.
+- **Why the absolute level matters.** Fast RGB and the event emulators read linear radiance, where 1.0 maps to 255. The physical camera re-exposes each episode anyway.
+
+| Room | Environment radiance | Panel radiance | Panel height | Wrist-view mean luminance, before → after | Pixels above 1, before → after |
+|---|---|---|---|---|---|
+| kitchen1 | 1.82 | 4.12 | 1.61 m (ceiling 1.68 m) | 0.05 → 0.30 | 0 → 0 |
+| diningroom | 0.06 | 13.8 | 2.38 m (no ceiling) | 0.88 → 0.17 | 34 % → 0 |
+| ultramodern | 1.92 | 1.09 | 0.95 m (top of the 2 m cube) | 0.05 → 0.30 | 0 → 0 |
+
+The diningroom and ultramodern setups are still unfixed: the diningroom has no surface under the setup, and a cube encloses the ultramodern setup (see `docs/scene-setup.md`). Recalibrate those rooms after fixing them. In the diningroom the 0.9 cap on the 99th percentile binds, so the mean stays below the 0.30 target.
+
 ## Open issues (not changed)
 
 These limit how far the physical results can be trusted. Each one changes what the policy sees, so each needs its own decision.
 
-1. **Resolved 2026-12-11: kitchen1 had no polarization at all.** Physical S1, S2 and S3 were exactly 0 at every pixel. Two causes: the bundle tags the whole room `diffuse` (Mitsuba's depolarizing BSDF), and the T mesh was wound inward, so Mitsuba's one-sided copper returned zero radiance and the T rendered black in RGB and polarization. `scenes/layout.py` now writes the Mitsuba T outward, and `data/scenes/kitchen1/materials.json` makes the counter top, cabinet fronts and floor polarizing plastic (`pplastic`, roughness 0.3–0.5) and keeps the T copper. That file also flat-shades the room meshes: smooth normals on curved objects made the polarized microfacet BSDFs return NaN on 5–8 % of pixels. Measured on three pilot snapshots at 32 spp: 10–27 % of pixels have DoLP > 0.05, p99 0.13–0.24. Walls and the arm stay matte. Cost at 32 spp on a 512 film: the physical stack takes 1.71 s instead of 0.70 s, about 0.5 s from flat shading and 0.5 s from the glossy surfaces. The other rooms still need their own file.
+1. **Physical polarization is weak in kitchen1 (open since 2026-12-12).** It was exactly 0 at every pixel until 2026-12-11. There were two causes. First, the bundle tags the whole room `diffuse`, which is Mitsuba's depolarizing BSDF. Second, the T mesh was wound inward, so Mitsuba's one-sided copper returned no radiance and the T rendered black. `scenes/layout.py` now writes the Mitsuba T outward.
+   - **Glossy surfaces tried, then reverted on request.** A glossy counter, cabinet fronts and floor (`pplastic`) gave DoLP > 0.05 on 10–27 % of pixels. They cost 1 s more per physical stack at 32 spp on a 512 film. Since 2026-12-12 the room is matte again. `data/scenes/kitchen1/materials.json` keeps those settings under `_glossy_option`.
+   - **The T is half diffuse orange, half smooth copper.** Pure smooth copper is a mirror: under the new area light (see Lighting) it reflects the dim ceiling and renders black. Rough copper and polarizing plastic on the T made 44 % of Stokes pixels non-finite in this build. That is the same polarized-microfacet NaN that flat shading fixed on the room meshes; its cause is not known.
+   - **What remains.** Measured on three pilot snapshots at 32 spp on a 256 film: DoLP > 0.05 on 0.01 % of pixels, maximum 0.26 at the T's edges. The wrist camera sees the T's flat top nearly head-on, where reflection barely polarizes. The fast stack's polarization, computed from Fresnel and surface normals, is nonzero on every surface. So physical and fast polarization now differ far more than any other modality.
 2. **Physical polarization reports S3.** Division-of-focal-plane polarization cameras such as the Sony IMX250MZR have only linear analyzers (0°, 45°, 90°, 135°) and cannot measure S3. Fix: emulate the four analyzer images (`I_θ = ½(S0 + S1 cos 2θ + S2 sin 2θ)`), their mosaic and their noise, then recover S0–S2 and set S3 to 0.
 3. **The camera model has no sRGB tone curve, demosaicing or lens effects.** Physical RGB and stereo now carry shot noise, read noise, saturation and 10-bit quantization (see Camera model). The policy still reads linear radiance, and the Monte Carlo noise of the 32 spp render sits under the sensor noise. The polarization camera has no sensor noise yet.
 4. **v2e gets one frame per snapshot.** v2e expects frames about 1 ms apart, or interpolated frames; its 30 Hz photoreceptor filter warns when the gap is 50–200 ms. Event timestamps within a snapshot are therefore coarse, and the 5 Hz default shot noise adds about 0.25 events per pixel per 50 ms. Fix: interpolate sub-frames in log intensity between renders. This costs more time per snapshot.

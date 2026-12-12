@@ -17,7 +17,7 @@ task:
 sensors:
   renderer: mitsuba
   spp: 32        # physical renders; set from the render sweep (Gate 3)
-  film_px: 512   # every wrist camera; box-averaged to the 128 x 128 policy input
+  film_px: 256   # every wrist camera; box-averaged to the 128 x 128 policy input. 512 cost 2.5x the render time
 
 policy:
   type: act

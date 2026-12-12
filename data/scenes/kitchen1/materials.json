@@ -1,11 +1,27 @@
 {
-  "_doc": "BSDF overrides applied by sensors/mitsuba/backend.py scene_materials. The bundle tags the whole room diffuse, which depolarizes. Glossy surfaces a kitchen would have become polarizing plastic; walls and the arm stay matte. roughness r gives a GGX alpha of r^2. room_face_normals flat-shades every room mesh: smooth normals on curved objects made the polarized microfacet BSDFs return NaN.",
-  "room_face_normals": true,
+  "_doc": "BSDF overrides applied by sensors/mitsuba/backend.py scene_materials. The room keeps the bundle's matte (diffuse) materials for now. The T is half diffuse orange, half smooth copper (blendbsdf weight 0.5 on the conductor): pure smooth copper is a mirror that rendered black under the area light, because it reflects the dim ceiling, and rough copper or polarizing plastic on the T made 44 % of Stokes pixels non-finite in this build. To make room surfaces glossy again, copy the entries of _glossy_option into shapes and set room_face_normals to true: smooth normals on curved objects made the polarized microfacet BSDFs return NaN, and flat shading removes it. That option costs about 1 s more per physical stack at 32 spp on a 512 film.",
+  "room_face_normals": false,
   "tee": {
-    "type": "conductor",
-    "material": "Cu"
+    "type": "blendbsdf",
+    "weight": 0.5,
+    "bsdf_0": {
+      "type": "diffuse",
+      "reflectance": {
+        "type": "rgb",
+        "value": [
+          0.8,
+          0.35,
+          0.1
+        ]
+      }
+    },
+    "bsdf_1": {
+      "type": "conductor",
+      "material": "Cu"
+    }
   },
-  "shapes": {
+  "shapes": {},
+  "_glossy_option": {
     "mesh_27": {
       "label": "counter top under the T",
       "bsdf": "pplastic",

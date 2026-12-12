@@ -1,0 +1,57 @@
+{
+  "_doc": "Written by `sensor-sim scenes light`; see src/sensor_sim/scenes/lighting.py.",
+  "environment_radiance": 1.918385,
+  "panels": [
+    {
+      "center_m": [
+        -0.03627770890792211,
+        -0.4310915768146515,
+        0.95
+      ],
+      "size_m": [
+        1.0,
+        1.0
+      ],
+      "radiance": 1.089746
+    }
+  ],
+  "ceiling_z_m": 1.0,
+  "surface_z_m": 0.2944141626358032,
+  "calibration": {
+    "target_mean": 0.3,
+    "ambient_share": 0.3,
+    "p99_max": 0.9,
+    "film_px": 256,
+    "spp": 128,
+    "views": {
+      "wrist": {
+        "before": {
+          "mean": 0.0469,
+          "p50": 0.0,
+          "p99": 0.2801,
+          "above_1_frac": 0.0
+        },
+        "after": {
+          "mean": 0.3,
+          "p50": 0.256,
+          "p99": 0.6873,
+          "above_1_frac": 0.0
+        }
+      },
+      "over": {
+        "before": {
+          "mean": 0.5331,
+          "p50": 0.4972,
+          "p99": 1.0038,
+          "above_1_frac": 0.0452
+        },
+        "after": {
+          "mean": 1.0228,
+          "p50": 0.9538,
+          "p99": 1.9256,
+          "above_1_frac": 0.2002
+        }
+      }
+    }
+  }
+}
