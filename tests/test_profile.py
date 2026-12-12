@@ -129,7 +129,7 @@ for line in sys.stdin:
     if request.get("cmd") == "close":
         break
     blob = np.load(request["path"])
-    assert blob["wrist"].shape == (3, 128, 128) and blob["state"].shape == (8,)
+    assert blob["cam_wrist"].shape == (3, 128, 128) and blob["state"].shape == (8,)
     time.sleep(0.01)
     chunk = np.tile(np.arange(5, dtype=np.float32), (50, 1)).tolist()
     print(json.dumps({"status": "ok", "action_chunk": chunk, "preprocess_s": 0.001,

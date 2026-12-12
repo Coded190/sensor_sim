@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-TASK_TEXT = "Push the T-shaped block onto its goal pose, then release it."
+# Success needs no release since the coverage criterion (2026-12-11).
+TASK_TEXT = "Push the T-shaped block onto its goal outline."
 
 
 @dataclass(frozen=True)
 class SmolVLAConfig:
-    # SmolVLA reads the wrist RGB and the robot state only; it has no input for
-    # polarization, iToF, events or IMU.
+    # Each image sensor of the condition is an extra camera and the IMU extends
+    # the state (see policies/smolvla/cameras.py).
     condition: str = "s0_rgb"
     chunk: int = 8  # actions executed per call; SmolVLA predicts its own chunk_size (50)
     action_dim: int = 5

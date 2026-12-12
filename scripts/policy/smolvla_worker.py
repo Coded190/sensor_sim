@@ -3,7 +3,7 @@
     $SENSOR_SIM_LEROBOT_PYTHON scripts/policy/smolvla_worker.py --checkpoint DIR_OR_HUB_ID
 
 The parent (``sensor_sim.policies.smolvla``) writes one ``.npz`` per request
-(``wrist`` 3x128x128 in [0, 1], ``state`` 8, ``task``) and sends one JSON line:
+(``cam_<camera>`` 3x128x128 in [0, 1] per camera, ``state``, ``task``) and sends one JSON line:
 
 - ``{"cmd": "infer", "path": ...}``: one chunk, with ``preprocess_s``, ``forward_s``
   (CUDA-synchronized ``predict_action_chunk``) and ``postprocess_s``;
@@ -12,9 +12,10 @@ The parent (``sensor_sim.policies.smolvla``) writes one ``.npz`` per request
   self-time stacks, and the top-op table;
 - ``{"cmd": "close"}``.
 
-Every image feature of the checkpoint receives the wrist image. The state is
-zero-padded or cut to the checkpoint's state size, so ``lerobot/smolvla_base``
-(three cameras, 6-D state) also runs, for timing only.
+Each image feature ``observation.images.<camera>`` reads ``cam_<camera>``; a
+feature with no matching array gets the wrist image. The state is zero-padded or
+cut to the checkpoint's state size, so ``lerobot/smolvla_base`` (three cameras,
+6-D state) also runs, for timing only.
 """
 
 from __future__ import annotations
@@ -75,13 +76,16 @@ def _load(checkpoint: str) -> dict:
 
 def _batch(path: str) -> dict:
     blob = np.load(path, allow_pickle=False)
-    wrist = torch.from_numpy(np.asarray(blob["wrist"], dtype=np.float32))
+    wrist = torch.from_numpy(np.asarray(blob["cam_wrist"], dtype=np.float32))
     state = np.asarray(blob["state"], dtype=np.float32).reshape(-1)
     feature = _POLICY.config.robot_state_feature
     want = int(feature.shape[0]) if feature is not None else state.size
     fitted = np.zeros(want, dtype=np.float32)
     fitted[: min(want, state.size)] = state[:want]
-    batch = {key: wrist for key in _POLICY.config.image_features}
+    batch = {}
+    for key in _POLICY.config.image_features:
+        name = "cam_" + str(key).removeprefix("observation.images.")
+        batch[key] = torch.from_numpy(np.asarray(blob[name], dtype=np.float32)) if name in blob.files else wrist
     batch["observation.state"] = torch.from_numpy(fitted)
     batch["task"] = str(np.asarray(blob["task"]).reshape(-1)[0])
     return batch

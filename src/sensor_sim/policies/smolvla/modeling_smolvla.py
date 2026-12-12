@@ -25,6 +25,7 @@ import torch
 
 from sensor_sim.paths import lerobot_python, repo_path
 from sensor_sim.policies.base import OBS_IMAGE, OBS_STATE, Policy
+from sensor_sim.policies.smolvla.cameras import camera_image, camera_names, smolvla_state
 from sensor_sim.policies.smolvla.configuration_smolvla import SmolVLAConfig
 from sensor_sim.sensors.measurements import require_policy_rgb
 from sensor_sim.utils.events import event_line
@@ -125,7 +126,9 @@ class SmolVLAWorker:
 
 
 class SmolVLAPolicy(Policy):
-    """Wrist RGB and robot state in, a chunk of 5-D actions out. No trainable weights in this process."""
+    """One camera per image sensor and the state (with the IMU) in, 5-D actions out.
+
+    No trainable weights in this process."""
 
     name = "smolvla"
     in_process = False
@@ -134,6 +137,10 @@ class SmolVLAPolicy(Policy):
         super().__init__()
         del stats
         self.config = config or SmolVLAConfig()
+        from sensor_sim.sensors.measurements import condition_spec
+
+        self.sensors, self.use_imu = condition_spec(self.config.condition)
+        self.cameras = camera_names(self.sensors)
         self.worker: SmolVLAWorker | None = None
         self.last_response: dict = {}
 
@@ -147,12 +154,18 @@ class SmolVLAPolicy(Policy):
         return self.worker
 
     def observation_batch(self, packet: dict, measurements: dict, *, allow_dark: bool = False):
-        images = measurements["policy"]["images"]
+        policy = measurements["policy"]
+        images = policy["images"]
         require_policy_rgb(images["rgb"], allow_dark=allow_dark)
-        return {
-            WRIST: torch.tensor(images["rgb"], dtype=torch.float32).unsqueeze(0),
-            OBS_STATE: torch.tensor(packet["state"], dtype=torch.float32).view(1, self.config.state_dim),
+        batch = {
+            f"{OBS_IMAGE}.{camera}": torch.from_numpy(
+                camera_image(camera, images, policy.get("stereo_right"))
+            ).unsqueeze(0)
+            for camera in self.cameras
         }
+        state = smolvla_state(packet["state"], policy["imu"] if self.use_imu else None)
+        batch[OBS_STATE] = torch.from_numpy(state).view(1, -1)
+        return batch
 
     def forward(self, batch):
         raise NotImplementedError("train SmolVLA with scripts/policy/train_smolvla.py in the LeRobot environment")
@@ -164,13 +177,14 @@ class SmolVLAPolicy(Policy):
         return batch
 
     def _arrays(self, batch) -> dict[str, np.ndarray]:
-        rgb = batch[WRIST]
-        state = batch[OBS_STATE]
-        return {
-            "wrist": np.ascontiguousarray(rgb[0].detach().cpu().numpy().astype(np.float32)),
-            "state": np.ascontiguousarray(state[0].detach().cpu().numpy().astype(np.float32)),
-            "task": np.asarray([self.config.task]),
+        arrays = {
+            f"cam_{camera}": np.ascontiguousarray(batch[f"{OBS_IMAGE}.{camera}"][0].detach().cpu().numpy())
+            for camera in self.cameras
+            if f"{OBS_IMAGE}.{camera}" in batch
         }
+        arrays["state"] = np.ascontiguousarray(batch[OBS_STATE][0].detach().cpu().numpy().astype(np.float32))
+        arrays["task"] = np.asarray([self.config.task])
+        return arrays
 
     @torch.no_grad()
     def predict_action_chunk(self, batch) -> torch.Tensor:
