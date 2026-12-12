@@ -64,9 +64,18 @@ untrained branch leaves the RGB policy unchanged.
 ## Procedure
 
 Training data are demonstrations by the scripted expert
-(`tasks/place_t/expert.py`): approach above the T, descend beside it, make
-contact, then push through its centre toward the goal. Every step records both
-sensor stacks.
+(`tasks/place_t/expert.py`). It turns the hand so a side of the closed
+fingertips is flush with the T's crossbar, and descends behind the crossbar's
+centre on the stem axis. Once in contact it pushes along the stem. The T sticks
+to the flush fingertips, so the expert steers by turning the hand toward a
+pure-pursuit yaw with a 3 cm lookahead onto the goal's stem line. It backs off
+once the T covers 90 % of the goal outline. Every step records both sensor
+stacks.
+
+In kitchen1 with ±2 cm and ±10° start jitter, 20 of 20 physics-only Isaac
+episodes (`scripts/experiments/expert_probe.py`, seeds 0–19) reached coverage
+0.80. They completed in 93–102 control steps and ended at coverage 0.89–0.92,
+1.7–2.1 mm and 0.0–3.1° from the goal.
 
 ```bash
 uv run sensor-sim collect                                   # all rooms

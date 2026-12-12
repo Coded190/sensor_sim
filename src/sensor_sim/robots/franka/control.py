@@ -173,18 +173,29 @@ def kinematic_contact(
 ) -> tuple[np.ndarray, float]:
     """Fake-env contact. Isaac does not call this. The rigid body moves there.
 
-    The T translates and yaws when the hand is within 8 cm in xy and the
-    command pushes toward the T: fingers push, they do not pull. The delta is
-    the commanded 5-vector, the same numbers ``integrate_action`` consumed.
+    The T translates when the hand is within 8 cm in xy and the command
+    pushes toward the T: fingers push, they do not pull. The delta is the
+    commanded translation, the same numbers ``integrate_action`` consumed.
+    In contact the fingers stick to the T, as they do in Isaac, so the hand's
+    yaw step turns the T about the pinch. ``command[3]`` turns panda_joint7,
+    whose axis points down, so the world yaw changes by ``-command[3]``.
     """
     command = np.asarray(action, dtype=np.float64).reshape(5)
     position = np.asarray(t_position, dtype=np.float64).copy()
     yaw = float(t_yaw)
     toward = position[:2] - np.asarray(hand, dtype=np.float64)[:2]
     pushing = float(np.linalg.norm(toward)) < 1e-9 or float(command[:2] @ toward) > 0.0
-    if pushing and float(np.linalg.norm(hand[:2] - position[:2])) < CONTACT_M:
+    near = float(np.linalg.norm(hand[:2] - position[:2])) < CONTACT_M
+    if pushing and near:
         position[:2] = position[:2] + command[:2]
-        yaw = yaw + float(command[3])
+    if near and float(command[3]) != 0.0:
+        turn = -float(command[3])
+        cosine, sine = np.cos(turn), np.sin(turn)
+        arm = position[:2] - np.asarray(hand, dtype=np.float64)[:2]
+        position[:2] = np.asarray(hand, dtype=np.float64)[:2] + np.array(
+            [cosine * arm[0] - sine * arm[1], sine * arm[0] + cosine * arm[1]]
+        )
+        yaw = yaw + turn
     return position, yaw
 
 

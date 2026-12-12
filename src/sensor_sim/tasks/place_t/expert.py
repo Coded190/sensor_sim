@@ -55,45 +55,74 @@ PARK_CLEARANCE_M = 0.003
 CONTACT_OVERLAP_M = 0.015
 
 
-# Push phase: the pinch tracks the T's back face and leads it by the remaining
-# distance to the goal (all of it beyond PUSH_SLOW_M, PUSH_GAIN of it inside),
-# at least PUSH_MIN_STEP_M and at most PUSH_MAX_STEP_M per control step, plus
-# PUSH_PRELOAD_M so the fingers stay on the face. PUSH_MAX_STEP_M matches the
-# Isaac drive limit near the T (PUSH_TRACK_M), so every backend sees one push.
-PUSH_SLOW_M = 0.02
+# Push phase. The fingers stick to the crossbar in Isaac: the T moves with the
+# pinch and does not turn on its own, so the hand simply moves toward where
+# the T should be. Each action leads the T by its whole remaining distance to
+# the goal, at most PUSH_LEAD_MAX_M. Isaac resets its command to the measured
+# pinch plus the action every step and its joint drive closes about 17% of
+# that gap in 25 ticks, so a 2 cm lead moves the T about 3.5 mm per step. A
+# 5 cm cap moved it 9 mm per step and spun it. PUSH_MAX_STEP_M is the blind
+# advance after the fingers lose the face.
+PUSH_LEAD_MAX_M = 0.02
 PUSH_MAX_STEP_M = 0.01
-PUSH_GAIN = 0.5
-PUSH_MIN_STEP_M = 0.001
-PUSH_PRELOAD_M = 0.002
 
 
 # Kept for older readers: the push used to aim this far past the centroid.
 PUSH_DISTANCE_M = 0.03
 
 
-# Within this distance of the goal, push along the goal's stem axis when it is
-# within NEAR_AXIS_DEG of the T-to-goal line. The T-to-goal direction swings
-# when the T is a few mm off the goal, and every swing re-parked the hand.
-NEAR_GOAL_M = 0.02
-NEAR_AXIS_DEG = 30.0
-# Near the goal, keep pushing along the contact line while the goal is within
-# this distance of that line (coverage 0.80 allows about 4.5 mm of offset).
-NEAR_LATERAL_M = 0.003
+# In contact, the fingers may sit this far along the crossbar from the T's
+# centre and still push it (half-bar 25 mm minus 7 mm of margin). Past that,
+# or once the T is turned more than PUSH_YAW_MAX_DEG off the goal yaw, the
+# hand lifts and parks again. The hand can turn the stuck T back, so the yaw
+# limit only catches a T that has slipped badly.
+PUSH_LATERAL_M = 0.018
+PUSH_YAW_MAX_DEG = 45.0
 
 
-# Yaw is corrected by pushing off-centre on the crossbar: the contact moves
-# YAW_OFFSET_GAIN metres per radian of yaw error along the bar, at most
-# YAW_OFFSET_MAX_M (fingertips reach 8.8 mm, the bar is 25 mm each side).
-# YAW_PUSH_SIGN picks the side: -1 pushes right of centre (seen along the push)
-# to turn the T counter-clockwise, as a quasi-static push predicts.
-YAW_OFFSET_GAIN = 0.1
-YAW_OFFSET_MAX_M = 0.015
-YAW_PUSH_SIGN = -1.0
+# Yaw: with the fingers stuck to the bar, turning the hand (panda_joint7)
+# turns the T. While touching, the hand turns by HAND_TURN_GAIN times the yaw
+# error, at most HAND_YAW_STEP_RAD per action (the closed loop clips yaw to
+# 0.05 rad). Pushing off-centre on the bar to turn the T did nothing while
+# the contact stuck, and the sideways steering it needed dragged the T off line.
+# panda_joint7 turns about the hand's +Z, which points down, so a positive
+# joint step turns the hand clockwise seen from above (negative world yaw).
+# A gain of 0.5 oscillated with a period of about 18 steps: Isaac adds each
+# yaw step to its commanded joint, an integrator behind a lagging drive.
+HAND_TURN_GAIN = 0.25
+HAND_YAW_STEP_RAD = 0.05
+JOINT7_WORLD_YAW_SIGN = -1.0
+
+
+# The T locks to the finger face: once flush, it turns with the hand (hand Y
+# stayed exactly 90 deg from the crossbar for a whole push). A hand 15 deg off
+# flush at contact turned the T 15 deg to meet the face, against the steering.
+# So before contact the hand turns until a side of the closed fingertips (a
+# 17.6 x 33 mm rectangle) lies along the crossbar, whichever side is nearer
+# (hand Y at the T's yaw - 90 deg, modulo 90 deg). In kitchen1 that is hand X
+# along the bar.
+FLUSH_OFFSET_RAD = -np.pi / 2
+# In contact, a T more than FLUSH_LOST_RAD off flush has slipped off the lock:
+# turning the hand then pushes it the other way, so the hand re-flushes first.
+FLUSH_LOST_RAD = float(np.deg2rad(8.0))
+
+
+# Steering. The push runs along the T's own stem axis from behind the
+# crossbar's centre, so it puts no torque on the T; the T travels where its
+# stem points. Pure pursuit turns the stem toward the goal's stem line: the
+# target yaw is the goal yaw plus atan(lateral error / LOOKAHEAD_M), capped at
+# STEER_MAX_DEG, so the lateral error decays over about LOOKAHEAD_M of travel
+# and the target becomes the goal yaw as it does. Aiming at the goal itself
+# (atan(lateral / distance along)) left 3 mm and 6 deg at the end. Parking
+# on the T-to-goal line instead put the contact up to 8 mm off-centre at
+# 10 deg of yaw jitter, and pushing from there twisted the T.
+LOOKAHEAD_M = 0.03
+STEER_MAX_DEG = 30.0
 
 
 # Done once the T covers DONE_COVERAGE of the goal outline (success is 0.80);
-# while retreating, stay done above DONE_HOLD_COVERAGE. Then back off
-# RETREAT_BACK_M behind the park point and rise to the approach clearance.
+# while retreating, stay done above DONE_HOLD_COVERAGE. Then move straight
+# away from the T to RETREAT_BACK_M beyond the park radius and rise.
 DONE_COVERAGE = 0.90
 DONE_HOLD_COVERAGE = 0.85
 RETREAT_BACK_M = 0.01
@@ -103,11 +132,6 @@ RETREAT_LIFT_M = 0.005
 # A control step whose finger or T contact force reaches this is "touching".
 # The smoke gate logs contact at the same level.
 TOUCH_FORCE_N = 1.0e-4
-
-
-# In contact, steer back onto the push line by at most this much per step.
-# Sliding the fingers sideways along the bar does not move the T with it.
-LINE_STEER_MAX_M = 0.002
 
 
 # Finger-T force that ends the joint-state write and starts the free drive.
@@ -126,6 +150,12 @@ BESIDE_M = DEFAULT_PARK_OFFSET_M
 # non-finite bounds. Stay at least this far above the T until the pinch is over
 # the contact point, then descend.
 APPROACH_CLEARANCE_M = 0.12
+
+
+# After contact the arm is already over the counter, so a re-park only lifts
+# this far above the T. Isaac moves the hand 1 cm per step once contact has
+# been made, and a full 12 cm lift cost about 60 steps per re-park.
+REPARK_CLEARANCE_M = 0.03
 
 
 ARRIVE_M = 0.01
@@ -193,56 +223,62 @@ def beside_point(position: np.ndarray, goal: np.ndarray, park_offset: float | No
     return point
 
 
-def push_frame(
-    position: np.ndarray, goal: np.ndarray, goal_yaw: float, rects=None, contact_line: np.ndarray | None = None
-) -> np.ndarray:
-    """Unit push direction.
-
-    Far from the goal: T to goal. Within ``NEAR_GOAL_M`` the direction is held
-    steady, because re-aiming at a goal a few millimetres away swings it by
-    tens of degrees and re-parks the hand. It is the line the fingers already
-    push along (``contact_line``) when the goal lies within ``NEAR_LATERAL_M``
-    of that line or the line agrees with T to goal within ``2 * NEAR_AXIS_DEG``,
-    else the goal's stem axis when it agrees within ``NEAR_AXIS_DEG``.
-    """
+def stem_axis(t_yaw: float, rects=None) -> np.ndarray:
+    """Unit XY of the T's stem, bar to stem tip: the direction a centred push moves it."""
     from sensor_sim.tasks.place_t.geometry import stem_axis_world
 
-    direction = push_direction_xy(position, goal)
-    if float(np.linalg.norm(np.asarray(goal)[:2] - np.asarray(position)[:2])) >= NEAR_GOAL_M:
-        return direction
-    if contact_line is not None:
-        offset = np.asarray(goal, dtype=np.float64)[:2] - np.asarray(position, dtype=np.float64)[:2]
-        lateral_error = abs(float(contact_line[0] * offset[1] - contact_line[1] * offset[0]))
-        agree = float(contact_line @ direction)
-        if lateral_error <= NEAR_LATERAL_M or agree >= float(np.cos(np.deg2rad(2 * NEAR_AXIS_DEG))):
-            return contact_line
-    axis = stem_axis_world(float(goal_yaw), rects)
-    if float(axis @ direction) >= float(np.cos(np.deg2rad(NEAR_AXIS_DEG))):
-        return axis
-    return direction
+    return np.asarray(stem_axis_world(float(t_yaw), rects), dtype=np.float64)
 
 
-def yaw_contact_offset_m(t_yaw: float, goal_yaw: float) -> float:
-    """Signed offset of the contact along the bar (left of the push is positive) that turns the T toward the goal yaw."""
+def target_yaw(position: np.ndarray, goal: np.ndarray, goal_yaw: float, rects=None) -> float:
+    """Pure-pursuit yaw: points the stem at the point ``LOOKAHEAD_M`` ahead on the goal's stem line."""
+    axis = stem_axis(goal_yaw, rects)
+    offset = np.asarray(goal, dtype=np.float64)[:2] - np.asarray(position, dtype=np.float64)[:2]
+    lateral = float(axis[0] * offset[1] - axis[1] * offset[0])
+    steer = float(np.arctan2(lateral, LOOKAHEAD_M))
+    limit = float(np.deg2rad(STEER_MAX_DEG))
+    return float(goal_yaw) + float(np.clip(steer, -limit, limit))
+
+
+def flush_error(hand: np.ndarray, t_yaw: float) -> float:
+    """World-yaw turn of the hand that makes a fingertip side flush with the crossbar, in [-pi/4, pi/4)."""
+    axis = np.asarray(hand, dtype=np.float64)[:2, 1]
+    if float(np.linalg.norm(axis)) < 1e-6:
+        return 0.0
+    error = float(t_yaw) + FLUSH_OFFSET_RAD - float(np.arctan2(axis[1], axis[0]))
+    return float((error + np.pi / 4) % (np.pi / 2) - np.pi / 4)
+
+
+def align_command(hand: np.ndarray, t_yaw: float) -> float:
+    """Joint-7 yaw step that turns a fingertip side flush with the crossbar."""
+    error = flush_error(hand, t_yaw)
+    return JOINT7_WORLD_YAW_SIGN * float(np.clip(error, -HAND_YAW_STEP_RAD, HAND_YAW_STEP_RAD))
+
+
+def turn_command(t_yaw: float, goal_yaw: float) -> float:
+    """Joint-7 yaw step that turns the stuck T toward ``goal_yaw``."""
     from sensor_sim.tasks.place_t.geometry import wrapped_angle
 
     error = wrapped_angle(float(goal_yaw) - float(t_yaw))
-    return float(np.clip(YAW_PUSH_SIGN * YAW_OFFSET_GAIN * error, -YAW_OFFSET_MAX_M, YAW_OFFSET_MAX_M))
+    step = float(np.clip(HAND_TURN_GAIN * error, -HAND_YAW_STEP_RAD, HAND_YAW_STEP_RAD))
+    return JOINT7_WORLD_YAW_SIGN * step
 
 
 def scripted_push(packet: dict) -> np.ndarray:
-    """Approach the park point behind the T, make contact, push it onto the goal outline, then back away.
+    """Approach the park point behind the T, make contact, carry it onto the goal outline, then back away.
 
     Phases, chosen from the packet alone (the expert keeps no state):
-    1. Fly above the park point (back face + finger reach + clearance, shifted
-       along the bar by the yaw offset), then descend.
+    1. Fly above the park point (back face + finger reach + clearance, behind
+       the crossbar's centre on the stem axis), then descend.
     2. Drive ``CONTACT_OVERLAP_M`` toward the T until the fingers touch it.
-    3. Once finger force is reported, lead the T's back face by the remaining
-       distance to the goal, slowing inside ``PUSH_SLOW_M``.
+    3. While touching, push along the T's stem by the distance left along it
+       (at most ``PUSH_LEAD_MAX_M``) and turn the hand toward the pure-pursuit
+       yaw: the stuck T follows both.
     4. Once the T covers ``DONE_COVERAGE`` of the outline, back off and rise.
+    If the fingers leave the crossbar or the T turns too far, lift and park again.
     The gripper stays closed: success has no release condition.
     """
-    from sensor_sim.tasks.place_t.geometry import footprint_overlap
+    from sensor_sim.tasks.place_t.geometry import footprint_overlap, wrapped_angle
 
     hand = np.asarray(packet["hand_pose"], dtype=np.float64)
     pinch = pinch_world(hand)
@@ -256,43 +292,75 @@ def scripted_push(packet: dict) -> np.ndarray:
     touching = (
         max(float(packet.get("step_tee_force_n", 0.0)), float(packet.get("step_finger_force_n", 0.0))) >= TOUCH_FORCE_N
     )
-    behind = position[:2] - pinch[:2]
-    contact_line = None
-    if (
-        contacted
-        and float(np.linalg.norm(behind)) <= park_offset + ARRIVE_M
-        and abs(float(pinch[2] - position[2])) <= ARRIVE_M
-    ):
-        contact_line = behind / max(float(np.linalg.norm(behind)), 1e-9)
-    direction = push_frame(position, goal, goal_yaw, rects, contact_line)
-    lateral = np.array([-direction[1], direction[0]])
-    # Near the goal the contact line already carries the bar offset; adding it again would re-park.
-    near = contact_line is not None and direction is contact_line
-    offset = 0.0 if near else yaw_contact_offset_m(t_yaw, goal_yaw)
+    # Park and push along the T's stem axis, behind the crossbar's centre.
+    direction = stem_axis(t_yaw, rects)
     beside = position.copy()
-    beside[:2] = position[:2] - direction * park_offset + lateral * offset
-    clearance_z = float(position[2]) + APPROACH_CLEARANCE_M
+    beside[:2] = position[:2] - direction * park_offset
+    clearance_z = float(position[2]) + (REPARK_CLEARANCE_M if contacted else APPROACH_CLEARANCE_M)
     coverage = footprint_overlap(position, t_yaw, goal, goal_yaw, rects)["coverage"]
     retreating = float(pinch[2]) > float(position[2]) + RETREAT_LIFT_M
-    to_goal = float(np.dot(goal[:2] - position[:2], direction))
-    overshot = near and to_goal <= 0.0
-    if coverage >= DONE_COVERAGE or overshot or (retreating and coverage >= DONE_HOLD_COVERAGE):
-        target = beside.copy()
-        target[:2] -= direction * RETREAT_BACK_M
+    behind = position[:2] - pinch[:2]
+    if coverage >= DONE_COVERAGE or (retreating and coverage >= DONE_HOLD_COVERAGE):
+        # Straight away from the T, not along T-to-goal: with the T on the
+        # goal that direction is noise, and a retreat along it knocked the T away.
+        spread = float(np.linalg.norm(behind))
+        target = pinch.copy()
+        if spread > 1e-6:
+            target[:2] = position[:2] - behind / spread * max(spread, park_offset + RETREAT_BACK_M)
         target[2] = clearance_z
         return np.array([*(target - pinch), 0.0, 0.0], dtype=np.float32)
 
+    # Pushing: fingers at the T's height, within the park radius, still on the
+    # crossbar (measured along the bar's own axis), and the T not turned away.
+    bar_axis = np.array([np.cos(t_yaw), np.sin(t_yaw)])
+    on_bar = (
+        contacted
+        and float(np.linalg.norm(behind)) <= park_offset + ARRIVE_M
+        and abs(float(pinch[2] - position[2])) <= ARRIVE_M
+        and abs(float(np.dot(pinch[:2] - position[:2], bar_axis))) <= PUSH_LATERAL_M
+        and abs(wrapped_angle(goal_yaw - t_yaw)) <= np.deg2rad(PUSH_YAW_MAX_DEG)
+    )
     remaining = beside - pinch
-    # Behind the T on the push line, at its height. A push takes many control
-    # steps, so the pinch stays "arrived" from the park point up to the centroid.
-    # A 1 cm ball around the park point made the hand lift off mid-push.
+    # Behind the T on the push line, at its height.
     past = float(np.dot(pinch[:2] - beside[:2], direction))
     off_line = remaining.copy()
     off_line[:2] += direction * past
-    arrived = -ARRIVE_M <= past <= park_offset and float(np.linalg.norm(off_line)) <= ARRIVE_M
-    # Force only (``contacted`` above). A geometric face-cross on Isaac let the
-    # push start while the fingers were still tunneling through the T.
-    if not arrived:
+    parked = -ARRIVE_M <= past <= park_offset and float(np.linalg.norm(off_line)) <= ARRIVE_M
+    # Off the T, keep the finger face flush with the crossbar; in contact, steer.
+    yaw = align_command(hand, t_yaw)
+    if on_bar and touching:
+        # Push along the stem by the distance left along it; steer by turning the stuck T.
+        lead = float(np.clip(np.dot(goal[:2] - position[:2], direction), 0.0, PUSH_LEAD_MAX_M))
+        target = pinch.copy()
+        target[:2] = pinch[:2] + direction * lead
+        target[2] = float(position[2])
+        if abs(flush_error(hand, t_yaw)) <= FLUSH_LOST_RAD:
+            yaw = turn_command(t_yaw, target_yaw(position, goal, goal_yaw, rects))
+    elif on_bar:
+        # Contact happened earlier, but the fingers are off the face now: advance toward the T to find it.
+        target = pinch.copy()
+        target[:2] = pinch[:2] + behind / max(float(np.linalg.norm(behind)), 1e-9) * PUSH_MAX_STEP_M
+        target[2] = float(position[2])
+    elif parked and not contacted:
+        # Force only. A geometric face-cross on Isaac let the push start while
+        # the fingers were still tunneling through the T.
+        target = beside.copy()
+        target[:2] = beside[:2] + direction * (PARK_CLEARANCE_M + CONTACT_OVERLAP_M)
+    elif parked:
+        # Contacted before and back at the park point: drive in again.
+        target = pinch.copy()
+        target[:2] = pinch[:2] + direction * PUSH_MAX_STEP_M
+        target[2] = float(position[2])
+    elif (
+        float(pinch[2]) < clearance_z - ARRIVE_M
+        and float(np.linalg.norm(behind)) <= park_offset + ARRIVE_M
+        and float(np.linalg.norm(remaining[:2])) > ARRIVE_M
+    ):
+        # Re-park from the T: lift straight up first. Moving sideways at T
+        # height dragged the fingers across the T and knocked it off the goal.
+        target = pinch.copy()
+        target[2] = clearance_z
+    else:
         target = beside.copy()
         if float(np.linalg.norm(remaining[:2])) > ARRIVE_M:
             target[2] = max(float(pinch[2]), clearance_z)
@@ -300,22 +368,5 @@ def scripted_push(packet: dict) -> np.ndarray:
             # ARRIVE_M, not 0.1 mm: the physical arm creeps the last
             # millimetres, and kitchen1 hovered for the whole smoke.
             target[2] = clearance_z
-    elif not contacted:
-        target = beside.copy()
-        target[:2] = beside[:2] + direction * (PARK_CLEARANCE_M + CONTACT_OVERLAP_M)
-    elif not touching:
-        # Contact happened earlier, but the fingers are off the face now: advance along the line to find it.
-        steer = float(np.clip(np.dot(beside[:2] - pinch[:2], lateral), -LINE_STEER_MAX_M, LINE_STEER_MAX_M))
-        target = pinch.copy()
-        target[:2] = pinch[:2] + direction * PUSH_MAX_STEP_M + lateral * steer
-        target[2] = beside[2]
-    else:
-        # Touching: advance by the lead along the push line, steer gently onto the line, stay at T height.
-        lead = to_goal if to_goal > PUSH_SLOW_M else PUSH_GAIN * max(to_goal, 0.0)
-        lead = float(np.clip(lead, PUSH_MIN_STEP_M, PUSH_MAX_STEP_M)) if to_goal > 0.0 else 0.0
-        steer = float(np.clip(np.dot(beside[:2] - pinch[:2], lateral), -LINE_STEER_MAX_M, LINE_STEER_MAX_M))
-        target = pinch.copy()
-        target[:2] = pinch[:2] + direction * lead + lateral * steer
-        target[2] = beside[2]
     delta = target - pinch
-    return np.array([delta[0], delta[1], delta[2], 0.0, 0.0], dtype=np.float32)
+    return np.array([delta[0], delta[1], delta[2], yaw, 0.0], dtype=np.float32)

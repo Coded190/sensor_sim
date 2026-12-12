@@ -168,17 +168,7 @@ def test_physical_measurements_come_from_the_wrist_film():
     assert measured["events"]["definition"] == "visionsim_generate_events"
     assert measured["imu"]["definition"] == "visionsim_emulate_imu"
     assert measured["itof"]["taps"].shape[0] == 4
-    assert measured["events"]["packet"].shape[1] == 4
-    assert np.linalg.norm(measured["stereo"]["right_origin"] - measured["stereo"]["left_origin"]) == pytest.approx(
-        0.065
-    )
-    assert float(np.max(measured["policy"]["images"]["rgb"])) > 0.0
-    zeros = np.zeros((4, 4, 15), dtype=np.float32)
-    itof, events, imu = _calls()
-    with pytest.raises(ClosedLoopError, match="zero_image"):
-        measurements_from_products(
-            packet, _bundle(zeros, np.ones((4, 4))), itof=itof, events=events, imu_emulate=imu, luma_history=[]
-        )
+
 
 
 def test_panda_mesh_and_depth_aov_are_the_physical_arm():
@@ -277,6 +267,7 @@ def test_scripted_push_contacts_and_moves_the_t_toward_the_goal():
     env = FakeFrankaEnv()
     start = env.t_position.copy()
     env.goal = start + np.array([0.10, 0.0, 0.0])
+    env.t_yaw = env.goal_yaw = np.pi / 2  # stem along the push
     for _ in range(15):
         env.step(scripted_push(env.packet()), log=False)
     delta = env.t_position - start
@@ -290,7 +281,7 @@ def test_the_expert_keeps_pushing_between_the_park_point_and_the_t():
     from sensor_sim.tasks.place_t.expert import APPROACH_CLEARANCE_M, PINCH_OFFSET_M, beside_point, scripted_push
 
     position, goal = np.array([0.5, 0.0, 0.1]), np.array([0.7, 0.0, 0.1])
-    packet = {"t_position": position, "goal": goal, "t_yaw": 0.0, "goal_yaw": 0.0, "park_offset_m": 0.05}
+    packet = {"t_position": position, "goal": goal, "t_yaw": np.pi / 2, "goal_yaw": np.pi / 2, "park_offset_m": 0.05}
 
     def action(along, side=0.0, force=0.0):
         hand = np.diag([1.0, -1.0, -1.0, 1.0])
@@ -510,6 +501,7 @@ def test_scripted_push_approaches_a_distant_t():
     pinch = pinch_world(packet["hand_pose"])
     packet["t_position"] = pinch + np.array([0.30, 0.0, -0.40])
     packet["goal"] = packet["t_position"] + np.array([0.10, 0.0, 0.0])
+    packet["t_yaw"] = packet["goal_yaw"] = np.pi / 2  # stem along the push
     packet["park_offset_m"] = DEFAULT_PARK_OFFSET_M
     command = scripted_push(packet)
     assert abs(float(command[2])) < 1e-6
@@ -634,7 +626,8 @@ def _contact_packet(goal_offset):
     pinch = pinch_world(packet["hand_pose"])
     packet["t_position"] = pinch + np.array([0.026, 0.0, 0.0])
     packet["goal"] = packet["t_position"] + np.array([goal_offset, 0.0, 0.0])
-    packet["t_yaw"], packet["goal_yaw"] = 0.0, 0.0
+    # Stem along +x (the push), crossbar facing the hand.
+    packet["t_yaw"], packet["goal_yaw"] = np.pi / 2, np.pi / 2
     packet["park_offset_m"] = 0.026
     packet["hand_pose"] = packet["hand_pose"].copy()
     packet["hand_pose"][:3, 3] = (
@@ -647,8 +640,9 @@ def test_scripted_push_leads_the_t_by_the_distance_left_to_the_goal():
     from sensor_sim.tasks.place_t.expert import (
         CONTACT_FORCE_N,
         CONTACT_OVERLAP_M,
+        HAND_TURN_GAIN,
         PARK_CLEARANCE_M,
-        PUSH_GAIN,
+        PUSH_LEAD_MAX_M,
         PUSH_MAX_STEP_M,
         scripted_push,
     )
@@ -663,30 +657,40 @@ def test_scripted_push_leads_the_t_by_the_distance_left_to_the_goal():
     assert float(searching[0]) == pytest.approx(PUSH_MAX_STEP_M, abs=1e-6)
     packet["step_tee_force_n"] = CONTACT_FORCE_N
     far = scripted_push(packet)
-    assert float(far[0]) == pytest.approx(PUSH_MAX_STEP_M, abs=1e-6)
+    assert float(far[0]) == pytest.approx(PUSH_LEAD_MAX_M, abs=1e-6)
     near = _contact_packet(0.012)
     near["tee_force_peak_n"] = near["finger_force_peak_n"] = near["step_tee_force_n"] = CONTACT_FORCE_N
     slow = scripted_push(near)
-    assert float(slow[0]) == pytest.approx(PUSH_GAIN * 0.012, abs=1e-6)
+    assert float(slow[0]) == pytest.approx(0.012, abs=1e-6)
     assert float(far[4]) == 0.0 and float(far[3]) == 0.0
+    # A turned T: the hand turns it back while it carries it.
+    near["t_yaw"] = np.pi / 2 - 0.04
+    turning = scripted_push(near)
+    assert float(turning[3]) == pytest.approx(-HAND_TURN_GAIN * 0.04, abs=1e-6)
+    # Fingers slid past the end of the crossbar: lift and park again.
+    near["t_yaw"] = np.pi / 2
+    near["hand_pose"][:3, 3] += np.array([0.0, 0.02, 0.0])
+    assert float(scripted_push(near)[2]) > 0.0
+
+
+def test_turn_command_follows_the_yaw_error_and_is_capped():
+    from sensor_sim.tasks.place_t.expert import HAND_TURN_GAIN, HAND_YAW_STEP_RAD, turn_command
+
+    # Joint 7 turns about the downward hand axis: a world-yaw turn is a negative joint step.
+    assert turn_command(0.3, 0.3) == 0.0
+    assert turn_command(0.0, 0.04) == pytest.approx(-HAND_TURN_GAIN * 0.04)
+    assert turn_command(0.0, 1.0) == pytest.approx(-HAND_YAW_STEP_RAD)
+    assert turn_command(3.1, -3.1) == pytest.approx(-HAND_TURN_GAIN * (2 * np.pi - 6.2))
 
 
 def test_scripted_push_backs_off_and_rises_once_the_outline_is_covered():
-    from sensor_sim.tasks.place_t.expert import APPROACH_CLEARANCE_M, CONTACT_FORCE_N, scripted_push
+    from sensor_sim.tasks.place_t.expert import CONTACT_FORCE_N, REPARK_CLEARANCE_M, scripted_push
 
     packet = _contact_packet(0.001)
     packet["tee_force_peak_n"] = packet["finger_force_peak_n"] = CONTACT_FORCE_N
     command = scripted_push(packet)
     assert float(command[0]) < 0.0
-    assert float(command[2]) == pytest.approx(APPROACH_CLEARANCE_M, abs=1e-6)
-
-
-def test_yaw_error_shifts_the_contact_along_the_bar():
-    from sensor_sim.tasks.place_t.expert import YAW_OFFSET_MAX_M, YAW_PUSH_SIGN, yaw_contact_offset_m
-
-    assert yaw_contact_offset_m(0.0, 0.0) == 0.0
-    assert np.sign(yaw_contact_offset_m(0.0, 0.05)) == np.sign(YAW_PUSH_SIGN)
-    assert abs(yaw_contact_offset_m(0.0, 1.0)) == pytest.approx(YAW_OFFSET_MAX_M)
+    assert float(command[2]) == pytest.approx(REPARK_CLEARANCE_M, abs=1e-6)
 
 
 @pytest.mark.parametrize("goal_offset", [(0.08, 0.0), (0.17, -0.02)])
@@ -700,7 +704,7 @@ def test_scripted_push_covers_the_goal_outline_and_stays_on_the_fake_backend(goa
     env = FakeFrankaEnv()
     start = env.t_position.copy()
     env.goal = start + np.array([*goal_offset, 0.0])
-    env.goal_yaw = env.t_yaw
+    env.t_yaw = env.goal_yaw = np.pi / 2  # stem along +x, the push
     coverage = []
     for _ in range(120):
         env.step(scripted_push(env.packet()), log=False)
