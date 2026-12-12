@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from contextlib import suppress
 
+import numpy as np
+
 from sensor_sim.robots.base import RobotSpec
 from sensor_sim.sim.base import SIMS, BackendEntry, room_pose
 
@@ -28,6 +30,9 @@ def build_isaac(scene: str, room: dict, robot: RobotSpec):
         urdf="panda_arm_hand",
     )
     tee = load_setup_tee(data_root(), scene)
+    # placement.json is authoritative for the T start: ``scenes snap`` moves it
+    # onto the support surface, while empties.json keeps the authored blend pose.
+    tee["position"] = np.asarray(room["t_position_m"], dtype=np.float64)
     env = IsaacFrankaEnv(
         pose.pop("goal"),
         **pose,

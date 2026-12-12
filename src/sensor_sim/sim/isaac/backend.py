@@ -33,6 +33,7 @@ from sensor_sim.tasks.place_t.expert import (
     park_offset_m,
     pinch_world,
 )
+from sensor_sim.tasks.place_t.geometry import tee_rects
 from sensor_sim.utils.events import event_line
 
 FRANKA_USD = cache_root() / "franka_usd"
@@ -102,6 +103,7 @@ class IsaacFrankaEnv:
         self.goal_outline = goal_outline
         self.t_position = np.asarray(tee["position"], dtype=np.float64).reshape(3).copy()
         self.t_yaw = float(tee["yaw"])
+        self.tee_rects = tee_rects(np.asarray(tee["vertices"], dtype=np.float64), tee["faces"])
         self.park_offset_m = float(
             park_offset_m(
                 np.asarray(tee["vertices"], dtype=np.float64),
@@ -591,6 +593,7 @@ class IsaacFrankaEnv:
             "mitsuba_snapshot": snapshot,
             "pose_dt": float(self.pose_dt),
             "park_offset_m": float(self.park_offset_m),
+            "tee_rects": self.tee_rects.copy(),
             "tee_force_peak_n": float(self._force_peak_n["tee"]),
             "finger_force_peak_n": float(self._force_peak_n["fingers"]),
             "t_speed_m_s": float(self.t_speed_m_s),
@@ -898,6 +901,7 @@ class IsaacFrankaEnv:
             "yaw": float(self.t_yaw),
             "goal_yaw": float(self.goal_yaw),
             "gripper_open": bool(self.gripper > 0.5),
+            "rects": self.tee_rects.copy(),
         }
 
 

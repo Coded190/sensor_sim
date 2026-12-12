@@ -12,14 +12,16 @@ within the control loop's time budget?
 
 ## Task
 
-`place_t`: a Franka Panda pushes a T-shaped block onto a goal pose on a support
-surface (a counter or table) and releases it. The same T and the same prompt are
-used in every room; only the room and its goal pose change.
+`place_t` (push-T): a Franka Panda pushes a T-shaped block (50 × 52 × 12 mm)
+onto a goal outline on a support surface (a counter or table). The same T and
+the same prompt are used in every room; only the room and its goal pose change.
 
-An episode succeeds when, at its last control step, the T centre is within
-5 mm of the goal, its yaw within 15°, and the gripper is open
-(`tasks/place_t/task.py`). The report's main metric is the median final distance
-of the T to its goal, which is informative even when no episode succeeds.
+An episode succeeds when, at its last control step, the T covers at least 80%
+of the goal outline in the support plane (`tasks/place_t/task.py`). That allows
+about 4.5 mm of position error or about 12° of yaw on its own. There is no
+gripper condition. Each episode also records coverage, IoU, planar position
+error and yaw error, which are informative even when no episode succeeds.
+[../scene-setup.md](../scene-setup.md) describes how the T and goal are placed.
 
 ## Rooms
 

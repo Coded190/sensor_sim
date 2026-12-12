@@ -35,6 +35,10 @@ class Task(ABC):
     def position_error_m(self, pose: dict) -> float:
         return float(np.linalg.norm(np.asarray(pose["position"]) - np.asarray(pose["goal"])))
 
+    def metrics(self, pose: dict) -> dict[str, float]:
+        """Continuous scores of the final pose, reported next to ``success``."""
+        return {"position_error_m": self.position_error_m(pose)}
+
 
 TASKS: Registry[type[Task]] = Registry("task", builtins=("sensor_sim.tasks.place_t",))
 

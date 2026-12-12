@@ -123,6 +123,10 @@ def read_setup(scene: str) -> dict:
     path = placement_path(scene)
     record = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     _apply(record, empties, load_panda(PANDA_URDF), cloud, base_matrix, fit_arm_to_cloud, REACH_M)
+    # Rest the T and the goal on the room surface under them; xy and yaw stay as authored.
+    from sensor_sim.scenes.support import snap_placement
+
+    record = snap_placement(scene, record)
     (folder / "arm_fit.json").write_text(
         json.dumps(
             {
