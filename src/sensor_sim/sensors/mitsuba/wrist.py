@@ -186,6 +186,9 @@ class MitsubaWrist:
             wrist["width"] = int(POLICY_IMAGE)
             wrist["height"] = int(POLICY_IMAGE)
             payload["wrist_camera"] = wrist
+        # ``fast_rgb`` and ``fast_intensity`` are the fast stack's cameras: same view, fast scene.
+        fast = camera.startswith("fast_")
+        camera = camera.removeprefix("fast_")
         samples = self.spp if spp is None else int(spp)
         # Events are brightness changes between two renders. New noise in each
         # render would read as change: at 1 spp, 59% of a static frame fired.
@@ -201,7 +204,7 @@ class MitsubaWrist:
         use_right = eye == "right"
         if use_right:
             rgb_scene = self.rgb_scene_right
-        elif samples != self.spp:
+        elif fast or samples != self.spp:
             rgb_scene = self.rgb_scene_fast
         else:
             rgb_scene = self.rgb_scene

@@ -577,6 +577,10 @@ def _stereo_offsets(packet: dict) -> tuple[np.ndarray, np.ndarray]:
 def grab_jobs(packet: dict, *, spp: int, versions: tuple[str, ...]) -> list[tuple[str, str, int, np.ndarray | None]]:
     """Ordered Mitsuba grabs for one frozen snapshot. Physical then fast.
 
+    Fast cameras carry a ``fast_`` prefix so the renderer uses its fast scene
+    (with the normals AOV) by name: choosing by spp sent fast renders to the
+    physical scene whenever the physical spp was 1, as in the smoke config.
+
     Each render is made once. ``rgb`` is the centre view's plain render: RGB reads
     its colour and iToF its depth and albedo. ``fast_rgb`` also feeds fast
     polarization (normals) and fast iToF (depth). Events keep their own render
@@ -597,10 +601,10 @@ def grab_jobs(packet: dict, *, spp: int, versions: tuple[str, ...]) -> list[tupl
     if "fast" in versions:
         jobs.extend(
             [
-                ("fast_rgb", "rgb", 1, None),
-                ("fast_stereo_left", "rgb", 1, left),
-                ("fast_stereo_right", "rgb", 1, right),
-                ("fast_events", "intensity", 1, None),
+                ("fast_rgb", "fast_rgb", 1, None),
+                ("fast_stereo_left", "fast_rgb", 1, left),
+                ("fast_stereo_right", "fast_rgb", 1, right),
+                ("fast_events", "fast_intensity", 1, None),
             ]
         )
     return jobs
