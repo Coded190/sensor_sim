@@ -51,6 +51,7 @@ from sensor_sim.paths import lerobot_python, output_root  # noqa: E402
 from sensor_sim.runs import RunLayout  # noqa: E402
 
 POLL_S = 5.0
+STOP_GRACE_S = 10.0
 SAFETY = 1.15
 OOM_GROWTH = 1.5
 MAX_ATTEMPTS = 3
@@ -496,7 +497,7 @@ class Grid:
                 continue
             if job.family == "train":
                 if job.status == "running" and job.process is not None:
-                    os.killpg(job.process.pid, signal.SIGTERM)
+                    terminate([job.process])
                 job.kind = "train_smolvla_frozen"
                 if "--freeze-vision" not in job.argv:
                     job.argv.append("--freeze-vision")
@@ -528,13 +529,10 @@ class Grid:
         )
 
     def stop_all(self, *_args) -> None:
-        for job in self.running():
-            if job.process is not None:
-                try:
-                    os.killpg(job.process.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                job.status = "pending"
+        running = self.running()
+        terminate([job.process for job in running if job.process is not None])
+        for job in running:
+            job.status = "pending"
         self.save()
         raise SystemExit("interrupted; rerun the same command to resume")
 
@@ -603,6 +601,26 @@ class Grid:
         counts = {s: sum(j.status == s for j in self.jobs.values()) for s in ("pending", "done", "skipped")}
         print(f"run_dir={self.run_dir} freeze_vision={int(self.freeze_vision)} {counts}")
         return 0
+
+
+def terminate(processes: list[subprocess.Popen], grace_s: float = STOP_GRACE_S) -> None:
+    """Stop each job's process group: SIGTERM, then SIGKILL for what is left after ``grace_s``.
+
+    Isaac ignores SIGTERM. A collect that outlived the driver would write into
+    the same folder as the resumed one.
+    """
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for process in processes:
+            try:
+                os.killpg(process.pid, sig)
+            except ProcessLookupError:
+                continue
+        if sig == signal.SIGTERM:
+            deadline = time.time() + grace_s
+            while time.time() < deadline and any(process.poll() is None for process in processes):
+                time.sleep(0.2)
+    for process in processes:
+        process.wait()
 
 
 def _atomic_json(path: Path, payload: dict) -> None:

@@ -6,6 +6,8 @@ import argparse
 import importlib.util
 import json
 import os
+import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -136,3 +138,15 @@ def test_resume_marks_finished_jobs_done(tmp_path):
     jobs = grid.Grid(_args(tmp_path)).jobs
     assert jobs["collect"].status == "done"
     assert jobs["train-act-all-fast"].status == "pending"
+
+
+def test_stopping_kills_a_job_that_ignores_sigterm():
+    script = (
+        "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('up', flush=True); time.sleep(60)"
+    )
+    process = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, start_new_session=True)
+    assert process.stdout is not None
+    process.stdout.readline()
+    grid.terminate([process], grace_s=0.5)
+    process.stdout.close()
+    assert process.returncode == -signal.SIGKILL
