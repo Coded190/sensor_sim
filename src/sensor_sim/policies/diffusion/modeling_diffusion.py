@@ -250,12 +250,11 @@ class DiffusionNet(nn.Module):
         noisy = alpha.sqrt() * target + (1 - alpha).sqrt() * noise
         return F.mse_loss(self.unet(noisy, steps, cond), noise)
 
-    def sample(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+    def sample(self, inputs: dict[str, torch.Tensor], generator: torch.Generator) -> torch.Tensor:
         with span("encode_obs"):
             cond = self.condition(inputs)
         batch = cond.shape[0]
         device = cond.device
-        generator = torch.Generator(device=device).manual_seed(int(self.config.sample_seed))
         sample = torch.randn(
             batch, int(self.config.horizon), int(self.config.action_dim), device=device, generator=generator
         )
@@ -285,6 +284,7 @@ class DiffusionPolicy(SensorPolicy):
         self.n_obs_steps = int(config.n_obs_steps)
         super().__init__(config, stats)
         self.model = DiffusionNet(config, self.image_names, self.use_imu)
+        self._noise: torch.Generator | None = None
 
     def training_horizon(self) -> int:
         return int(self.config.horizon)
@@ -311,10 +311,21 @@ class DiffusionPolicy(SensorPolicy):
         loss = self.model.loss(self.inputs(batch), target, float(self.config.modality_dropout))
         return loss, {"mse": float(loss.detach())}
 
+    def noise(self, device: torch.device) -> torch.Generator:
+        """One stream per loaded policy: every replan draws fresh noise, and a rerun of an eval repeats it.
+
+        Restarting it at each replan repeated one noise sample's action error, which
+        added up over the push (1.9 mrad of yaw per step with seed 0).
+        """
+        if self._noise is None or self._noise.device != device:
+            self._noise = torch.Generator(device=device).manual_seed(int(self.config.sample_seed))
+        return self._noise
+
     @torch.no_grad()
     def predict_action_chunk(self, batch: dict[str, torch.Tensor]) -> torch.Tensor:
         batch = self.to_model_device(batch)
-        sample = self.model.sample(self.inputs(batch))
+        inputs = self.inputs(batch)
+        sample = self.model.sample(inputs, self.noise(inputs["state"].device))
         start = self.n_obs_steps - 1
         actions = sample[:, start : start + int(self.config.chunk)]
         return self.unnormalize_action(actions).cpu()

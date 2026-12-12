@@ -27,7 +27,7 @@ class DiffusionConfig:
     # DDIM with 8 steps (LeRobot samples with DDPM over all 100 by default), so a
     # chunk costs the 8 noise-net calls counted in envs.timing.
     num_inference_steps: int = 8
-    sample_seed: int = 0  # seed of the starting noise; fixed so a checkpoint predicts reproducibly
+    sample_seed: int = 0  # seed of the starting-noise stream; every chunk draws fresh noise from it
     weight_decay: float = 1e-6
     warmup_steps: int = 500
     modality_dropout: float = 0.0  # chance of zeroing each non-RGB sensor's features per training sample

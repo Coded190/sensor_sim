@@ -172,6 +172,17 @@ def test_modality_dropout_one_removes_every_sensor_but_rgb(kind):
     assert not torch.allclose(first, third)
 
 
+def test_diffusion_draws_fresh_noise_per_replan_and_repeats_after_a_reload(tmp_path):
+    policy = make_policy("diffusion", condition="s0_rgb", **TINY["diffusion"])
+    batch = _batch(policy, steps=policy.n_obs_steps)
+    path = policy.save_pretrained(tmp_path / "final")
+    first, again = load_policy(path).eval(), load_policy(path).eval()
+    chunks = [first.predict_action_chunk(batch) for _ in range(2)]
+    assert not torch.equal(chunks[0], chunks[1])
+    for chunk in chunks:
+        torch.testing.assert_close(again.predict_action_chunk(batch), chunk)
+
+
 def test_diffusion_executes_the_actions_from_the_current_step():
     from sensor_sim.policies.diffusion.modeling_diffusion import ddim_timesteps, squaredcos_alphas_cumprod
 
@@ -194,10 +205,16 @@ def test_each_policy_overfits_a_tiny_dataset(kind):
     policy.normalizer.fit(ACTION, batch[ACTION], channel_dim=-1)
     policy.normalizer.fit(OBS_STATE, batch[OBS_STATE], channel_dim=-1)
     optimizer = torch.optim.Adam(policy.parameters(), lr=1e-3)
-    policy.eval()
-    with torch.no_grad():
-        before = float((policy.predict_action_chunk(batch) - batch[ACTION][:, -8:]).abs().mean())
-    policy.train()
+    start = policy.n_obs_steps - 1
+
+    def chunk_error() -> float:
+        # Diffusion draws fresh noise per chunk, and one draw's error varies by about 0.1.
+        policy.eval()
+        errors = [policy.predict_action_chunk(batch) - batch[ACTION][:, start : start + 8] for _ in range(20)]
+        policy.train()
+        return float(torch.stack(errors).abs().mean())
+
+    before = chunk_error()
     losses = []
     for _ in range(300 if kind == "diffusion" else 150):
         loss, info = policy(batch)
@@ -208,11 +225,7 @@ def test_each_policy_overfits_a_tiny_dataset(kind):
     # Epsilon MSE is drawn at random noise levels, so it stays noisy; the samples are checked too.
     bound = 0.1 if kind == "act" else 0.5
     assert np.mean(losses[-10:]) < bound * np.mean(losses[:3])
-    policy.eval()
-    start = policy.n_obs_steps - 1
-    with torch.no_grad():
-        after = float((policy.predict_action_chunk(batch) - batch[ACTION][:, start : start + 8]).abs().mean())
-    assert after < 0.75 * before
+    assert chunk_error() < 0.75 * before
 
 
 def test_ddim_with_the_exact_epsilon_returns_the_clean_sample():
