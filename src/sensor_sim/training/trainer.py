@@ -12,7 +12,6 @@ import numpy as np
 import torch
 
 from sensor_sim.config import ExperimentConfig
-from sensor_sim.envs.closed_loop import chunks_from_episode
 from sensor_sim.errors import ClosedLoopError
 from sensor_sim.policies.base import ACTION, OBS_IMAGE
 from sensor_sim.runs import RunLayout
@@ -45,10 +44,7 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     offset = 0
     for _, episode in groupby(rows, key=lambda row: row.get("episode", 0)):
         episode_rows = list(episode)
-        samples.extend(
-            dict(sample, index=offset + index)
-            for index, sample in enumerate(chunks_from_episode(episode_rows, chunk=policy.training_chunk_size()))
-        )
+        samples.extend(policy.training_samples(episode_rows, offset=offset))
         offset += len(episode_rows)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     event_line("train_device", device=str(device))
@@ -59,7 +55,9 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     data = {key: value.to(device) for key, value in data.items()}
     policy.to(device)
     policy.prepare_training(data)
-    optimizer = torch.optim.Adam(policy.get_optim_params(), lr=float(config.train.lr))
+    optimizer = policy.make_optimizer(float(config.train.lr))
+    total = int(config.train.steps)
+    schedule = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: policy.lr_factor(step, total))
     folder = run.checkpoint(scene, config.policy.version, config.policy.condition, config.policy.type, config.seed)
     count = int(data[ACTION].shape[0])
     batch_size = min(int(config.train.batch_size), count)
@@ -70,7 +68,7 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     policy.train()
     for step in range(int(config.train.steps)):
         draw = torch.randint(0, count, (batch_size,), generator=sampler)
-        batch = {key: value[draw] for key, value in data.items()}
+        batch = policy.gather(data, draw)
         images = batch.get(f"{OBS_IMAGE}.rgb")
         if images is not None and float(images.abs().max()) <= 1e-8:
             event_line("zero_image", step=step)
@@ -79,6 +77,7 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         optimizer.step()
+        schedule.step()
         last = float(loss.detach())
         if config.train.save_every and (step + 1) % int(config.train.save_every) == 0:
             _save_intermediate(policy, folder, step + 1, int(config.train.keep_last))

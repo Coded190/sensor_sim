@@ -1,0 +1,72 @@
+"""Policy input layouts that are identical for the fast and the physical version of a sensor.
+
+Each function takes maps already resized to the policy grid (C×H×W) and returns
+float32 C×H×W. The fast and physical versions of a modality go through the same
+function, so the encoder sees the same layout and value range and the only
+difference between the two is the measurement.
+
+Layouts (channels):
+
+- polarization: DoLP, S1/S0, S2/S0. S3 is dropped because fast S3 is always 0.
+- iToF: I/A, Q/A, A/max(A). Physical I and Q are the first-harmonic fit of the
+  four taps; fast uses the ideal phase with A = 1.
+- events: log(1 + positive count), log(1 + negative count). Fast events carry
+  counts only, with no timestamps, so no time channel is used for either version.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+S0_FLOOR = 1e-4
+AMPLITUDE_FLOOR = 1e-9
+
+
+def polarization_input(stokes_s012: np.ndarray) -> np.ndarray:
+    """DoLP, S1/S0 and S2/S0 from box-averaged S0, S1, S2. Pixels with S0 ≤ 1e-4 are 0."""
+    s0, s1, s2 = (np.asarray(channel, dtype=np.float64) for channel in stokes_s012[:3])
+    lit = s0 > S0_FLOOR
+    n1 = np.zeros_like(s0)
+    n2 = np.zeros_like(s0)
+    n1[lit] = s1[lit] / s0[lit]
+    n2[lit] = s2[lit] / s0[lit]
+    n1 = np.clip(n1, -1.0, 1.0)
+    n2 = np.clip(n2, -1.0, 1.0)
+    dolp = np.clip(np.hypot(n1, n2), 0.0, 1.0)
+    return np.stack([dolp, n1, n2]).astype(np.float32)
+
+
+def itof_iq(taps: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """First-harmonic cosine and sine coefficients of N equally spaced taps.
+
+    The same fit as ``emulated.phase_from_taps``: phase = atan2(Q, I) / 2π.
+    """
+    stacked = np.asarray(taps, dtype=np.float64)
+    captures = stacked.shape[0]
+    angles = 2.0 * np.pi * np.arange(captures) / captures
+    scale = 2.0 / captures
+    i = scale * np.tensordot(np.cos(angles), stacked, axes=1)
+    q = scale * np.tensordot(np.sin(angles), stacked, axes=1)
+    return i, q
+
+
+def itof_input_from_taps(taps: np.ndarray) -> np.ndarray:
+    i, q = itof_iq(taps)
+    amplitude = np.hypot(i, q)
+    safe = np.maximum(amplitude, AMPLITUDE_FLOOR)
+    peak = float(np.max(amplitude)) if amplitude.size else 0.0
+    relative = amplitude / peak if peak > 0.0 else np.zeros_like(amplitude)
+    return np.stack([i / safe, q / safe, relative]).astype(np.float32)
+
+
+def itof_input_from_phase(phase: np.ndarray) -> np.ndarray:
+    """Ideal iToF: phase in cycles [0, 1), unit amplitude everywhere."""
+    angle = 2.0 * np.pi * np.asarray(phase, dtype=np.float64)
+    return np.stack([np.cos(angle), np.sin(angle), np.ones_like(angle)]).astype(np.float32)
+
+
+def events_input(positive: np.ndarray, negative: np.ndarray) -> np.ndarray:
+    """Log counts per policy pixel. Counts are the box-averaged event-camera counts."""
+    on = np.log1p(np.maximum(np.asarray(positive, dtype=np.float64), 0.0))
+    off = np.log1p(np.maximum(np.asarray(negative, dtype=np.float64), 0.0))
+    return np.stack([on, off]).astype(np.float32)

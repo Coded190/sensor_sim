@@ -1,0 +1,265 @@
+"""Shared sensor inputs, stems, datasets and the ACT and Diffusion policies built on them."""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+import torch
+
+from sensor_sim.config import load_config
+from sensor_sim.policies.base import ACTION, OBS_IMAGE, OBS_IMU, OBS_STATE
+from sensor_sim.policies.encoders.data import FRAMES, POLICY_CHANNELS, episode_samples, frame_keys, gather
+from sensor_sim.policies.factory import load_policy, make_policy
+from sensor_sim.runs import RunLayout
+from sensor_sim.sensors.measurements import SENSOR_CONDITIONS, condition_spec
+from sensor_sim.sensors.policy_inputs import (
+    events_input,
+    itof_input_from_phase,
+    itof_input_from_taps,
+    polarization_input,
+)
+
+TINY = {
+    "act": {
+        "dim_model": 32,
+        "n_heads": 4,
+        "dim_feedforward": 64,
+        "n_encoder_layers": 1,
+        "n_vae_encoder_layers": 1,
+        "dropout": 0.0,
+    },
+    "diffusion": {
+        "down_dims": [32, 64],
+        "diffusion_step_embed_dim": 16,
+        "spatial_softmax_num_keypoints": 4,
+        "imu_features": 8,
+    },
+}
+CONDITIONS = [name for name in SENSOR_CONDITIONS if name != "polarization"]  # "polarization" is an alias of "stokes"
+
+
+def test_itof_iq_from_taps_matches_the_ideal_phase():
+    phase = np.linspace(0.0, 0.9, 12).reshape(3, 4)
+    angles = 2 * np.pi * np.arange(4) / 4
+    amplitude = np.linspace(0.2, 1.0, 12).reshape(3, 4)
+    taps = np.stack([0.5 + amplitude * np.cos(angle - 2 * np.pi * phase) for angle in angles])
+    physical = itof_input_from_taps(taps)
+    fast = itof_input_from_phase(phase)
+    assert physical.shape == fast.shape == (3, 3, 4)
+    np.testing.assert_allclose(physical[:2], fast[:2], atol=1e-6)
+    np.testing.assert_allclose(physical[2], amplitude / amplitude.max(), atol=1e-6)
+    np.testing.assert_array_equal(fast[2], 1.0)
+
+
+def test_polarization_input_is_dolp_and_normalized_linear_stokes():
+    s0 = np.array([[1.0, 2.0, 0.0]])
+    s1 = np.array([[0.3, 0.0, 0.0]])
+    s2 = np.array([[0.4, -1.0, 0.0]])
+    image = polarization_input(np.stack([s0, s1, s2]))
+    np.testing.assert_allclose(image[:, 0, 0], [0.5, 0.3, 0.4], atol=1e-6)
+    np.testing.assert_allclose(image[:, 0, 1], [0.5, 0.0, -0.5], atol=1e-6)
+    np.testing.assert_array_equal(image[:, 0, 2], 0.0)  # unlit pixel
+
+
+def test_event_input_is_two_log_count_channels():
+    image = events_input(np.array([[0.0, 3.0]]), np.array([[1.0, 0.0]]))
+    np.testing.assert_allclose(image, np.log1p([[[0.0, 3.0]], [[1.0, 0.0]]]).astype(np.float32))
+
+
+def _rows(count: int, offset: float = 0.0) -> list[dict]:
+    return [
+        {"state": [offset + index] * 8, "action": [offset + index] * 5, "label": [offset + index] * 5}
+        for index in range(count)
+    ]
+
+
+def test_episode_samples_pad_at_both_ends_like_lerobot():
+    samples = episode_samples(_rows(20), horizon=16, n_obs_steps=2, drop_last=7)
+    assert len(samples) == 20 - 7
+    assert samples[0]["frames"] == [0, 0]
+    assert samples[0]["action"][:, 0].tolist() == [0, *range(15)]
+    assert not samples[0]["action_is_pad"].any()
+    assert samples[1]["frames"] == [0, 1]
+    last = samples[-1]
+    assert last["frames"] == [11, 12]
+    assert last["action"][:, 0].tolist() == [*range(11, 20), *([19] * 7)]
+    assert last["action_is_pad"].tolist() == [False] * 9 + [True] * 7
+    act = episode_samples(_rows(20), horizon=8)
+    assert len(act) == 20 and act[0]["frames"] == [0] and act[0]["action"][:, 0].tolist() == list(range(8))
+    assert act[-1]["action_is_pad"].sum() == 7
+
+
+def _observations(frames: int, rng: np.random.Generator, version: str = "physical") -> dict[str, np.ndarray]:
+    arrays = {}
+    for name, channels in POLICY_CHANNELS.items():
+        arrays[f"{version}_{name}"] = rng.random((frames, channels, 128, 128), dtype=np.float32)
+    arrays[f"{version}_stereo_right"] = rng.random((frames, 3, 128, 128), dtype=np.float32)
+    arrays[f"{version}_imu"] = rng.standard_normal((frames, 6)).astype(np.float32)
+    return arrays
+
+
+def test_gather_indexes_frames_once_per_sample_step():
+    from sensor_sim.policies.encoders.data import frame_dataset
+
+    rng = np.random.default_rng(0)
+    observations = _observations(20, rng)
+    samples = episode_samples(_rows(20), horizon=16, n_obs_steps=2, drop_last=7)
+    keys = frame_keys(("stereo",), True)
+    data = frame_dataset(observations, samples, version="physical", keys=keys)
+    assert data[FRAMES + f"{OBS_IMAGE}.rgb"].shape == (20, 3, 128, 128)
+    batch = gather(data, torch.tensor([0, 3]))
+    assert batch[f"{OBS_IMAGE}.stereo_right"].shape == (2, 2, 3, 128, 128)
+    assert batch[OBS_IMU].shape == (2, 2, 6) and batch[ACTION].shape == (2, 16, 5)
+    expected = torch.from_numpy(observations["physical_rgb"][[2, 3]].astype(np.float16)).float()
+    torch.testing.assert_close(batch[f"{OBS_IMAGE}.rgb"][1], expected)
+
+
+def _batch(policy, size: int = 2, steps: int = 1) -> dict:
+    sensors, use_imu = condition_spec(policy.config.condition)
+    batch = {OBS_STATE: torch.rand(size, steps, 8), ACTION: torch.rand(size, policy.training_horizon(), 5)}
+    for key in frame_keys(sensors, use_imu):
+        if key == OBS_IMU:
+            batch[key] = torch.randn(size, steps, 6)
+        else:
+            name = key.removeprefix(f"{OBS_IMAGE}.")
+            channels = POLICY_CHANNELS["stereo" if name == "stereo_right" else name]
+            batch[key] = torch.rand(size, steps, channels, 128, 128)
+    return batch
+
+
+@pytest.mark.parametrize("kind", ["act", "diffusion"])
+@pytest.mark.parametrize("condition", CONDITIONS)
+def test_every_condition_trains_and_predicts(kind, condition, tmp_path):
+    torch.manual_seed(0)
+    policy = make_policy(kind, condition=condition, **TINY[kind])
+    batch = _batch(policy, steps=policy.n_obs_steps)
+    loss, info = policy(batch)
+    loss.backward()
+    assert torch.isfinite(loss)
+    if kind == "act":
+        assert set(info) == {"l1", "kld"}
+    trunks = [name for name in policy.model.state_dict() if ".trunks." in name]
+    expected = {"rgb", *condition_spec(condition)[0]}
+    assert {name.split(".trunks.")[1].split(".")[0] for name in trunks} == expected
+    policy.eval()
+    chunk = policy.predict_action_chunk(batch)
+    assert chunk.shape == (2, 8, 5)
+    loaded = load_policy(policy.save_pretrained(tmp_path / "ckpt"))
+    torch.testing.assert_close(loaded.predict_action_chunk(batch), chunk)
+
+
+@pytest.mark.parametrize("kind", ["act", "diffusion"])
+def test_modality_dropout_one_removes_every_sensor_but_rgb(kind):
+    torch.manual_seed(0)
+    policy = make_policy(kind, condition="stereo_imu", modality_dropout=1.0, **TINY[kind])
+    policy.train()
+    batch = _batch(policy, steps=policy.n_obs_steps)
+    other = dict(batch)
+    other[f"{OBS_IMAGE}.stereo"] = torch.rand_like(batch[f"{OBS_IMAGE}.stereo"])
+    other[OBS_IMU] = torch.randn_like(batch[OBS_IMU])
+    torch.manual_seed(1)
+    first, _ = policy(batch)
+    torch.manual_seed(1)
+    second, _ = policy(other)
+    torch.testing.assert_close(first, second)
+    plain = make_policy(kind, condition="stereo_imu", **TINY[kind])
+    plain.load_state_dict(policy.state_dict())
+    plain.train()
+    torch.manual_seed(1)
+    third, _ = plain(other)
+    assert not torch.allclose(first, third)
+
+
+def test_diffusion_executes_the_actions_from_the_current_step():
+    from sensor_sim.policies.diffusion.modeling_diffusion import ddim_timesteps, squaredcos_alphas_cumprod
+
+    assert ddim_timesteps(100, 8) == [84, 72, 60, 48, 36, 24, 12, 0]
+    alphas = squaredcos_alphas_cumprod(100)
+    assert 0.99 < float(alphas[0]) <= 1.0 and float(alphas[-1]) < 1e-3
+    policy = make_policy("diffusion", condition="s0_rgb", **TINY["diffusion"])
+    assert policy.training_horizon() == 16 and policy.n_obs_steps == 2
+
+
+@pytest.mark.parametrize("kind", ["act", "diffusion"])
+def test_each_policy_overfits_a_tiny_dataset(kind):
+    torch.manual_seed(0)
+    policy = make_policy(kind, condition="s0_rgb", **TINY[kind])
+    batch = _batch(policy, size=4, steps=policy.n_obs_steps)
+    batch[ACTION] = torch.linspace(-1, 1, batch[ACTION].numel()).view_as(batch[ACTION])
+    data = {FRAMES + key: value[:, -1] for key, value in batch.items() if key.startswith(OBS_IMAGE)}
+    data[OBS_STATE] = batch[OBS_STATE]
+    data[ACTION] = batch[ACTION]
+    policy.normalizer.fit(ACTION, batch[ACTION], channel_dim=-1)
+    policy.normalizer.fit(OBS_STATE, batch[OBS_STATE], channel_dim=-1)
+    optimizer = torch.optim.Adam(policy.parameters(), lr=1e-3)
+    policy.eval()
+    with torch.no_grad():
+        before = float((policy.predict_action_chunk(batch) - batch[ACTION][:, -8:]).abs().mean())
+    policy.train()
+    losses = []
+    for _ in range(300 if kind == "diffusion" else 150):
+        loss, info = policy(batch)
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+        losses.append(info["l1"] if kind == "act" else info["mse"])
+    # Epsilon MSE is drawn at random noise levels, so it stays noisy; the samples are checked too.
+    bound = 0.1 if kind == "act" else 0.5
+    assert np.mean(losses[-10:]) < bound * np.mean(losses[:3])
+    policy.eval()
+    start = policy.n_obs_steps - 1
+    with torch.no_grad():
+        after = float((policy.predict_action_chunk(batch) - batch[ACTION][:, start : start + 8]).abs().mean())
+    assert after < 0.75 * before
+
+
+def test_ddim_with_the_exact_epsilon_returns_the_clean_sample():
+    from sensor_sim.policies.diffusion.modeling_diffusion import ddim_step, ddim_timesteps, squaredcos_alphas_cumprod
+
+    alphas = squaredcos_alphas_cumprod(100)
+    clean = torch.linspace(-0.9, 0.9, 32).view(1, 16, 2)
+    sample = torch.randn(1, 16, 2, generator=torch.Generator().manual_seed(0))
+    steps = ddim_timesteps(100, 8)
+    one = torch.ones(())
+    for step in steps:
+        alpha = alphas[step]
+        epsilon = (sample - alpha.sqrt() * clean) / (1 - alpha).sqrt()
+        previous = step - 12
+        sample = ddim_step(sample, epsilon, alpha, alphas[previous] if previous >= 0 else one, 1.0)
+    torch.testing.assert_close(sample, clean, atol=1e-4, rtol=0)
+
+
+@pytest.mark.parametrize("kind", ["act", "diffusion"])
+def test_the_trainer_fits_a_collected_run(kind, tmp_path):
+    from sensor_sim.training.trainer import train
+
+    rng = np.random.default_rng(0)
+    rows = []
+    for episode in range(2):
+        for step, row in enumerate(_rows(18, offset=episode)):
+            rows.append(dict(row, episode=episode, step=step, view_matched=1))
+    layout = RunLayout(tmp_path)
+    folder = layout.episodes("kitchen1")
+    folder.mkdir(parents=True)
+    (folder / "transitions.json").write_text(json.dumps(rows))
+    np.savez(folder / "observations.npz", **_observations(len(rows), rng))
+    options = [f"policy.options.{key}={json.dumps(value)}" for key, value in TINY[kind].items()]
+    config = load_config(
+        None,
+        [
+            "sim.type=fake",
+            f"policy.type={kind}",
+            "policy.condition=stereo_imu",
+            "train.steps=3",
+            "train.batch_size=2",
+            *options,
+        ],
+    )
+    checkpoint = train(config, layout, "kitchen1")
+    metrics = json.loads((checkpoint / "metrics.json").read_text())
+    assert metrics["n_obs_steps"] == (2 if kind == "diffusion" else 1)
+    assert metrics["chunks"] == 2 * (18 - (7 if kind == "diffusion" else 0))
+    policy = load_policy(checkpoint)
+    assert policy.stats()[f"{OBS_IMAGE}.rgb:mean"] != [0.0, 0.0, 0.0]

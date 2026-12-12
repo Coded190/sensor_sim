@@ -95,8 +95,8 @@ def _batch(policy: Policy, size: int = 2) -> dict:
         f"{OBS_IMAGE}.polarization": torch.rand(size, 3, 128, 128),
         f"{OBS_IMAGE}.stereo": torch.rand(size, 3, 128, 128),
         f"{OBS_IMAGE}.stereo_right": torch.rand(size, 3, 128, 128),
-        f"{OBS_IMAGE}.itof": torch.rand(size, 4, 128, 128),
-        "observation.event_packet": torch.rand(size, 16, 4),
+        f"{OBS_IMAGE}.itof": torch.rand(size, 3, 128, 128),
+        f"{OBS_IMAGE}.events": torch.rand(size, 2, 128, 128),
         "observation.imu": torch.rand(size, 6),
         OBS_STATE: torch.rand(size, state_dim),
         ACTION: torch.rand(size, policy.training_chunk_size(), action_dim),
@@ -118,7 +118,8 @@ def test_policies_train_predict_and_round_trip(name, condition, tmp_path):
     assert torch.isfinite(loss) and isinstance(info, dict)
     policy.eval()
     chunk = policy.predict_action_chunk(batch)
-    assert chunk.shape == batch[ACTION].shape
+    executed = POLICIES.get(name).action_steps
+    assert chunk.shape == (batch[ACTION].shape[0], executed, batch[ACTION].shape[2])
     assert policy.select_action(batch).shape == batch[ACTION][:, 0].shape
     loaded = load_policy(policy.save_pretrained(tmp_path / "ckpt"))
     torch.testing.assert_close(loaded.predict_action_chunk(batch), chunk)

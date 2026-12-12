@@ -57,6 +57,21 @@ The event emulator and the IMU are seeded per episode too, from `SeedSequence([e
 
 The output is converted back to radiance units, so downstream tensors keep their scale. Polarization, iToF and events read their own clean renders. Fast RGB and stereo have no camera noise: they stay the ideal sensor.
 
+## Policy inputs
+
+`sensors/policy_inputs.py` turns each version's measurements into one layout per modality. Fast and physical go through the same function, so the encoder sees the same channels and value range, and the only difference between the two is the measurement. Every map is resized to 128 × 128 first (box average on an integer-multiple film).
+
+| Modality | Channels | Physical source | Fast source |
+|---|---|---|---|
+| RGB | linear R, G, B | camera-model film | 1 spp film |
+| Polarization | DoLP, S1/S0, S2/S0 | Mitsuba Stokes, averaged per policy pixel before the ratios | Fresnel diffuse Stokes |
+| Stereo | left R, G, B and right R, G, B | camera-model films | 1 spp films |
+| iToF | I/A, Q/A, A/max A | first-harmonic fit of the 4 taps | ideal phase, A = 1 |
+| Events | log(1 + positive count), log(1 + negative count) | v2e packet binned on the event grid | thresholded frame difference |
+| IMU | 6-vector | VisionSIM emulation | finite differences, quantized |
+
+S3 is dropped because fast S3 is always 0, so it would only tell the network which version it reads. Events have no time channel for the same reason: fast events are counts without timestamps (and physical timestamps are coarse, see open issue 4). Pixels with S0 ≤ 1e-4 have zero polarization channels. The policies standardize every channel with statistics of their own training set.
+
 ## Open issues (not changed)
 
 These limit how far the physical results can be trusted. Each one changes what the policy sees, so each needs its own decision.
@@ -66,5 +81,5 @@ These limit how far the physical results can be trusted. Each one changes what t
 3. **The camera model has no sRGB tone curve, demosaicing or lens effects.** Physical RGB and stereo now carry shot noise, read noise, saturation and 10-bit quantization (see Camera model). The policy still reads linear radiance, and the Monte Carlo noise of the 32 spp render sits under the sensor noise. The polarization camera has no sensor noise yet.
 4. **v2e gets one frame per snapshot.** v2e expects frames about 1 ms apart, or interpolated frames; its 30 Hz photoreceptor filter warns when the gap is 50–200 ms. Event timestamps within a snapshot are therefore coarse, and the 5 Hz default shot noise adds about 0.25 events per pixel per 50 ms. Fix: interpolate sub-frames in log intensity between renders. This costs more time per snapshot.
 5. **iToF taps have no noise and no multipath.** VisionSIM's `simulate_measurements` is the direct, noise-free model, and albedo is the visible-light albedo rather than near-infrared reflectance. Fix: Poisson noise on the taps; multipath needs a transient render.
-6. **The iToF policy tensor differs between versions.** Physical sends the 4 normalized taps; fast sends depth. This is for the sensor-encoder phase to settle.
+6. **Resolved 2026-12-11: the iToF policy tensor differed between versions.** Physical sent the 4 normalized taps and fast sent depth. Both now send (I/A, Q/A, A/max A); see Policy inputs.
 7. **The policies were trained on the old definitions.** The ACT, Diffusion and SmolVLA checkpoints in the profile run saw the old RGB, events, IMU and polarization inputs. Timing is unaffected; task success needs retraining.

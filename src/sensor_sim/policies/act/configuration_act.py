@@ -1,4 +1,4 @@
-"""Hyperparameters of the ACT policy."""
+"""Hyperparameters of the ACT policy. Defaults follow LeRobot's ``ACTConfig`` except where noted."""
 
 from __future__ import annotations
 
@@ -8,7 +8,17 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class ACTConfig:
     condition: str = "all"  # which sensors the policy reads; see sensors.measurements.SENSOR_CONDITIONS
-    chunk: int = 8  # actions predicted per forward pass
+    chunk: int = 8  # actions predicted and executed per forward pass (LeRobot: 100 at 50 Hz)
     action_dim: int = 5
     state_dim: int = 8
-    dropout: float = 0.0
+    dim_model: int = 512
+    n_heads: int = 8
+    dim_feedforward: int = 3200
+    n_encoder_layers: int = 4
+    n_decoder_layers: int = 1  # the original code's effective depth
+    n_vae_encoder_layers: int = 4
+    latent_dim: int = 32
+    kl_weight: float = 10.0
+    dropout: float = 0.1
+    weight_decay: float = 1e-4
+    modality_dropout: float = 0.0  # chance of masking each non-RGB sensor per training sample

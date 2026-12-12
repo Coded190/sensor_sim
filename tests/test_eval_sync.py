@@ -61,15 +61,17 @@ class _Policy:
 
     def __init__(self):
         self.seen = []
+        self.planned = []
 
     def reset(self):
         pass
 
     def observation_batch(self, packet, measurements, allow_dark=False):
         self.seen.append(packet["snapshot_id"])
-        return {}
+        return {"snapshot_id": packet["snapshot_id"]}
 
     def predict_action_chunk(self, batch):
+        self.planned.append(batch["snapshot_id"])
         return torch.zeros(1, 16, 5)
 
 
@@ -97,9 +99,10 @@ def test_sync_eval_measures_each_step_and_offsets_seeds(tmp_path, episodes):
     assert len(session.measured) == episodes * steps
     assert all(versions == ("physical",) for _, versions in session.measured)
     assert [sid for sid, _ in session.measured[:steps]] == [f"fake-{i}" for i in range(steps)]
-    # The policy replans on the snapshot of the step it replans at.
+    # Every step enters the policy's history; it replans on the step it replans at.
     ta = record["n_action_steps"]
-    assert policy.seen[:2] == ["fake-0", f"fake-{ta}"]
+    assert policy.seen[:steps] == [f"fake-{i}" for i in range(steps)]
+    assert policy.planned[:2] == ["fake-0", f"fake-{ta}"]
     assert record["eval_mode"] == "sync"
     assert record["episodes"][0]["sync_snapshots"] == [f"fake-{i}" for i in range(steps)]
 

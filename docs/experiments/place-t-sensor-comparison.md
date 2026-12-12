@@ -58,8 +58,11 @@ Physical renders use 32 samples per pixel (`sensors.spp`).
 A condition is the subset of sensors the policy reads on top of wrist RGB and
 the joint state (`SENSOR_CONDITIONS` in `sensors/measurements.py`):
 `s0_rgb` (RGB only), `stokes`, `stereo`, `itof`, `events`, `imu`, `stereo_imu`,
-`all`. Each extra sensor enters ACT through a zero-initialized branch, so an
-untrained branch leaves the RGB policy unchanged.
+`all`. Each image sensor has its own ResNet-18 stem in ACT and Diffusion
+Policy (`policies/encoders/`), and the IMU has its own MLP. ACT reads every
+stem's tokens in its transformer encoder; Diffusion Policy conditions its UNet
+on each stem's spatial-softmax keypoints. Fast and physical versions of a
+sensor share the input layout in `docs/sensors.md` (Policy inputs).
 
 ## Procedure
 

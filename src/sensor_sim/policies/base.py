@@ -68,6 +68,25 @@ class Policy(nn.Module):
     ) -> dict[str, torch.Tensor]:
         raise NotImplementedError(f"{self.name} needs a training data processor")
 
+    def training_samples(self, rows: list[dict], *, offset: int = 0) -> list[dict]:
+        """Training samples of one episode whose first frame is row ``offset`` of the dataset."""
+        from sensor_sim.envs.closed_loop import chunks_from_episode
+
+        chunks = chunks_from_episode(rows, chunk=self.training_chunk_size())
+        return [dict(sample, index=offset + index) for index, sample in enumerate(chunks)]
+
+    def gather(self, data: dict[str, torch.Tensor], draw: torch.Tensor) -> dict[str, torch.Tensor]:
+        """The training batch for sample indices ``draw``."""
+        return {key: value[draw] for key, value in data.items()}
+
+    def make_optimizer(self, lr: float) -> torch.optim.Optimizer:
+        return torch.optim.Adam(self.get_optim_params(), lr=float(lr))
+
+    def lr_factor(self, step: int, total: int) -> float:
+        """Learning-rate multiplier at ``step`` of ``total``. Constant by default."""
+        del step, total
+        return 1.0
+
     def prepare_training(self, data: dict[str, torch.Tensor]) -> None:
         """Fit any normalization statistics from the training set."""
 

@@ -133,38 +133,41 @@ def _fit_map(image: np.ndarray, size: int = POLICY_IMAGE) -> np.ndarray:
 
 
 def _stamp_policy(measurements: dict, rgb: np.ndarray, *, allow_dark: bool = False) -> None:
-    """Write the tensors ``PolicyNet`` consumes. A missing RGB film stops the step."""
-    from sensor_sim.sensors.methods import stokes_policy_image
-    from sensor_sim.sensors.metrics import depth_to_policy, event_image
+    """Write the policy tensors. Fast and physical share each layout (see ``policy_inputs``).
+
+    A missing RGB film stops the step.
+    """
+    from sensor_sim.sensors.policy_inputs import (
+        events_input,
+        itof_input_from_phase,
+        itof_input_from_taps,
+        polarization_input,
+    )
 
     require_policy_rgb(rgb, allow_dark=allow_dark)
     stokes = measurements["polarization"]["stokes"]
-    polarization = stokes_policy_image(stokes)
+    # Average Stokes over each policy pixel before the ratios, so DoLP is not biased by noise.
+    polarization = polarization_input(_fit_map(np.stack([stokes[name] for name in ("s0", "s1", "s2")])))
     left = np.asarray(measurements["stereo"]["left_rgb"], dtype=np.float64)
     right = np.asarray(measurements["stereo"]["right_rgb"], dtype=np.float64)
     taps = measurements["itof"].get("taps")
     if taps is not None:
-        itof = _fit_map(taps)
-        scale = float(np.max(np.abs(itof)))
-        if scale > 0.0:
-            itof = (itof / scale).astype(np.float32)
+        itof = itof_input_from_taps(_fit_map(taps))
     else:
-        depth_image = _fit_chw(depth_to_policy(measurements["itof"]["depth_m"]))
-        itof = np.concatenate([depth_image, depth_image[:1]], axis=0).astype(np.float32)
+        itof = itof_input_from_phase(_fit_map(measurements["itof"]["phase"])[0])
     positive = measurements["events"].get("positive")
     negative = measurements["events"].get("negative")
-    timestamp = measurements["events"].get("timestamp")
-    if positive is not None and negative is not None and timestamp is not None:
-        event = event_image(positive, negative, timestamp)
+    if positive is not None and negative is not None:
+        event = events_input(_fit_map(positive)[0], _fit_map(negative)[0])
     else:
-        event = np.zeros((*np.asarray(rgb).shape[:2], 3), dtype=np.float32)
+        event = np.zeros((2, POLICY_IMAGE, POLICY_IMAGE), dtype=np.float32)
     packet = pad_event_packet(measurements["events"].get("packet", np.zeros((0, 4))))
     images = {
         "rgb": _fit_chw(rgb),
-        "polarization": _fit_chw(polarization),
+        "polarization": polarization,
         "stereo": _fit_chw(left),
         "itof": itof,
-        "events": _fit_chw(event),
+        "events": event,
     }
     require_policy_rgb(images["rgb"], allow_dark=allow_dark)
     measurements["policy"] = {

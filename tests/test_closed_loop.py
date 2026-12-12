@@ -4,12 +4,10 @@ import json
 
 import numpy as np
 import pytest
-import torch
 
 from sensor_sim.errors import ClosedLoopError
 from sensor_sim.eval.stats import bootstrap_interval
 from sensor_sim.paths import data_root
-from sensor_sim.policies.act.modeling_act import PolicyNet
 from sensor_sim.robots.franka.spec import PANDA_STATE_NAMES
 from sensor_sim.scenes.bundle import abort_if_bundle_missing, bundle_meshes, write_bundle
 from sensor_sim.sensors.emulated import event_records, fast_depth, imu_signal, itof_taps, stereo_eyes
@@ -334,25 +332,6 @@ def test_place_t_success_reads_the_env_pose_not_the_expert_chunk():
     env.t_yaw = 0.0
     env.gripper = 1.0
     assert place_t_episode_success(env.predicate_pose()) is True
-
-
-def test_a_nonzero_sensor_projection_changes_the_action_and_a_zero_one_does_not():
-    torch.manual_seed(0)
-    model = PolicyNet("act", use_second=False, sensors=("stereo",), dropout=0.0)
-    model.eval()
-    rgb = torch.zeros(1, 3, 128, 128)
-    state = torch.zeros(1, 8)
-    zeros = torch.zeros(1, 3, 128, 128)
-    ones = torch.ones(1, 3, 128, 128)
-    with torch.no_grad():
-        baseline = model(rgb, state, extras={"stereo": ones})
-        same = model(rgb, state, extras={"stereo": zeros})
-    assert torch.allclose(baseline, same)
-    torch.nn.init.constant_(model.sensor_vit["stereo"].out.weight, 0.01)
-    with torch.no_grad():
-        with_ones = model(rgb, state, extras={"stereo": ones})
-        with_zeros = model(rgb, state, extras={"stereo": zeros})
-    assert not torch.allclose(with_ones, with_zeros)
 
 
 def test_bootstrap_interval_matches_the_percentile_of_four_resamples():

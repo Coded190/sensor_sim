@@ -24,13 +24,14 @@ Follow LeRobot's layout in `src/sensor_sim/policies/<name>/`:
   `forward(batch) -> (loss, info)`, `predict_action_chunk(batch)` (actions in
   robot units), `stats()`, and optionally `reset()`. Keep normalization inside
   the policy; it receives and returns raw actions.
-- `processor_<name>.py`: measurements → batch (see `policies/act/processor_act.py`
-  for the batch keys).
+- Measurements → batch: subclass `policies/encoders/policy.py` `SensorPolicy`
+  to reuse the per-modality stems (`encoders/modules.py`), the frame dataset
+  and the normalizer (`encoders/data.py`), as ACT and Diffusion do. Otherwise
+  implement `observation_batch`, `episode_dataset`, `training_samples` and `gather`.
 - `__init__.py`: `POLICIES.register("<name>")(PolicyEntry(config=..., policy=...))`.
 
 Select it with `--set policy.type=<name>`. Pass implementation-specific
-hyperparameters through `policy.options`. Implement `observation_batch` and
-`episode_dataset` on the policy using its processor functions. Checkpoints are written with
+hyperparameters through `policy.options`. Checkpoints are written with
 `save_pretrained` and read with `policies.factory.load_policy`.
 
 ## A physics backend (another simulator)

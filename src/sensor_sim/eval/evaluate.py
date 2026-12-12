@@ -163,6 +163,10 @@ def _evaluate(
                     # Measured every step, so events and IMU see the same history as in collect.
                     current = sync_observation(session, live, version)
                     sync_snapshots.append(current.snapshot_id)
+                    # Every step enters the policy's observation history (Diffusion reads two steps).
+                    step_batch = policy.observation_batch(
+                        current.packet, current.pair[version], allow_dark=version == "fast"
+                    )
                 else:
                     stream.submit(live)
                     stream.pump(max_grabs=1)
@@ -198,7 +202,10 @@ def _evaluate(
                     age_s = float(time.perf_counter() - obs.kick_wall_s)
                     produce_s = float(obs.produce_s)
                     policy_started = time.perf_counter()
-                    batch = policy.observation_batch(obs.packet, measurements, allow_dark=version == "fast")
+                    if sync:
+                        batch = step_batch
+                    else:
+                        batch = policy.observation_batch(obs.packet, measurements, allow_dark=version == "fast")
                     chunk = policy.predict_action_chunk(batch)[0].detach().cpu().numpy()
                     policy_s = float(time.perf_counter() - policy_started)
                     timeline.add(
