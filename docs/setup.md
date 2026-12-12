@@ -28,6 +28,62 @@ editable packages. Both trees are committed with their patches applied; the
 patches are also kept as `third_party/*.patch` so they can be re-applied to a
 fresh upstream checkout (see `scripts/setup/install_mitsuba_fork.sh`).
 
+## New machine
+
+These steps take a fresh Linux machine with an NVIDIA GPU to a running grid. Every input the experiment needs is tracked in git: scene bundles, placement, lighting, materials and the Panda description, about 20 MB. Blender, its `.blend` files and old runs are not tracked or needed. Caches rebuild themselves.
+
+1. **System prerequisites.**
+   - NVIDIA driver 580 or newer. The project's torch is built for CUDA 13.
+   - [uv](https://docs.astral.sh/uv/), git, GCC 13+, CMake and Ninja.
+   - About 30 GB free for builds and environments, plus 60 GB or more for the run.
+2. **Code and the project environment.** `uv sync` builds the patched Mitsuba, 20–40 min the first time.
+   ```bash
+   git clone https://github.com/Coded190/sensor_sim.git && cd sensor_sim
+   bash scripts/setup/install_forks.sh
+   uv sync --locked
+   ```
+3. **Isaac Sim.** This takes about 20 GB of downloads, plus a Mitsuba build for Python 3.11.
+   ```bash
+   scripts/setup/install_isaac.sh
+   echo "export SENSOR_SIM_ISAAC_VENV=$PWD/.venv-isaac" >> ~/.bashrc
+   ```
+4. **LeRobot, for SmolVLA.** The script also downloads `lerobot/smolvla_base` and its VLM backbone. Set `HF_HOME` first to keep them off a small home disk. sensor_sim finds `.venv-lerobot` by itself.
+   ```bash
+   scripts/setup/install_lerobot.sh
+   ```
+5. **Storage.** Optional; without it, runs go to `outputs/` in the repository.
+   ```bash
+   echo "export SENSOR_SIM_OUTPUT_DIR=/big/disk/sensor-sim/runs" >> ~/.bashrc
+   ```
+6. **Check.**
+   ```bash
+   source ~/.bashrc
+   uv run python scripts/setup/check_machine.py
+   make test
+   make smoke
+   ```
+   `check_machine.py` should print `event=check_machine failed=0`. It checks:
+   - the driver, and whether torch was built for the GPU's architecture;
+   - the patched Mitsuba;
+   - the Isaac and LeRobot imports, and the cached SmolVLA weights;
+   - disk, RAM and CPU.
+7. **Run.**
+   ```bash
+   scripts/experiments/kitchen1_grid.sh --dry-run
+   scripts/experiments/kitchen1_grid.sh
+   ```
+   See [`docs/experiments/kitchen1-push-t-preliminary.md`](experiments/kitchen1-push-t-preliminary.md) for what it runs, how long it takes, and how it uses the GPU.
+
+GPU architecture coverage:
+
+| Environment | torch build | Architectures |
+|---|---|---|
+| Project | torch 2.15 cu132 | sm_75–sm_120 (RTX 20xx through Blackwell) |
+| LeRobot | torch 2.10 cu128 | sm_75–sm_120 |
+| Isaac | torch 2.7 cu128 | sm_75–sm_120 |
+
+Mitsuba compiles its kernels for the GPU at run time. An RTX 6000 Ada (sm_89) and an RTX PRO 6000 Blackwell (sm_120) are both covered.
+
 ## Isaac Sim
 
 The physics commands (`smoke`, `collect`, `eval`) re-execute themselves under
@@ -41,8 +97,9 @@ export SENSOR_SIM_ISAAC=/path/to/isaac-sim/python.sh       # binary Isaac Sim in
 Check it with `scripts/with_isaac.sh --print-env`, then run
 `uv run sensor-sim smoke --config configs/smoke.yaml`.
 
-The pip-distributed Isaac setup uses its own Python 3.11 environment. The
-versions below match the lab machine used for verification.
+The pip-distributed Isaac setup uses its own Python 3.11 environment.
+`scripts/setup/install_isaac.sh` builds it with the versions frozen from the lab
+machine (`scripts/setup/isaac-constraints.txt`). The manual equivalent:
 
 ```bash
 uv venv --python 3.11 /path/to/isaacsim-venv
@@ -69,8 +126,10 @@ the PyPI wheel, which re-traces every render (about 7 s per render at 512×288).
 ## LeRobot (SmolVLA only)
 
 SmolVLA runs in a separate LeRobot 0.5 environment, in a subprocess worker
-(`scripts/policy/smolvla_worker.py`). Point `SENSOR_SIM_LEROBOT_PYTHON` at that
-environment's interpreter. Fine-tune with
+(`scripts/policy/smolvla_worker.py`). `scripts/setup/install_lerobot.sh` creates
+it at `.venv-lerobot`, pinned by `scripts/setup/lerobot-requirements.txt` and
+LeRobot commit `9bc2df80`. For an environment elsewhere, point
+`SENSOR_SIM_LEROBOT_PYTHON` at its interpreter. Fine-tune with
 `$SENSOR_SIM_LEROBOT_PYTHON scripts/policy/train_smolvla.py --run-dir RUN --scene kitchen1`.
 
 ## Blender
@@ -95,7 +154,7 @@ reference. The common ones:
 | `SENSOR_SIM_VISIONSIM` | `third_party/visionsim` | VisionSIM source tree |
 | `SENSOR_SIM_MITSUBA_SRC` | `third_party/mitsuba3` | Mitsuba source tree for the patch check |
 | `SENSOR_SIM_MITSUBA_PY311` | `~/.cache/sensor_sim/mitsuba-reuse-graph-cp311` | patched Mitsuba for Isaac's Python 3.11 |
-| `SENSOR_SIM_LEROBOT_PYTHON` | `~/moore/lerobot/.venv/bin/python` | LeRobot interpreter for the SmolVLA worker |
+| `SENSOR_SIM_LEROBOT_PYTHON` | `.venv-lerobot/bin/python` | LeRobot interpreter for the SmolVLA worker |
 
 ## Lab machines (CIRP lab NAS)
 

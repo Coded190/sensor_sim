@@ -1,5 +1,7 @@
 # Python and tooling
 .venv/
+.venv-isaac/
+.venv-lerobot/
 __pycache__/
 *.py[cod]
 *.egg-info/
