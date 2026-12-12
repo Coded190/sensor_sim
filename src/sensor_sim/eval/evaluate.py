@@ -188,7 +188,7 @@ def _evaluate(
     for episode in range(int(config.eval.episodes)):
         seed = eval_seed(config, episode)
         env.reset(seed)
-        policy.reset()
+        policy.reset(seed)
         session.begin_episode(seed)
         stream = SensorStream(session, versions=("fast", "physical"))
         sync_snapshots: list[str] = []

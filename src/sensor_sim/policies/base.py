@@ -96,8 +96,9 @@ class Policy(nn.Module):
     def training_metadata(self) -> dict:
         return {}
 
-    def reset(self) -> None:
-        """Clear per-episode state. Stateless policies do nothing."""
+    def reset(self, seed: int | None = None) -> None:
+        """Clear per-episode state. A policy that samples restarts its noise from ``seed``,
+        so an episode's result does not depend on the episodes before it."""
 
     @abstractmethod
     def forward(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, dict]:

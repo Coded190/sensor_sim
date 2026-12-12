@@ -285,6 +285,7 @@ class DiffusionPolicy(SensorPolicy):
         super().__init__(config, stats)
         self.model = DiffusionNet(config, self.image_names, self.use_imu)
         self._noise: torch.Generator | None = None
+        self._episode_seed = 0
 
     def training_horizon(self) -> int:
         return int(self.config.horizon)
@@ -311,14 +312,20 @@ class DiffusionPolicy(SensorPolicy):
         loss = self.model.loss(self.inputs(batch), target, float(self.config.modality_dropout))
         return loss, {"mse": float(loss.detach())}
 
+    def reset(self, seed: int | None = None) -> None:
+        super().reset(seed)
+        if seed is not None:
+            self._episode_seed = int(seed)
+            self._noise = None
+
     def noise(self, device: torch.device) -> torch.Generator:
-        """One stream per loaded policy: every replan draws fresh noise, and a rerun of an eval repeats it.
+        """One stream per episode: every replan draws fresh noise, and a rerun of the episode repeats it.
 
         Restarting it at each replan repeated one noise sample's action error, which
         added up over the push (1.9 mrad of yaw per step with seed 0).
         """
         if self._noise is None or self._noise.device != device:
-            self._noise = torch.Generator(device=device).manual_seed(int(self.config.sample_seed))
+            self._noise = torch.Generator(device=device).manual_seed(int(self.config.sample_seed) + self._episode_seed)
         return self._noise
 
     @torch.no_grad()

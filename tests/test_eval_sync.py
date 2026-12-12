@@ -66,9 +66,10 @@ class _Policy:
     def __init__(self):
         self.seen = []
         self.planned = []
+        self.seeds = []
 
-    def reset(self):
-        pass
+    def reset(self, seed=None):
+        self.seeds.append(seed)
 
     def observation_batch(self, packet, measurements, allow_dark=False):
         self.seen.append(packet["snapshot_id"])
@@ -97,7 +98,7 @@ def test_sync_eval_measures_each_step_and_offsets_seeds(tmp_path, episodes):
     record = evaluate._evaluate(config, RunLayout(tmp_path), "kitchen1", policy, env, session)
 
     expected = [3 + evaluate.EVAL_SEED_OFFSET + episode for episode in range(episodes)]
-    assert env.seeds == expected and session.seeds == expected
+    assert env.seeds == expected and session.seeds == expected and policy.seeds == expected
     assert [item["seed"] for item in record["episodes"]] == expected
     # One physical-only measurement per step, each from the step's own snapshot.
     assert len(session.measured) == episodes * steps

@@ -110,6 +110,8 @@ def _forward(batch: dict) -> tuple[torch.Tensor, dict]:
 
 
 def _infer(request: dict) -> dict:
+    if "noise_seed" in request:
+        torch.manual_seed(int(request["noise_seed"]))
     actions, times = _forward(_batch(request["path"]))
     return {"status": "ok", "action_chunk": actions[0].numpy().tolist(), **times}
 

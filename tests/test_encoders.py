@@ -199,6 +199,14 @@ def test_diffusion_draws_fresh_noise_per_replan_and_repeats_after_a_reload(tmp_p
     assert not torch.equal(chunks[0], chunks[1])
     for chunk in chunks:
         torch.testing.assert_close(again.predict_action_chunk(batch), chunk)
+    # An episode's noise depends on its seed, not on the episodes that ran before it.
+    first.reset(7)
+    again.reset(8)
+    other = again.predict_action_chunk(batch)
+    again.reset(7)
+    torch.testing.assert_close(again.predict_action_chunk(batch), first.predict_action_chunk(batch))
+    first.reset(8)
+    torch.testing.assert_close(first.predict_action_chunk(batch), other)
 
 
 def test_diffusion_executes_the_actions_from_the_current_step():

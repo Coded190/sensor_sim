@@ -95,7 +95,8 @@ class SensorPolicy(Policy):
             "modality_dropout": float(getattr(self.config, "modality_dropout", 0.0)),
         }
 
-    def reset(self) -> None:
+    def reset(self, seed: int | None = None) -> None:
+        del seed
         self.history.clear()
 
     def make_optimizer(self, lr: float) -> torch.optim.Optimizer:

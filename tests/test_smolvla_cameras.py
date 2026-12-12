@@ -87,3 +87,26 @@ def test_the_worker_feeds_each_feature_its_own_camera(tmp_path):
     assert torch.equal(batch["observation.images.itof"], torch.from_numpy(itof))
     assert torch.equal(batch["observation.images.extra"], torch.from_numpy(wrist))
     assert batch["observation.state"].shape == (14,) and batch["task"] == "push"
+
+
+def test_each_replan_sends_its_own_repeatable_noise_seed():
+    from sensor_sim.policies.factory import make_policy
+
+    policy = make_policy("smolvla", condition="s0_rgb")
+    sent = []
+
+    class _Worker:
+        def request(self, payload, arrays):
+            sent.append(payload["noise_seed"])
+            return {"action_chunk": np.zeros((8, 5)).tolist()}
+
+        def close(self):
+            pass
+
+    policy.worker = _Worker()
+    batch = {"observation.images.wrist": torch.zeros(1, 3, 4, 4), "observation.state": torch.zeros(1, 8)}
+    for seed in (3, 4, 3):
+        policy.reset(seed)
+        for _ in range(2):
+            policy.predict_action_chunk(batch)
+    assert len(set(sent[:4])) == 4 and sent[:2] == sent[4:]

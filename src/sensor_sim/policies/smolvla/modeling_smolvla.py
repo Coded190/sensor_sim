@@ -143,9 +143,16 @@ class SmolVLAPolicy(Policy):
         self.cameras = camera_names(self.sensors)
         self.worker: SmolVLAWorker | None = None
         self.last_response: dict = {}
+        self._episode_seed = 0
+        self._replan = 0
 
     def training_chunk_size(self) -> int:
         return self.config.chunk
+
+    def reset(self, seed: int | None = None) -> None:
+        self._replan = 0
+        if seed is not None:
+            self._episode_seed = int(seed)
 
     def _worker(self) -> SmolVLAWorker:
         if self.worker is None:
@@ -188,7 +195,10 @@ class SmolVLAPolicy(Policy):
 
     @torch.no_grad()
     def predict_action_chunk(self, batch) -> torch.Tensor:
-        response = self._worker().request({"cmd": "infer"}, self._arrays(batch))
+        # The worker draws the flow noise. A seed per replan makes an eval repeatable.
+        noise_seed = int(np.random.SeedSequence([self._episode_seed, self._replan]).generate_state(1)[0])
+        self._replan += 1
+        response = self._worker().request({"cmd": "infer", "noise_seed": noise_seed}, self._arrays(batch))
         self.last_response = response
         chunk = np.asarray(response["action_chunk"], dtype=np.float32)
         return torch.from_numpy(chunk[:, : self.config.action_dim]).unsqueeze(0)
