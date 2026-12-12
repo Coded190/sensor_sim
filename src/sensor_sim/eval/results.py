@@ -238,6 +238,15 @@ def markdown(scene: str, cells: list[dict], compared: dict, dataset: dict | None
         "physical_minus_fast": "Physical minus fast sensors (percentage points)",
         "all_minus_best_single": "All sensors minus the best single added sensor (percentage points)",
     }
+    total = sum(len(compared[key]) for key in titles)
+    if total:
+        lines += [
+            "",
+            f"The tables below make {total} comparisons. If no sensor made any difference, about {0.05 * total:.0f} of the",
+            "95 % intervals would still exclude 0. Read one such interval as a lead to test again, not as a result.",
+            "The best single sensor is picked by its score on these same episodes, so the last table is biased",
+            "against using all sensors.",
+        ]
     for key, title in titles.items():
         if not compared[key]:
             continue

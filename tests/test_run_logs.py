@@ -249,6 +249,7 @@ def test_results_cover_every_policy_and_compare_the_same_start_poses(tmp_path):
     with (run.report / "results.csv").open() as handle:
         assert len(list(csv.DictReader(handle))) == 4
     assert "| act | stereo | physical | 2/3" in (run.report / "results.md").read_text()
+    assert "comparisons. If no sensor made any difference" in (run.report / "results.md").read_text()
     assert (run.report / "charts" / "kitchen1" / "coverage.png").stat().st_size > 1000
     line = cell_line(run, "kitchen1", "act", "stereo", "physical", 0)
     assert "success=2/3" in line and "flags=no_training_log" in line
