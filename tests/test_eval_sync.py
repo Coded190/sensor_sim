@@ -21,6 +21,9 @@ class _Env:
 
     def packet(self):
         return {
+            "hand_pose": np.eye(4),
+            "t_position": np.zeros(3),
+            "t_yaw": 0.0,
             "snapshot_id": f"fake-{self.step_i}",
             "physics_step": self.step_i * 25,
             "time_s": self.step_i * 0.05,

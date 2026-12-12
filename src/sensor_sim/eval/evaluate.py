@@ -53,6 +53,30 @@ def eval_seed(config: ExperimentConfig, episode: int) -> int:
     return int(config.seed) + EVAL_SEED_OFFSET + int(episode)
 
 
+# The hand has arrived once the pinch is within this height of the T's origin.
+ARRIVAL_HEIGHT_M = 0.03
+
+
+def arrival(packet: dict, step: int) -> dict | None:
+    """Where the pinch is relative to the T once it is down at the T's height, else ``None``.
+
+    ``lateral_m`` is along the crossbar; a policy that ignores the T misses by the T's jitter.
+    """
+    from sensor_sim.tasks.place_t.expert import pinch_world
+
+    pinch = pinch_world(packet["hand_pose"])
+    offset = pinch - np.asarray(packet["t_position"], dtype=np.float64)
+    if float(offset[2]) > ARRIVAL_HEIGHT_M:
+        return None
+    yaw = float(packet["t_yaw"])
+    return {
+        "step": int(step),
+        "pinch_m": pinch.tolist(),
+        "t_m": np.asarray(packet["t_position"], dtype=np.float64).tolist(),
+        "lateral_m": float(offset[0] * np.cos(yaw) + offset[1] * np.sin(yaw)),
+    }
+
+
 def sync_observation(session: SensorSession, packet: dict, version: str) -> ObsPacket:
     """Measure ``packet`` now, before physics advances, and wrap it like a stream result."""
     started = time.perf_counter()
@@ -156,9 +180,11 @@ def _evaluate(
         policy_seconds = []
         replan_rows = []
         view_matched = 1
+        arrived = None
         for step_i in range(int(config.eval.steps)):
             with timeline.span("main_loop", f"step_{step_i}"):
                 live = env.packet()
+                arrived = arrived or arrival(live, step_i)
                 if sync:
                     # Measured every step, so events and IMU see the same history as in collect.
                     current = sync_observation(session, live, version)
@@ -284,6 +310,7 @@ def _evaluate(
                 "eval_mode": mode,
                 "sync_snapshots": sync_snapshots,
                 "success": int(success),
+                "arrival": arrived,
                 **task.metrics(pose),
                 "position_error_m": position_error,
                 "sensor_seconds": sensor_seconds,
