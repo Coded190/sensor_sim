@@ -163,6 +163,25 @@ REPARK_CLEARANCE_M = 0.03
 ARRIVE_M = 0.01
 
 
+# Largest translation in one action: the 5 cm the hand can move in one control
+# step. Unclipped, the action was the whole remaining distance (up to 0.68 m).
+# Those few large values set the normalization, and a 5% error in them was a
+# 3 cm move. The arm never moves farther than this in one step anyway.
+ACTION_LIMIT_M = 0.05
+
+
+# The approach goes through a standoff behind the crossbar and above the
+# counter, then straight to the park point. The wrist camera looks ahead of the
+# fingers, so from behind the T stays in view. Flying to the point above the
+# park hid the T under the gripper until the last 5 cm.
+STANDOFF_BEHIND_M = 0.05
+STANDOFF_ABOVE_M = 0.05
+# Closer than this to the standoff the hand may leave its travel height.
+STANDOFF_NEAR_M = 0.08
+# Sideways error above which the hand waits at the standoff instead of closing in.
+APPROACH_LATERAL_M = 0.008
+
+
 def pinch_world(hand: np.ndarray) -> np.ndarray:
     """Point between the closed fingertips. ``hand`` is the ``panda_hand`` frame."""
     pose = np.asarray(hand, dtype=np.float64)
@@ -267,11 +286,20 @@ def turn_command(t_yaw: float, goal_yaw: float) -> float:
 
 
 def scripted_push(packet: dict) -> np.ndarray:
+    """The expert's action, with the translation shortened to ``ACTION_LIMIT_M``."""
+    action = _scripted_push(packet)
+    distance = float(np.linalg.norm(action[:3]))
+    if distance > ACTION_LIMIT_M:
+        action[:3] *= ACTION_LIMIT_M / distance
+    return action
+
+
+def _scripted_push(packet: dict) -> np.ndarray:
     """Approach the park point behind the T, make contact, carry it onto the goal outline, then back away.
 
     Phases, chosen from the packet alone (the expert keeps no state):
-    1. Fly above the park point (back face + finger reach + clearance, behind
-       the crossbar's centre on the stem axis), then descend.
+    1. Go to the standoff behind the crossbar, on the stem axis. Once lined up
+       and flush, close in on the park point (back face + finger reach + clearance).
     2. Drive ``CONTACT_OVERLAP_M`` toward the T until the fingers touch it.
     3. While touching, push along the T's stem by the distance left along it
        (at most ``PUSH_LEAD_MAX_M``) and turn the hand toward the pure-pursuit
@@ -357,20 +385,25 @@ def scripted_push(packet: dict) -> np.ndarray:
         float(pinch[2]) < clearance_z - ARRIVE_M
         and float(np.linalg.norm(behind)) <= park_offset + ARRIVE_M
         and float(np.linalg.norm(remaining[:2])) > ARRIVE_M
+        and past > 0.0
     ):
         # Re-park from the T: lift straight up first. Moving sideways at T
         # height dragged the fingers across the T and knocked it off the goal.
         target = pinch.copy()
         target[2] = clearance_z
     else:
-        target = beside.copy()
-        if float(np.linalg.norm(remaining[:2])) > ARRIVE_M or abs(flush_error(hand, t_yaw)) > FLUSH_LOST_RAD:
-            # Far, or not yet flush: stay at the clearance height. Meeting the
-            # bar off flush turns the T to the fingertips.
-            target[2] = max(float(pinch[2]), clearance_z)
-        elif float(pinch[2]) > clearance_z + ARRIVE_M:
-            # ARRIVE_M, not 0.1 mm: the physical arm creeps the last
-            # millimetres, and kitchen1 hovered for the whole smoke.
-            target[2] = clearance_z
+        standoff = beside.copy()
+        standoff[:2] -= direction * STANDOFF_BEHIND_M
+        standoff[2] = float(position[2]) + STANDOFF_ABOVE_M
+        lateral = float(np.linalg.norm(off_line[:2]))
+        lined_up = lateral <= APPROACH_LATERAL_M and abs(flush_error(hand, t_yaw)) <= FLUSH_LOST_RAD
+        if lined_up and past <= 0.0 and float(np.linalg.norm(standoff[:2] - pinch[:2])) <= STANDOFF_NEAR_M:
+            # Behind the T, on its axis and flush: straight to the park point.
+            target = beside.copy()
+        else:
+            # Meeting the bar off flush turns the T to the fingertips, so line up at the standoff.
+            target = standoff
+            if float(np.linalg.norm(standoff[:2] - pinch[:2])) > STANDOFF_NEAR_M:
+                target[2] = max(float(pinch[2]), clearance_z)
     delta = target - pinch
     return np.array([delta[0], delta[1], delta[2], yaw, 0.0], dtype=np.float32)

@@ -55,6 +55,20 @@ def collect(config: ExperimentConfig, run: RunLayout, scene: str) -> None:
         _collect(config, run, scene, env, session)
 
 
+def approach_shoves(config: ExperimentConfig, seed: int):
+    """The collect disturbance for one episode, or ``None`` when ``collect.disturb_m`` is 0."""
+    if config.collect.disturb_m <= 0.0:
+        return None
+    from sensor_sim.envs.disturb import ApproachShoves
+
+    return ApproachShoves(
+        seed,
+        offset_m=config.collect.disturb_m,
+        steps=config.collect.disturb_steps,
+        count=config.collect.disturb_count,
+    )
+
+
 def completion_step(rows: list[dict], task, pose: dict) -> int | None:
     """First control step after which the task's success predicate holds (``None`` if never)."""
     for index, row in enumerate(rows):
@@ -89,6 +103,7 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
             session=session,
             policy=actor,
             expert=task.expert_action,
+            disturb=approach_shoves(config, seed),
         )
         pose = env.predicate_pose()
         success = bool(task.success(pose))

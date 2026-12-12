@@ -39,6 +39,12 @@ class TaskConfig:
     # Seeded per-episode jitter of the T start: uniform +-xy per axis and +-yaw.
     start_jitter_xy_m: float = 0.0
     start_jitter_yaw_rad: float = 0.0
+    # Start with the hand behind the T, so the wrist camera sees the T and the
+    # goal from the first frame (sim/start_pose.py). False keeps the authored pose.
+    start_view: bool = False
+    # Seeded jitter of the hand start: uniform +-xyz per axis and +-yaw.
+    hand_jitter_xyz_m: float = 0.0
+    hand_jitter_yaw_rad: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -71,6 +77,11 @@ class CollectConfig:
     # ``episodes`` are kept or ``max_attempts`` (0 means 3 x episodes) run out.
     require_success: bool = False
     max_attempts: int = 0
+    # Sideways shoves during the approach, so demos contain corrections. The
+    # executed action gets the shove; the training label stays the expert's.
+    disturb_m: float = 0.0  # largest sideways offset added to one action; 0 is off
+    disturb_steps: int = 3  # consecutive actions per shove
+    disturb_count: int = 2  # shoves per episode
 
 
 @dataclass(frozen=True)

@@ -308,7 +308,7 @@ def test_scripted_push_contacts_and_moves_the_t_toward_the_goal():
 def test_the_expert_keeps_pushing_between_the_park_point_and_the_t():
     # Touching the T can take 10.7 mm of travel from the park point. Outside a
     # 1 cm ball around it the expert once lifted off before or during the push.
-    from sensor_sim.tasks.place_t.expert import APPROACH_CLEARANCE_M, PINCH_OFFSET_M, beside_point, scripted_push
+    from sensor_sim.tasks.place_t.expert import ACTION_LIMIT_M, PINCH_OFFSET_M, beside_point, scripted_push
 
     position, goal = np.array([0.5, 0.0, 0.1]), np.array([0.7, 0.0, 0.1])
     packet = {"t_position": position, "goal": goal, "t_yaw": np.pi / 2, "goal_yaw": np.pi / 2, "park_offset_m": 0.05}
@@ -322,7 +322,10 @@ def test_the_expert_keeps_pushing_between_the_park_point_and_the_t():
         assert abs(action(along)[2]) < 1e-6 and action(along)[0] > 0.0
     for along in (0.02, 0.045):
         assert abs(action(along, force=1.0)[2]) < 1e-6 and action(along, force=1.0)[0] > 0.0
-    assert action(0.0, side=0.03)[2] == pytest.approx(APPROACH_CLEARANCE_M)
+    # Beside the bar and level with it: lift off first. Still behind the park point: back to the standoff.
+    assert action(0.005, side=0.03)[2] == pytest.approx(ACTION_LIMIT_M)
+    back = action(-0.005, side=0.03)
+    assert back[2] > 0.0 and back[0] < 0.0 and back[1] < 0.0
 
 
 def test_place_t_success_reads_the_env_pose_not_the_expert_chunk():
@@ -499,8 +502,9 @@ def test_imu_uses_the_control_interval():
 
 
 def test_scripted_push_approaches_a_distant_t():
-    """The far move stays at the current height. The descent starts over the T."""
+    """The far move stays at the current height. The descent starts behind the T, once flush."""
     from sensor_sim.tasks.place_t.expert import (
+        ACTION_LIMIT_M,
         APPROACH_CLEARANCE_M,
         DEFAULT_PARK_OFFSET_M,
         beside_point,
@@ -516,7 +520,7 @@ def test_scripted_push_approaches_a_distant_t():
     packet["park_offset_m"] = DEFAULT_PARK_OFFSET_M
     command = scripted_push(packet)
     assert abs(float(command[2])) < 1e-6
-    assert float(command[0]) > 0.2
+    assert float(command[0]) == pytest.approx(ACTION_LIMIT_M, abs=1e-3)
     assert float(command[4]) == 0.0
     beside = beside_point(packet["t_position"], packet["goal"], DEFAULT_PARK_OFFSET_M)
     packet["hand_pose"] = packet["hand_pose"].copy()
@@ -528,7 +532,8 @@ def test_scripted_push_approaches_a_distant_t():
     packet["hand_pose"][:3, :3] = np.array([[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]).T
     packet["hand_pose"][:3, 3] = pinch_above - packet["hand_pose"][:3, 2] * 0.1123
     descent = scripted_push(packet)
-    assert float(descent[2]) < -0.05
+    assert float(descent[2]) < -0.04
+    assert float(np.linalg.norm(descent[:3])) == pytest.approx(ACTION_LIMIT_M)
     assert abs(float(descent[0])) < 0.02
     assert float(descent[4]) == 0.0
 

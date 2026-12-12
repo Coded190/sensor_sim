@@ -67,20 +67,23 @@ sensor share the input layout in `docs/sensors.md` (Policy inputs).
 ## Procedure
 
 Training data are demonstrations by the scripted expert
-(`tasks/place_t/expert.py`). Above the T it turns the hand until the 33 mm
+(`tasks/place_t/expert.py`). At a standoff 5 cm behind the crossbar and 5 cm
+above the T it lines up with the stem and turns the hand until the 33 mm
 side of the closed fingertips lies along the crossbar, with the wrist camera
-(which looks toward hand −X) facing along the push, then descends behind the
-crossbar's centre on the stem axis. Once in contact it pushes along the stem.
+(which looks toward hand −X) facing along the push, then closes in behind the
+crossbar's centre on the stem axis. No action moves more than 5 cm. Once in contact it pushes along the stem.
 The T sticks to the flush fingertips, so the expert steers by turning the hand
 toward a pure-pursuit yaw with a 3 cm lookahead onto the goal's stem line. It
 backs off once the T covers 90 % of the goal outline. During the push the
 wrist camera sees the T between the fingertips and the goal outline ahead.
 Every step records both sensor stacks.
 
-In kitchen1 with ±2 cm and ±10° start jitter, 20 of 20 physics-only Isaac
-episodes (`scripts/experiments/expert_probe.py`, seeds 0–19) reached coverage
-0.80. They completed in 118–132 control steps and ended at coverage 0.90–0.92,
-1.8–2.1 mm and 0.1–0.8° from the goal.
+In kitchen1 with the start pose, jitter and shoves of
+`configs/experiments/push-t-kitchen1-prelim.yaml`, 20 of 20 physics-only Isaac
+episodes (`scripts/experiments/expert_probe.py --config`, seeds 0–19) reached
+coverage 0.80. They completed in 76–102 control steps and ended at coverage
+0.90–0.92, 1.7–2.1 mm and 0.0–1.1° from the goal. The authored start pose was
+not re-measured over 20 episodes with this approach.
 
 ```bash
 uv run sensor-sim collect                                   # all rooms

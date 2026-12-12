@@ -26,18 +26,21 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--jitter-xy", type=float, default=0.02)
     parser.add_argument("--jitter-yaw", type=float, default=0.17)
+    parser.add_argument("--config", type=Path, help="take the task and collect settings from this config instead")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
 
     from sensor_sim.config import load_config
     from sensor_sim.envs.closed_loop import clip_policy_action
     from sensor_sim.envs.factory import make_env, make_task
-    from sensor_sim.envs.rollouts import completion_step
+    from sensor_sim.envs.rollouts import approach_shoves, completion_step
     from sensor_sim.tasks.place_t.expert import pinch_world
 
     config = load_config(
-        None,
-        [
+        args.config,
+        []
+        if args.config
+        else [
             f"task.start_jitter_xy_m={args.jitter_xy}",
             f"task.start_jitter_yaw_rad={args.jitter_yaw}",
         ],
@@ -51,14 +54,18 @@ def main() -> None:
             started = time.perf_counter()
             packet = env.reset(seed)
             rows = []
+            disturb = approach_shoves(config, seed)
             for step in range(args.steps):
-                action = clip_policy_action(task.expert_action(packet))
+                label = clip_policy_action(task.expert_action(packet))
+                action = label if disturb is None else clip_policy_action(disturb(step, packet, label))
                 nxt = env.step(action)
                 pose = env.predicate_pose()
                 rows.append(
                     {
                         "step": step,
                         "action": action.tolist(),
+                        "label": label.tolist(),
+                        "state": packet["state"].tolist(),
                         "pinch": pinch_world(packet["hand_pose"]).tolist(),
                         "hand_y_yaw": float(np.arctan2(packet["hand_pose"][1, 1], packet["hand_pose"][0, 1])),
                         "t_position": packet["t_position"].tolist(),

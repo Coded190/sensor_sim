@@ -17,6 +17,21 @@ def make_env(config: ExperimentConfig, scene: str, *, backend: str | None = None
     room = dict(load_placement(scene))
     room["start_jitter_xy_m"] = float(config.task.start_jitter_xy_m)
     room["start_jitter_yaw_rad"] = float(config.task.start_jitter_yaw_rad)
+    room["hand_jitter_xyz_m"] = float(config.task.hand_jitter_xyz_m)
+    room["hand_jitter_yaw_rad"] = float(config.task.hand_jitter_yaw_rad)
+    if config.task.start_view:
+        from sensor_sim.robots.franka.control import panda_model
+        from sensor_sim.robots.franka.placement import base_matrix
+        from sensor_sim.sim.start_pose import view_joints
+
+        # The scene check keeps the authored T yaw within 1 deg of the goal yaw.
+        room["joints_rad"] = view_joints(
+            panda_model(),
+            room["joints_rad"],
+            base_matrix(room["base_position_m"], float(room["base_yaw_rad"])),
+            room["t_position_m"],
+            float(room["goal_yaw_rad"]),
+        ).tolist()
     return entry.build(scene, room, robot)
 
 

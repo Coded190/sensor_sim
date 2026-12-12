@@ -76,6 +76,8 @@ def room_pose(room: dict) -> dict:
         "goal_yaw": float(room["goal_yaw_rad"]),
         "start_jitter_xy_m": float(room.get("start_jitter_xy_m", 0.0)),
         "start_jitter_yaw_rad": float(room.get("start_jitter_yaw_rad", 0.0)),
+        "hand_jitter_xyz_m": float(room.get("hand_jitter_xyz_m", 0.0)),
+        "hand_jitter_yaw_rad": float(room.get("hand_jitter_yaw_rad", 0.0)),
     }
 
 

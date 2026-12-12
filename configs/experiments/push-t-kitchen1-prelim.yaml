@@ -14,6 +14,9 @@ task:
   type: place_t
   start_jitter_xy_m: 0.02     # uniform per axis, per seed
   start_jitter_yaw_rad: 0.17  # 10 deg
+  start_view: true            # hand starts behind the T, so the wrist camera sees the T and the goal
+  hand_jitter_xyz_m: 0.02
+  hand_jitter_yaw_rad: 0.1
 sensors:
   renderer: mitsuba
   spp: 32        # physical renders; set from the render sweep (Gate 3)
@@ -25,12 +28,13 @@ policy:
   version: physical
 
 collect:
-  # The expert finished in 118-132 control steps in 20 of 20 physics-only
-  # episodes (expert_probe.py, seeds 0-19); 155 = slowest + 20, rounded up.
-  steps: 155
+  # The expert finished in 76-102 control steps in 20 of 20 physics-only
+  # episodes (expert_probe.py --config this file, seeds 0-19); 125 = slowest + 20, rounded up.
+  steps: 125
   episodes: 20
   require_success: true
   max_attempts: 40
+  disturb_m: 0.04  # sideways shoves in the approach; labels stay the expert's
 train:
   steps: 12500
   batch_size: 8
@@ -40,5 +44,5 @@ train:
 eval:
   episodes: 5
   mode: sync
-  steps: 155
+  steps: 125
   conditions: [s0_rgb, stokes, stereo, imu, itof, events, stereo_imu, all]

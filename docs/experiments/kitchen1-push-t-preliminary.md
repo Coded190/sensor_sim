@@ -3,7 +3,16 @@
 Config: [`configs/experiments/push-t-kitchen1-prelim.yaml`](../../configs/experiments/push-t-kitchen1-prelim.yaml).
 Driver: [`scripts/experiments/kitchen1_grid.sh`](../../scripts/experiments/kitchen1_grid.sh), which calls [`grid.py`](../../scripts/experiments/grid.py).
 
-**Status (2026-12-12): ready to run. No results yet.** The grid has not run at full scale. The end-to-end check ran 18 jobs at reduced settings: 2 demos, 50 training steps, 1 eval episode of 20 steps.
+**Status (2026-12-12): first grid stopped, demos changed, two-cell check pending.** The first grid reached 1 success in 190 eval episodes (38 of 48 cells). Its scores say nothing about the sensors, for the reason below.
+
+## Why the first grid failed
+
+The expert read the T pose from the simulator and flew over the T in the first 4 or so control steps. The wrist camera did not show the T until about step 30–50, when the hand was already lined up.
+
+- **The policies ignored the T.** Where the hand came down, its position moved 0.00 mm (ACT, 7 cells) and 0.01 mm (Diffusion, 11 cells) per 1 mm of T start offset. The demos moved 0.96 mm.
+- **9 of 16 ACT cells skipped the opening move,** on their own training demos too. Actions were the whole remaining distance (up to 0.68 m), and the large values filled about 4 of 155 steps.
+
+Changes: the hand starts behind the T with the T and the goal in the wrist image (`task.start_view`), with ±2 cm and ±0.1 rad of hand jitter; expert translations are at most 5 cm per action; collect adds sideways shoves during the approach (`collect.disturb_m`), and the label stays the expert's action. The expert succeeded in 20 of 20 physics-only episodes with these settings. `scripts/experiments/follow_check.py <run>` measures whether the hand follows the T.
 
 ## Design
 
@@ -12,7 +21,7 @@ The grid is 3 policies × 8 conditions × 2 sensor versions = 48 cells, in kitch
 - **Policies.** ACT and Diffusion Policy are faithful ports with a ResNet-18 stem per sensor, trained from scratch. SmolVLA gets one camera per image sensor. Its SigLIP encoder is trainable for every condition. If that runs out of memory, it is frozen for every condition, and the run records that.
 - **Conditions.** `s0_rgb`, `stokes`, `stereo`, `imu`, `itof`, `events`, `stereo_imu`, `all`.
 - **Versions.** Physical: Mitsuba renders at 32 spp, VisionSIM iToF, events and IMU, and a camera noise model. Fast: 1 spp renders and idealized sensors. Both feed the same policy input layout.
-- **Data.** 20 successful expert demos, each 155 control steps at 20 Hz. Start jitter is ±2 cm in xy and ±0.17 rad in yaw, seeded.
+- **Data.** 20 successful expert demos, each 125 control steps at 20 Hz. T start jitter is ±2 cm in xy and ±0.17 rad in yaw, seeded.
 - **Training.** 12 500 steps at batch 8 for every policy.
 - **Eval.** 5 episodes per cell in synchronous mode. Eval seeds are offset by 10 000 from collect seeds.
 - **Success.** The T covers at least 80 % of the goal outline at the last step.

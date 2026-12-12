@@ -36,12 +36,14 @@ def collect_episode(
     session: SensorSession | None = None,
     policy=None,
     expert=None,
+    disturb=None,
 ) -> tuple[list[dict], dict]:
     """Expert-driven rollout with both sensor stacks measured at every step.
 
     ``policy(packet, pair)`` is called and timed but its action is only logged;
     ``expert(packet)`` (the task's scripted demonstrator, ``scripted_push`` by
     default) drives the arm and is stored as the ``label`` for training.
+    ``disturb(step, packet, action)`` may change the executed action; the label stays the expert's.
     """
     del version
     if session is None:
@@ -65,7 +67,8 @@ def collect_episode(
         proposed = clip_policy_action(policy(packet, pair))
         policy_seconds = time.perf_counter() - started
         # The arm follows the push. The untrained network does not aim at the T.
-        action = clip_policy_action((expert or scripted_push)(packet))
+        label = clip_policy_action((expert or scripted_push)(packet))
+        action = label if disturb is None else clip_policy_action(disturb(_step, packet, label))
         event_line(
             "policy_action",
             snapshot_id=packet["snapshot_id"],
@@ -98,7 +101,7 @@ def collect_episode(
                 "next_physics_step": nxt["physics_step"],
                 "state": packet["state"].tolist(),
                 "action": action.tolist(),
-                "label": action.tolist(),
+                "label": label.tolist(),
                 "t_position": packet["t_position"].tolist(),
                 "next_t_position": nxt["t_position"].tolist(),
                 "t_yaw": float(packet["t_yaw"]),

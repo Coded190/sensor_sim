@@ -67,9 +67,13 @@ class FakeFrankaEnv:
         goal_yaw: float = 0.0,
         start_jitter_xy_m: float = 0.0,
         start_jitter_yaw_rad: float = 0.0,
+        hand_jitter_xyz_m: float = 0.0,
+        hand_jitter_yaw_rad: float = 0.0,
     ) -> None:
         self.start_jitter_xy_m = float(start_jitter_xy_m)
         self.start_jitter_yaw_rad = float(start_jitter_yaw_rad)
+        self.hand_jitter_xyz_m = float(hand_jitter_xyz_m)
+        self.hand_jitter_yaw_rad = float(hand_jitter_yaw_rad)
         self.goal = np.zeros(3, dtype=np.float64) if goal is None else np.asarray(goal, dtype=np.float64)
         self.goal_yaw = float(goal_yaw)
         self.base = np.eye(4, dtype=np.float64) if base is None else np.asarray(base, dtype=np.float64)
@@ -84,7 +88,11 @@ class FakeFrankaEnv:
         self.seed = int(seed)
         self.physics_step = 0
         self.control_step = 0
-        self.joints = self._joints0.copy()
+        from sensor_sim.sim.start_pose import jittered_joints
+
+        self.joints = jittered_joints(
+            self.model, self._joints0, self.base, self.seed, self.hand_jitter_xyz_m, self.hand_jitter_yaw_rad
+        )
         self.gripper = 0.0
         self.hand = hand_pose(self.model, self.joints, self.base)
         if self._t0 is None:

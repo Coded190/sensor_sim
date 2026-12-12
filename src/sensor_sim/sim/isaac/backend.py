@@ -110,9 +110,13 @@ class IsaacFrankaEnv:
         gripper: float = 0.0,
         start_jitter_xy_m: float = 0.0,
         start_jitter_yaw_rad: float = 0.0,
+        hand_jitter_xyz_m: float = 0.0,
+        hand_jitter_yaw_rad: float = 0.0,
     ) -> None:
         self.start_jitter_xy_m = float(start_jitter_xy_m)
         self.start_jitter_yaw_rad = float(start_jitter_yaw_rad)
+        self.hand_jitter_xyz_m = float(hand_jitter_xyz_m)
+        self.hand_jitter_yaw_rad = float(hand_jitter_yaw_rad)
         self.goal = np.asarray(goal, dtype=np.float64)
         self.goal_yaw = float(goal_yaw)
         self.base = np.asarray(base, dtype=np.float64)
@@ -144,6 +148,7 @@ class IsaacFrankaEnv:
         self._finger_contacts = []
         self._torch = None
         self.physics_step = 0
+        self._start_joints = self._joints0.copy()  # this episode's start, with the hand jitter
         self.joints = self._joints0.copy()
         # Inverse kinematics follows this vector. Measured joints sag under the
         # drive, and seeding the next piece from that sag walked the arm into
@@ -568,7 +573,7 @@ class IsaacFrankaEnv:
     def _settle_spawn(self) -> None:
         """Hold the start pose while the T rests on the support."""
         fingers = finger_targets(self._gripper0)
-        values = np.concatenate([self._joints0, fingers])
+        values = np.concatenate([self._start_joints, fingers])
         tensor = self._torch.tensor(values, dtype=self._torch.float32).view(1, -1)
         for tick in range(SETTLE_TICKS):
             self._hold_target(tensor, place=True)
@@ -635,6 +640,7 @@ class IsaacFrankaEnv:
     def reset(self, seed: int) -> dict:
         """Restart at the authored pose, with the T start jittered by ``seed`` (see ``jittered_start``)."""
         from sensor_sim.sim.base import jittered_start
+        from sensor_sim.sim.start_pose import jittered_joints
 
         if self._sim is None:
             raise ClosedLoopError("reason=isaac_unavailable")
@@ -670,7 +676,10 @@ class IsaacFrankaEnv:
         )
         self._contacted = False
         self._seat_robot_base()
-        self._write_joints(self._joints0, self._gripper0)
+        self._start_joints = jittered_joints(
+            self.model, self._joints0, self.base, seed, self.hand_jitter_xyz_m, self.hand_jitter_yaw_rad
+        )
+        self._write_joints(self._start_joints, self._gripper0)
         self._settle_spawn()
         self.hand = hand_pose(self.model, self.joints, self.base)
         self.poses = [self.hand.copy()]
