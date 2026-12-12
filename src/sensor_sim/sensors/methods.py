@@ -1,7 +1,9 @@
 """Fast and physical place_t sensors.
 
-Physical RGB is a plain path-traced render of the wrist view. Physical
-polarization is a Mitsuba Stokes render. Physical stereo is two camera renders.
+Physical RGB is a path-traced render of the wrist view read through a
+Poisson-Gaussian camera model (``camera_noise``). Physical polarization is a
+Mitsuba Stokes render. Physical stereo is two camera renders through the same
+camera model.
 Physical iToF reads depth and albedo from the RGB render and calls VisionSIM;
 events and IMU are VisionSIM calls too. ``FAST`` names are the cheaper
 simulator of that same sensor. docs/sensors.md lists each method and its source."""
@@ -11,9 +13,9 @@ from __future__ import annotations
 import numpy as np
 
 PHYSICAL = {
-    "rgb": "mitsuba_path_rgb",
+    "rgb": "mitsuba_path_rgb_noisy",
     "polarization": "mitsuba_stokes",
-    "stereo": "mitsuba_stereo_pair",
+    "stereo": "mitsuba_stereo_pair_noisy",
     "itof": "visionsim_simulate_measurements",
     "events": "visionsim_generate_events",
     "imu": "visionsim_emulate_imu",

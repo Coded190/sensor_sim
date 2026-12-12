@@ -25,7 +25,7 @@ class _Session:
     def __init__(self):
         self.episodes = 0
 
-    def begin_episode(self):
+    def begin_episode(self, seed=0):
         self.episodes += 1
 
 

@@ -79,9 +79,8 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
     for attempt in range(attempts if require else wanted):
         if len(kept_images) == wanted:
             break
-        if attempt:
-            session.begin_episode()
         seed = config.seed + attempt
+        session.begin_episode(seed)
         rows, images = collect_episode(
             env,
             version="physical",
@@ -288,7 +287,7 @@ def _smoke(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBac
         and physical_defs["imu"] == "visionsim_emulate_imu"
         and physical_defs["itof"] == "visionsim_simulate_measurements"
         and physical_defs["events"] == "visionsim_generate_events"
-        and physical_defs["stereo"] == "mitsuba_stereo_pair"
+        and physical_defs["stereo"] == "mitsuba_stereo_pair_noisy"
         and int(images["physical_itof"].shape[1]) == 4
         and int(images["physical_events_packet"].shape[-1]) == 4
         and abs(float(report["stereo_baseline_m"]) - 0.065) < 1e-6

@@ -10,6 +10,7 @@ import numpy as np
 from sensor_sim.envs.timing import CONTROL_TICKS, PHYSICS_DT
 from sensor_sim.errors import ClosedLoopError
 from sensor_sim.sensors.base import Sensor
+from sensor_sim.sensors.camera_noise import CameraNoise
 from sensor_sim.sensors.emulated import _visionsim, visionsim_itof
 from sensor_sim.sensors.measurements import finalize_pair, freeze_packet, grab_jobs, job_frames, release_sensors
 from sensor_sim.utils.events import event_line
@@ -348,6 +349,7 @@ class SensorSession:
         self.events = self._live_events if events is None else events
         self.imu = self._live_imu if imu is None else imu
         self.luma: list[np.ndarray] = []
+        self.camera = CameraNoise()
         self._emulator = None
         self._bias_acc = None
         self._bias_gyro = None
@@ -360,8 +362,12 @@ class SensorSession:
         if close is not None:
             close()
 
-    def begin_episode(self) -> None:
-        """Drop the event clock and the IMU bias. Each episode starts at time 0."""
+    def begin_episode(self, seed: int = 0) -> None:
+        """Drop the event clock, the IMU bias and the camera exposure. Each episode starts at time 0.
+
+        ``seed`` seeds the camera noise of this episode.
+        """
+        self.camera.begin_episode(seed)
         self._emulator = None
         self._bias_acc = None
         self._bias_gyro = None

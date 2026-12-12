@@ -27,11 +27,11 @@ The event renders keep a fixed seed. Fresh Monte Carlo noise in every frame look
 
 | Sensor | Version | Method (`definition`) | What it computes | Reference | Status |
 |---|---|---|---|---|---|
-| RGB | physical | `mitsuba_path_rgb` | 32 spp path-traced radiance, linear, no denoise, no camera noise | — | Changed 2026-12-11. Before, RGB was the RGB channels of the denoised Stokes render, so it was charged that whole render |
+| RGB | physical | `mitsuba_path_rgb_noisy` | 32 spp path-traced radiance, linear, no denoise, read through the camera model below | Poisson–Gaussian sensor model (EMVA 1288) | Changed 2026-12-11. Before, RGB was the RGB channels of the denoised Stokes render, so it was charged that whole render. Camera noise added 2026-12-11; the old name `mitsuba_path_rgb` is the clean render |
 | RGB | fast | `spp1_path_rgb` | 1 spp path-traced radiance | — | Correct as a cheap approximation |
 | Polarization | physical | `mitsuba_stokes` | Spectral polarized path tracing; S0–S3 from the Stokes integrator; OptiX denoises RGB and S0 | Mitsuba 3 polarized rendering | Method correct; see the open issues on materials and S3 |
 | Polarization | fast | `fresnel_diffuse_from_normals` | S0 = mean RGB. DoLP from the diffuse Fresnel model at the view angle (index 1.5). AoLP = the normal projected onto the image. S3 = 0 | Atkinson & Hancock 2006 | Fixed 2026-12-11. Before, S1 and S2 were horizontal and vertical luma gradients, an edge image with no polarization physics |
-| Stereo | physical | `mitsuba_stereo_pair` | Two 32 spp renders with a 65 mm baseline and separate seeds | — | Correct (raw stereo images, no matching) |
+| Stereo | physical | `mitsuba_stereo_pair_noisy` | Two 32 spp renders with a 65 mm baseline and separate seeds, each eye read through the camera model below | Poisson–Gaussian sensor model (EMVA 1288) | Correct (raw stereo images, no matching). Camera noise added 2026-12-11; the old name `mitsuba_stereo_pair` is the clean pair |
 | Stereo | fast | `spp1_stereo_pair` | The same pair at 1 spp | — | Correct |
 | iToF | physical | `visionsim_simulate_measurements` | Depth and albedo from the `rgb` render go into VisionSIM: a 20 MHz continuous-wave sinusoid, 4 taps at 0°/90°/180°/270°, 1/d² falloff, ambient 0.05. The phase is decoded by least squares (`decode_sinusoid`) | Gupta et al. 2018; standard 4-phase CW-ToF | Fixed 2026-12-11. The old codes (constant modulation, one-hot references) gave 4 identical taps, so the decoded phase was 0 at every pixel. Decoded depth now matches the render within 0.035 mm median (measured, kitchen1) |
 | iToF | fast | `idealized_depth` | Rendered depth; phase = 2fd/c mod 1 | — | Correct as an ideal (noise-free, no multipath) sensor |
@@ -40,13 +40,28 @@ The event renders keep a fixed seed. Fresh Monte Carlo noise in every frame look
 | IMU | physical | `visionsim_emulate_imu` | Specific force (gravity included) and angular velocity in the hand frame from the pose history, plus white noise and random-walk bias (Leutenegger et al. noise parameters) | Crassidis 2006; Forster et al. 2015 | Correct |
 | IMU | fast | `ideal_kinematics_quantized` | Noise-free specific force `R^T (a − g)` and angular velocity from the last three poses, rounded to 0.05 | Groves; same frame as VisionSIM | Fixed 2026-12-11. Before, it was world-frame acceleration with no gravity and zero angular velocity, so it disagreed with the physical IMU by about 9.8 m/s² |
 
+## Camera model (physical RGB and stereo)
+
+`sensors/camera_noise.py` reads each physical RGB and stereo film as a small global-shutter wrist camera would. The parameters are assumed typical values, not measured on a specific sensor.
+
+| Stage | Value |
+|---|---|
+| Full well | 10,000 e⁻ |
+| Read noise | 2 e⁻ RMS, Gaussian |
+| Shot noise | Poisson in electrons |
+| ADC | 10 bit across the full well, clipped at saturation |
+| Exposure | Fixed per episode from its first RGB frame: the 99th-percentile luminance (Rec. 709 weights) maps to 80 % of full well. Both stereo eyes share it |
+| Seed | `SeedSequence([episode seed, physics step, eye])` with eye 0 = RGB, 1 = left, 2 = right |
+
+The output is converted back to radiance units, so downstream tensors keep their scale. Polarization, iToF and events read their own clean renders. Fast RGB and stereo have no camera noise: they stay the ideal sensor.
+
 ## Open issues (not changed)
 
 These limit how far the physical results can be trusted. Each one changes what the policy sees, so each needs its own decision.
 
 1. **kitchen1 has almost no polarizing surfaces.** The bundle has one material for the whole room, tagged `polarization_class: diffuse`, which maps to Mitsuba's depolarizing `diffuse` BSDF. The arm is `diffuse` too. On three snapshots the physical DoLP was 0 at the median; only the copper T polarizes. The repo's own `classify_surface` would choose `pplastic` (roughness 0.5). Fix: re-export the bundle with per-surface materials, or classify the room as `pplastic`. The render cost has to be measured again afterwards.
 2. **Physical polarization reports S3.** Division-of-focal-plane polarization cameras such as the Sony IMX250MZR have only linear analyzers (0°, 45°, 90°, 135°) and cannot measure S3. Fix: emulate the four analyzer images (`I_θ = ½(S0 + S1 cos 2θ + S2 sin 2θ)`), their mosaic and their noise, then recover S0–S2 and set S3 to 0.
-3. **No camera noise model for RGB and stereo.** The physical images are linear radiance with Monte Carlo noise, which is not sensor noise. Fix: denoise, then apply VisionSIM `emulate_rgb_from_sequence` (Poisson shot noise, read noise, 12-bit quantization, sRGB). That needs an assumed exposure (full well vs. radiance).
+3. **The camera model has no sRGB tone curve, demosaicing or lens effects.** Physical RGB and stereo now carry shot noise, read noise, saturation and 10-bit quantization (see Camera model). The policy still reads linear radiance, and the Monte Carlo noise of the 32 spp render sits under the sensor noise. The polarization camera has no sensor noise yet.
 4. **v2e gets one frame per snapshot.** v2e expects frames about 1 ms apart, or interpolated frames; its 30 Hz photoreceptor filter warns when the gap is 50–200 ms. Event timestamps within a snapshot are therefore coarse, and the 5 Hz default shot noise adds about 0.25 events per pixel per 50 ms. Fix: interpolate sub-frames in log intensity between renders. This costs more time per snapshot.
 5. **iToF taps have no noise and no multipath.** VisionSIM's `simulate_measurements` is the direct, noise-free model, and albedo is the visible-light albedo rather than near-infrared reflectance. Fix: Poisson noise on the taps; multipath needs a transient render.
 6. **The iToF policy tensor differs between versions.** Physical sends the 4 normalized taps; fast sends depth. This is for the sensor-encoder phase to settle.

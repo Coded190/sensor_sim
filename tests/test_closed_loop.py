@@ -170,6 +170,37 @@ def test_physical_measurements_come_from_the_wrist_film():
     assert measured["itof"]["taps"].shape[0] == 4
 
 
+def test_physical_rgb_and_stereo_read_through_the_camera_model():
+    from sensor_sim.sensors.camera_noise import CameraNoise
+
+    packet = FakeFrankaEnv().packet()
+    film = np.zeros((4, 4, 15), dtype=np.float32)
+    film[:, :, :6] = 0.25
+    products = _bundle(film, np.ones((4, 4)))
+    itof, events, imu = _calls()
+    camera = CameraNoise()
+    camera.begin_episode(3)
+    measured = measurements_from_products(
+        packet, products, itof=itof, events=events, imu_emulate=imu, luma_history=[], camera=camera
+    )
+    assert measured["stereo"]["definition"] == "mitsuba_stereo_pair_noisy"
+    assert camera.e_per_unit is not None
+    assert not np.array_equal(measured["stereo"]["left_rgb"], products["stereo_left"])
+    # iToF keeps reading the clean depth and albedo.
+    clean = _products(packet, distance=np.ones((4, 4)))
+    assert np.array_equal(measured["itof"]["taps"], clean["itof"]["taps"])
+    assert measured["events"]["packet"].shape[1] == 4
+    assert np.linalg.norm(measured["stereo"]["right_origin"] - measured["stereo"]["left_origin"]) == pytest.approx(
+        0.065
+    )
+    assert float(np.max(measured["policy"]["images"]["rgb"])) > 0.0
+    zeros = np.zeros((4, 4, 15), dtype=np.float32)
+    itof, events, imu = _calls()
+    with pytest.raises(ClosedLoopError, match="zero_image"):
+        measurements_from_products(
+            packet, _bundle(zeros, np.ones((4, 4))), itof=itof, events=events, imu_emulate=imu, luma_history=[]
+        )
+
 
 def test_panda_mesh_and_depth_aov_are_the_physical_arm():
     import inspect

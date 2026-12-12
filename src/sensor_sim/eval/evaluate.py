@@ -114,7 +114,7 @@ def _evaluate(
     for episode in range(int(config.eval.episodes)):
         env.reset(config.seed + episode)
         policy.reset()
-        session.begin_episode()
+        session.begin_episode(config.seed + episode)
         stream = SensorStream(session, versions=("fast", "physical"))
         queue: deque[np.ndarray] = deque()
         sensor_seconds = []

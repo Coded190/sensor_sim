@@ -215,11 +215,22 @@ def job_frames(name: str) -> tuple[str, str, str]:
 
 
 def measurements_from_products(
-    packet: dict, products: dict, *, itof, events, imu_emulate, luma_history: list, clock: dict | None = None
+    packet: dict,
+    products: dict,
+    *,
+    itof,
+    events,
+    imu_emulate,
+    luma_history: list,
+    clock: dict | None = None,
+    camera=None,
 ) -> dict:
-    """Physical sensors. RGB is a plain render; polarization is the Stokes render; iToF reads
-    depth and albedo from the RGB render; stereo and events have their own renders.
+    """Physical sensors. RGB is a render read through ``camera``; polarization is the Stokes
+    render; iToF reads depth and albedo from the RGB render; stereo has its own renders,
+    read through ``camera``; events have their own render.
 
+    ``camera(image, physics_step, eye)`` is the camera noise model (``CameraNoise``).
+    Without it RGB and stereo stay clean renders and their definitions drop ``_noisy``.
     ``clock``, when given, receives the encode seconds of each sensor (and ``pack``,
     the resize into policy tensors).
     """
@@ -236,6 +247,16 @@ def measurements_from_products(
     _t_start, t_end, common = _interval(packet)
     if itof is None or events is None or imu_emulate is None:
         raise ClosedLoopError("reason=visionsim_missing")
+    rgb_definition, stereo_definition = PHYSICAL["rgb"], PHYSICAL["stereo"]
+    if camera is not None:
+        with _stage(clock, "physical", "camera_noise"):
+            step = int(packet["physics_step"])
+            rgb = np.asarray(camera(rgb, step, "rgb"), dtype=np.float64)
+            left_rgb = camera(left_rgb, step, "left")
+            right_rgb = camera(right_rgb, step, "right")
+    else:
+        rgb_definition = rgb_definition.removesuffix("_noisy")
+        stereo_definition = stereo_definition.removesuffix("_noisy")
     with _stage(clock, "physical", "polarization"):
         stokes = stokes_from_film(film, CHANNEL_NAMES)
         dolp, aolp = linear_polarization(stokes)
@@ -263,7 +284,7 @@ def measurements_from_products(
                 "right_rgb": right_rgb,
                 "left_origin": left_origin,
                 "right_origin": right_origin,
-                "definition": PHYSICAL["stereo"],
+                "definition": stereo_definition,
             }
         ),
         "itof": item(
@@ -293,9 +314,9 @@ def measurements_from_products(
         "sensor_measure",
         source="independent",
         snapshot_id=packet["snapshot_id"],
-        rgb="mitsuba_path_rgb",
+        rgb=rgb_definition,
         polarization="mitsuba_stokes",
-        stereo="mitsuba_stereo_pair",
+        stereo=stereo_definition,
         itof="visionsim.emulate.itof.simulation.simulate_measurements",
         events="visionsim.emulate.dvs.v2e.emulator.EventEmulator.generate_events",
         imu="visionsim.emulate.imu.emulate_imu",
@@ -442,6 +463,7 @@ def paired_from_products(
     imu_emulate,
     luma_history: list,
     versions: tuple[str, ...] = ("fast", "physical"),
+    camera=None,
 ) -> dict:
     """One Isaac state. Fast and physical are separate simulator calls of that state."""
     view = wrist_view(packet)
@@ -465,6 +487,7 @@ def paired_from_products(
             imu_emulate=imu_emulate,
             luma_history=luma_history,
             clock=physical_clock,
+            camera=camera,
         )
         physical_encode_s = time.perf_counter() - started
         physical["view"] = view
@@ -625,6 +648,7 @@ def finalize_pair(
         imu_emulate=session.imu,
         luma_history=session.luma,
         versions=versions,
+        camera=session.camera,
     )
     # Film grabs only — encode (IMU/taps/events) is added after these sums.
     render_s = sum(value for name, value in seconds.items() if not str(name).startswith("fast_"))
