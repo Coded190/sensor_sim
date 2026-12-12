@@ -68,10 +68,33 @@ def load_setup_tee(root: Path, scene: str) -> dict:
     }
 
 
+def signed_volume(vertices: np.ndarray, faces: list[list[int]]) -> float:
+    """Volume enclosed by a closed mesh; negative when its faces wind inward."""
+    points = np.asarray(vertices, dtype=np.float64)
+    total = 0.0
+    for face in faces:
+        for second, third in zip(face[1:-1], face[2:], strict=True):
+            total += float(np.dot(points[face[0]], np.cross(points[second], points[third])))
+    return total / 6.0
+
+
+def outward_faces(vertices: np.ndarray, faces: list[list[int]]) -> list[list[int]]:
+    """Faces wound counter-clockwise seen from outside, which Mitsuba's one-sided BSDFs need.
+
+    The tracked ``tee.obj`` files were built with inward winding, so Mitsuba
+    returned zero radiance from every face and the T rendered black.
+    """
+    if signed_volume(vertices, faces) < 0.0:
+        return [list(reversed(face)) for face in faces]
+    return [list(face) for face in faces]
+
+
 def write_centered_obj(tee: dict, path: Path) -> Path:
-    """Write the centered mesh so Mitsuba loads the same vertices Isaac spawns."""
-    lines = [f"v {row[0]:.8g} {row[1]:.8g} {row[2]:.8g}" for row in np.asarray(tee["vertices"])]
-    lines.extend("f " + " ".join(str(int(index) + 1) for index in face) for face in tee["faces"])
+    """Write the centered mesh, wound outward, so Mitsuba loads the same vertices Isaac spawns."""
+    vertices = np.asarray(tee["vertices"])
+    lines = [f"v {row[0]:.8g} {row[1]:.8g} {row[2]:.8g}" for row in vertices]
+    faces = outward_faces(vertices, tee["faces"])
+    lines.extend("f " + " ".join(str(int(index) + 1) for index in face) for face in faces)
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text("\n".join(lines) + "\n", encoding="utf-8")

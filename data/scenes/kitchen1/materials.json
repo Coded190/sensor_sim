@@ -1,0 +1,25 @@
+{
+  "_doc": "BSDF overrides applied by sensors/mitsuba/backend.py scene_materials. The bundle tags the whole room diffuse, which depolarizes. Glossy surfaces a kitchen would have become polarizing plastic; walls and the arm stay matte. roughness r gives a GGX alpha of r^2. room_face_normals flat-shades every room mesh: smooth normals on curved objects made the polarized microfacet BSDFs return NaN.",
+  "room_face_normals": true,
+  "tee": {
+    "type": "conductor",
+    "material": "Cu"
+  },
+  "shapes": {
+    "mesh_27": {
+      "label": "counter top under the T",
+      "bsdf": "pplastic",
+      "roughness": 0.3
+    },
+    "mesh_28": {
+      "label": "tall cabinet fronts",
+      "bsdf": "pplastic",
+      "roughness": 0.4
+    },
+    "mesh_36": {
+      "label": "floor",
+      "bsdf": "pplastic",
+      "roughness": 0.5
+    }
+  }
+}

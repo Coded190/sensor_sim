@@ -70,6 +70,7 @@ class MitsubaWrist:
             render_rgb_products,
             render_wrist_products,
             rgb_integrator,
+            scene_materials,
         )
 
         self.stereo_policy_res = bool(stereo_policy_res)
@@ -80,17 +81,18 @@ class MitsubaWrist:
         enable_distance_aov(self.scene)
         tee = load_setup_tee(data_root(), scene)
         obj = write_centered_obj(tee, cache_root() / "tee" / f"{scene}.obj")
-        install_tee_mesh(self.scene, obj)
+        tee_bsdf = scene_materials(bundle)["tee"]
+        install_tee_mesh(self.scene, obj, tee_bsdf)
         self.rgb_scene = load_kitchen_scene(bundle, bundle / "geometry", [])
-        install_tee_mesh(self.rgb_scene, obj)
+        install_tee_mesh(self.rgb_scene, obj, tee_bsdf)
         # Second RGB scene so parallel stereo can bind left and right without sharing Mitsuba state.
         self.rgb_scene_right = load_kitchen_scene(bundle, bundle / "geometry", [])
-        install_tee_mesh(self.rgb_scene_right, obj)
+        install_tee_mesh(self.rgb_scene_right, obj, tee_bsdf)
         # The fast stack renders at 1 spp. A recorded graph is tied to one spp, so
         # sharing a scene with the physical renders would re-record it at every
         # switch. Each spp gets its own loaded scene and keeps its replay.
         self.rgb_scene_fast = load_kitchen_scene(bundle, bundle / "geometry", [])
-        install_tee_mesh(self.rgb_scene_fast, obj)
+        install_tee_mesh(self.rgb_scene_fast, obj, tee_bsdf)
         room_path = placement_path(scene)
         if room_path.is_file():
             outline = goal_outline(json.loads(room_path.read_text(encoding="utf-8")), tee)

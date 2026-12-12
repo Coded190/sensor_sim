@@ -98,6 +98,85 @@ def enable_reuse_graph(scene: dict, module_file: str) -> bool:
     return True
 
 
+MATERIALS_FILE = "materials.json"
+COPPER = {"type": "conductor", "material": "Cu"}
+
+
+def scene_materials(bundle: Path) -> dict:
+    """``<scene>/materials.json`` next to the bundle: per-instance BSDF overrides and the T's BSDF.
+
+    The bundle tags the whole room ``diffuse``, which depolarizes. The file
+    picks surfaces that a real kitchen would have glossy (counter, cabinets,
+    floor) and makes them polarizing plastic.
+    """
+    path = Path(bundle).parent / MATERIALS_FILE
+    if not path.is_file():
+        return {"shapes": {}, "tee": dict(COPPER), "room_face_normals": False}
+    record = json.loads(path.read_text(encoding="utf-8"))
+    return {
+        "shapes": dict(record.get("shapes") or {}),
+        "tee": dict(record.get("tee") or COPPER),
+        "room_face_normals": bool(record.get("room_face_normals", False)),
+    }
+
+
+def override_bsdf(current: dict, override: dict) -> dict:
+    """The override BSDF, keeping the current diffuse reflectance as the plastic's diffuse layer."""
+    kind = override["bsdf"]
+    if current.get("type") == "normalmap":
+        return {**current, "bsdf": override_bsdf(current["bsdf"], override)}
+    reflectance = current.get("reflectance") or current.get("diffuse_reflectance") or {"type": "rgb", "value": 0.5}
+    alpha = max(float(override.get("roughness", 0.3)), 1e-3) ** 2
+    if kind == "pplastic":
+        return {
+            "type": "pplastic",
+            "diffuse_reflectance": reflectance,
+            "alpha": alpha,
+            "int_ior": float(override.get("ior", 1.5)),
+        }
+    if kind == "roughconductor":
+        return {"type": "roughconductor", "material": override.get("material", "Al"), "alpha": alpha}
+    if kind == "diffuse":
+        return {"type": "diffuse", "reflectance": reflectance}
+    raise MitsubaStepError(f"reason=unknown_material_override bsdf={kind}")
+
+
+def apply_material_overrides(scene: dict, shapes: dict, *, room_face_normals: bool = False) -> list[str]:
+    """Replace the BSDF of each named instance's shape group (or plain shape). Returns the ids changed.
+
+    ``room_face_normals`` flat-shades every room mesh. Smooth vertex normals on
+    curved room objects (kitchen1 ``mesh_1``) scatter paths into configurations
+    where the polarized microfacet BSDFs (``pplastic``, ``roughconductor``)
+    return NaN; ``diffuse`` masks them. With pplastic surfaces in kitchen1 that
+    was NaN radiance on 5-8 % of pixels; flat shading removes it.
+    """
+
+    def mesh_of(shape_id: str) -> dict:
+        node = scene.get(shape_id)
+        if not isinstance(node, dict):
+            raise MitsubaStepError(f"reason=material_override_missing shape={shape_id}")
+        if node.get("type") == "instance":
+            return scene[node["shapegroup"]["id"]]["mesh"]
+        return node
+
+    if room_face_normals:
+        for key, node in scene.items():
+            if isinstance(node, dict) and node.get("type") == "shapegroup" and key.endswith("_room"):
+                node["mesh"]["face_normals"] = True
+    changed = []
+    for shape_id, override in shapes.items():
+        mesh = mesh_of(shape_id)
+        if "bsdf" in override:
+            mesh["bsdf"] = override_bsdf(mesh.get("bsdf") or {}, override)
+        if "face_normals" in override:
+            mesh["face_normals"] = bool(override["face_normals"])
+        changed.append(shape_id)
+    LOGGER.info(
+        f"event=material_overrides shapes={','.join(changed) or 'none'} room_face_normals={int(room_face_normals)}"
+    )
+    return changed
+
+
 def load_kitchen_scene(bundle: Path, geometry_dir: Path, link_names: list[str]) -> dict:
     """Build the kitchen dict once and add the arm meshes, the ceiling panel, and the T."""
     import mitsuba as mi
@@ -114,6 +193,8 @@ def load_kitchen_scene(bundle: Path, geometry_dir: Path, link_names: list[str]) 
         scene = build_scene_dict(manifest, bundle, Path(geometry_dir), variant=VARIANT, recorded_unbound=unbound)
     except Exception as exc:
         raise MitsubaStepError(f"reason=mitsuba_load_failed detail={exc}") from exc
+    materials = scene_materials(bundle)
+    apply_material_overrides(scene, materials["shapes"], room_face_normals=materials["room_face_normals"])
     ensure_dynamic(scene, link_names, model=load_urdf(PANDA_URDF), urdf_path=PANDA_URDF)
     add_ceiling_panel(scene)
     enable_reuse_graph(scene, mi.__file__)
@@ -470,14 +551,13 @@ def _write_arm(
             scene[key]["to_world"] = mi.ScalarTransform4f(matrix)
 
 
-def install_tee_mesh(scene: dict, obj_path: Path) -> None:
-    """Replace the T cubes with one instance of the centered setup mesh."""
+def install_tee_mesh(scene: dict, obj_path: Path, bsdf: dict | None = None) -> None:
+    """Replace the T cubes with one instance of the centered setup mesh (copper unless ``bsdf``)."""
     import mitsuba as mi
 
-    copper = {"type": "conductor", "material": "Cu"}
     scene["grp_dyn_t_stem"] = {
         "type": "shapegroup",
-        "mesh": {"type": "obj", "filename": str(obj_path), "face_normals": True, "bsdf": copper},
+        "mesh": {"type": "obj", "filename": str(obj_path), "face_normals": True, "bsdf": dict(bsdf or COPPER)},
     }
     scene["dyn_t_stem"] = {
         "type": "instance",

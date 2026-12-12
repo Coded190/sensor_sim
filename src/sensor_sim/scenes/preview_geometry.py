@@ -209,19 +209,20 @@ def _box(width: float, depth: float, height: float) -> np.ndarray:
         ],
         dtype=np.float64,
     )
+    # Counter-clockwise seen from outside, so normals point out.
     faces = (
-        (0, 1, 2),
-        (0, 2, 3),
-        (4, 6, 5),
-        (4, 7, 6),
-        (0, 4, 5),
-        (0, 5, 1),
-        (1, 5, 6),
-        (1, 6, 2),
-        (2, 6, 7),
-        (2, 7, 3),
-        (3, 7, 4),
-        (3, 4, 0),
+        (0, 2, 1),
+        (0, 3, 2),
+        (4, 5, 6),
+        (4, 6, 7),
+        (0, 5, 4),
+        (0, 1, 5),
+        (1, 6, 5),
+        (1, 2, 6),
+        (2, 7, 6),
+        (2, 3, 7),
+        (3, 4, 7),
+        (3, 0, 4),
     )
     return np.vstack([corners[list(face)] for face in faces])
 
