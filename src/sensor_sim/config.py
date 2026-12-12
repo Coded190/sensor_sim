@@ -46,6 +46,9 @@ class SensorConfig:
     renderer: str = "mitsuba"
     extra: tuple[str, ...] = ()
     spp: int = 32  # samples per pixel for physical renders; smoke runs use 1
+    # Film width and height of every wrist camera (fast and physical). The
+    # policy reads 128 x 128; an integer multiple is box-averaged down to it.
+    film_px: int = 512
     # Opt-in render speed-ups for the stereo pair (off in the reference runs).
     stereo_parallel: bool = False
     stereo_policy_res: bool = False

@@ -53,6 +53,8 @@ The event renders keep a fixed seed. Fresh Monte Carlo noise in every frame look
 | Exposure | Fixed per episode from its first RGB frame: the 99th-percentile luminance (Rec. 709 weights) maps to 80 % of full well. Both stereo eyes share it |
 | Seed | `SeedSequence([episode seed, physics step, eye])` with eye 0 = RGB, 1 = left, 2 = right |
 
+The event emulator and the IMU are seeded per episode too, from `SeedSequence([episode seed, 3])` and `SeedSequence([episode seed, 2])`. v2e applies its seed through NumPy's global `np.random.seed`, so its noise replays only while nothing else draws from the global generator between its calls.
+
 The output is converted back to radiance units, so downstream tensors keep their scale. Polarization, iToF and events read their own clean renders. Fast RGB and stereo have no camera noise: they stay the ideal sensor.
 
 ## Open issues (not changed)

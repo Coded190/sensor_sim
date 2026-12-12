@@ -56,6 +56,7 @@ class MitsubaWrist:
         seed: int = 0,
         stereo_policy_res: bool = False,
         stereo_shared_film: bool = False,
+        film_px: int | None = None,
     ) -> None:
         from sensor_sim.scenes.bundle import bundle_dir, write_triangle_ply
         from sensor_sim.scenes.goal_outline import GOAL_OUTLINE_COLOR, goal_outline
@@ -73,6 +74,7 @@ class MitsubaWrist:
 
         self.stereo_policy_res = bool(stereo_policy_res)
         self.stereo_shared_film = bool(stereo_shared_film)
+        self.film_px = None if film_px is None else int(film_px)
         bundle = bundle_dir(data_root(), scene)
         self.scene = load_kitchen_scene(bundle, bundle / "geometry", [])
         enable_distance_aov(self.scene)
@@ -174,7 +176,12 @@ class MitsubaWrist:
                 "origin_m": (np.asarray(camera_pose["origin_m"], dtype=np.float64) + shift).tolist(),
                 "target_m": (np.asarray(camera_pose["target_m"], dtype=np.float64) + shift).tolist(),
             }
-        if camera != "polarization" and self.stereo_policy_res:
+        if self.film_px is not None:
+            # Every wrist camera, fast and physical, renders the same film size.
+            wrist = dict(payload["wrist_camera"])
+            wrist["width"] = wrist["height"] = self.film_px
+            payload["wrist_camera"] = wrist
+        elif camera != "polarization" and self.stereo_policy_res:
             wrist = dict(payload["wrist_camera"])
             wrist["width"] = int(POLICY_IMAGE)
             wrist["height"] = int(POLICY_IMAGE)
@@ -233,5 +240,6 @@ def build_session(scene: str, *, spp: int, sensors, seed: int = 0, frames_dir: P
         seed=seed,
         stereo_policy_res=sensors.stereo_policy_res,
         stereo_shared_film=sensors.stereo_shared_film,
+        film_px=sensors.film_px,
     )
     return SensorSession(wrist, spp=spp, stereo_parallel=sensors.stereo_parallel)

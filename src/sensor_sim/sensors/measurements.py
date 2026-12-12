@@ -98,16 +98,28 @@ def require_policy_rgb(rgb: np.ndarray, *, allow_dark: bool = False) -> None:
             raise ClosedLoopError("reason=zero_image")
 
 
+def _resize_chw(array: np.ndarray, size: int) -> np.ndarray:
+    """C×H×W to C×size×size. An integer multiple is box-averaged; anything else is nearest-index.
+
+    Nearest-index on a 512 film kept 1 pixel in 16, which aliases edges and
+    keeps the full per-pixel render noise. Box averaging uses every pixel.
+    """
+    channels, height, width = array.shape
+    if height % size == 0 and width % size == 0:
+        fy, fx = height // size, width // size
+        return array.reshape(channels, size, fy, size, fx).mean(axis=(2, 4))
+    rows = np.linspace(0, height - 1, size).astype(np.int64)
+    cols = np.linspace(0, width - 1, size).astype(np.int64)
+    return array[:, rows][:, :, cols]
+
+
 def _fit_chw(image: np.ndarray, size: int = POLICY_IMAGE) -> np.ndarray:
     """Resize H×W×C or H×W to C×size×size float32."""
     array = np.asarray(image, dtype=np.float64)
     if array.ndim == 2:
         array = np.repeat(array[..., None], 3, axis=-1)
-    height, width = array.shape[:2]
-    rows = np.linspace(0, height - 1, size).astype(np.int64)
-    cols = np.linspace(0, width - 1, size).astype(np.int64)
-    fitted = np.ascontiguousarray(array[rows][:, cols])
-    return np.transpose(fitted, (2, 0, 1)).astype(np.float32)
+    fitted = _resize_chw(np.transpose(array, (2, 0, 1)), size)
+    return np.ascontiguousarray(fitted).astype(np.float32)
 
 
 def _fit_map(image: np.ndarray, size: int = POLICY_IMAGE) -> np.ndarray:
@@ -117,10 +129,7 @@ def _fit_map(image: np.ndarray, size: int = POLICY_IMAGE) -> np.ndarray:
         array = array[None, ...]
     elif array.shape[-1] in (1, 3, 4) and array.shape[0] not in (1, 3, 4):
         array = np.transpose(array, (2, 0, 1))
-    _channels, height, width = array.shape
-    rows = np.linspace(0, height - 1, size).astype(np.int64)
-    cols = np.linspace(0, width - 1, size).astype(np.int64)
-    return np.ascontiguousarray(array[:, rows][:, :, cols]).astype(np.float32)
+    return np.ascontiguousarray(_resize_chw(array, size)).astype(np.float32)
 
 
 def _stamp_policy(measurements: dict, rgb: np.ndarray, *, allow_dark: bool = False) -> None:

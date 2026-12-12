@@ -247,6 +247,7 @@ def test_event_renders_keep_one_seed_and_other_cameras_change_it():
     wrist.scene, wrist.rgb_scene, wrist.rgb_scene_right, wrist.rgb_scene_fast = {}, {}, {}, {}
     wrist.spp, wrist.seed, wrist._closed = 32, 7, False
     wrist.stereo_policy_res = wrist.stereo_shared_film = False
+    wrist.film_px = None
     wrist._force_eye, wrist._last_rgb_snapshot = threading.local(), {}
     wrist.apply = lambda *_args: None
     wrist.render_rgb = lambda _scene, _spp, seed: seed

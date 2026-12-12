@@ -335,6 +335,12 @@ class SensorStream:
         self._start(pending)
 
 
+# Second entries of the per-episode SeedSequence for each noisy emulator.
+# The camera model uses its own (seed, physics step, eye) sequence.
+IMU_STREAM = 2
+EVENT_STREAM = 3
+
+
 class SensorSession:
     """Independent sensor renders. ``render(packet, camera, spp, offset)`` is one simulator call."""
 
@@ -350,6 +356,8 @@ class SensorSession:
         self.imu = self._live_imu if imu is None else imu
         self.luma: list[np.ndarray] = []
         self.camera = CameraNoise()
+        self._seed = 0
+        self._imu_rng = np.random.default_rng(np.random.SeedSequence([0, IMU_STREAM]))
         self._emulator = None
         self._bias_acc = None
         self._bias_gyro = None
@@ -365,9 +373,12 @@ class SensorSession:
     def begin_episode(self, seed: int = 0) -> None:
         """Drop the event clock, the IMU bias and the camera exposure. Each episode starts at time 0.
 
-        ``seed`` seeds the camera noise of this episode.
+        ``seed`` seeds the camera noise, the event emulator and the IMU noise of
+        this episode, each from its own ``SeedSequence([seed, stream])``.
         """
         self.camera.begin_episode(seed)
+        self._seed = int(seed)
+        self._imu_rng = np.random.default_rng(np.random.SeedSequence([self._seed, IMU_STREAM]))
         self._emulator = None
         self._bias_acc = None
         self._bias_gyro = None
@@ -379,7 +390,8 @@ class SensorSession:
             _visionsim()
             from visionsim.emulate.dvs.v2e.emulator import EventEmulator
 
-            self._emulator = EventEmulator()
+            event_seed = int(np.random.SeedSequence([self._seed, EVENT_STREAM]).generate_state(1)[0])
+            self._emulator = EventEmulator(seed=event_seed)
             event_line(
                 "event_emulator",
                 function="visionsim.emulate.dvs.v2e.emulator.EventEmulator.generate_events",
@@ -397,6 +409,7 @@ class SensorSession:
                 dt=float(dt),
                 init_bias_acc=self._bias_acc,
                 init_bias_gyro=self._bias_gyro,
+                rng=self._imu_rng,
             )
         )
         last = readings[-1]

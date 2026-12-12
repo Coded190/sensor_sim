@@ -60,3 +60,28 @@ def test_exposure_is_fixed_by_the_first_frame_until_the_next_episode():
     camera(np.full((16, 16, 3), 0.1), 25, "rgb")
     assert camera.e_per_unit == pytest.approx(fixed * 10.0)
 
+
+def test_session_seeds_the_imu_and_camera_noise_per_episode():
+    from sensor_sim.sensors.stream import SensorSession
+
+    session = SensorSession(render=None)
+    session.begin_episode(5)
+    first = session._imu_rng.standard_normal(3)
+    session.begin_episode(5)
+    assert np.array_equal(first, session._imu_rng.standard_normal(3))
+    assert session.camera.seed == 5 and session.camera.e_per_unit is None
+    session.begin_episode(6)
+    assert not np.array_equal(first, session._imu_rng.standard_normal(3))
+
+
+def test_policy_resize_box_averages_integer_multiples():
+    from sensor_sim.sensors.measurements import _fit_chw, _fit_map
+
+    image = np.random.default_rng(3).uniform(size=(512, 512, 3))
+    fitted = _fit_chw(image)
+    assert fitted.shape == (3, 128, 128)
+    assert float(fitted[1, 5, 7]) == pytest.approx(float(image[20:24, 28:32, 1].mean()), rel=1e-5)
+    taps = np.random.default_rng(4).uniform(size=(4, 256, 256))
+    assert float(_fit_map(taps)[2, 0, 0]) == pytest.approx(float(taps[2, :2, :2].mean()), rel=1e-5)
+    odd = _fit_chw(np.random.default_rng(5).uniform(size=(100, 100, 3)))
+    assert odd.shape == (3, 128, 128)
