@@ -4,7 +4,8 @@
         --scene kitchen1 --out SWEEP.json
 
 Drives the scripted expert in Isaac for one jittered episode and freezes the
-wrist snapshot at ``--snap-steps`` (approach, contact, mid-push, near goal).
+wrist snapshot at ``--snap-steps`` (approach, contact, mid-push, near goal; the
+expert makes contact near step 85 and finishes at 118-132).
 For every film size and spp it renders the physical RGB and Stokes cameras
 with ``--seeds`` render seeds, reduces them to the 128 x 128 policy tensors
 (box average), and compares them with a ``--ref-spp`` render on a 512 film:
@@ -40,7 +41,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--scene", default="kitchen1")
     parser.add_argument("--episode-seed", type=int, default=0)
-    parser.add_argument("--snap-steps", default="30,52,75,95")
+    parser.add_argument("--snap-steps", default="40,85,105,125")
     parser.add_argument("--spps", default="8,16,32,64")
     parser.add_argument("--films", default="128,256,512")
     parser.add_argument("--seeds", type=int, default=3)

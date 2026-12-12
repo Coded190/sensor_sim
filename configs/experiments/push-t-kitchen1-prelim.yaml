@@ -1,0 +1,44 @@
+# Preliminary push-T sensor study in kitchen1: ACT, Diffusion and SmolVLA, each
+# on 8 sensor conditions x fast/physical sensors. Results and the RQ1/RQ2
+# write-up: docs/experiments/kitchen1-push-t-preliminary.md.
+# Omitted keys take the defaults in src/sensor_sim/config.py.
+name: push-t-kitchen1-prelim
+seed: 0
+scenes: [kitchen1]
+
+sim:
+  type: isaac
+robot:
+  type: franka_panda
+task:
+  type: place_t
+  start_jitter_xy_m: 0.02     # uniform per axis, per seed
+  start_jitter_yaw_rad: 0.17  # 10 deg
+sensors:
+  renderer: mitsuba
+  spp: 32        # physical renders; set from the render sweep (Gate 3)
+  film_px: 512   # every wrist camera; box-averaged to the 128 x 128 policy input
+
+policy:
+  type: act
+  condition: all
+  version: physical
+
+collect:
+  # The expert finished in 118-132 control steps in 20 of 20 physics-only
+  # episodes (expert_probe.py, seeds 0-19); 155 = slowest + 20, rounded up.
+  steps: 155
+  episodes: 20
+  require_success: true
+  max_attempts: 40
+train:
+  steps: 12500
+  batch_size: 8
+  lr: 1.0e-4
+  save_every: 0
+  keep_last: 3
+eval:
+  episodes: 5
+  mode: sync
+  steps: 155
+  conditions: [s0_rgb, stokes, stereo, imu, itof, events, stereo_imu, all]
