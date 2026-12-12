@@ -151,3 +151,21 @@ def test_stopping_kills_a_job_that_ignores_sigterm():
     grid.terminate([process], grace_s=0.5)
     process.stdout.close()
     assert process.returncode == -signal.SIGKILL
+
+
+def test_a_crashed_job_is_retried_and_a_python_error_is_not(tmp_path, capsys):
+    scheduler = grid.Grid(_args(tmp_path))
+    scheduler.logs.mkdir(parents=True)
+    crashed, broken = scheduler.jobs["eval-act-imu-fast"], scheduler.jobs["eval-act-all-fast"]
+    for job, code in ((crashed, "import os; os.abort()"), (broken, "raise SystemExit(1)")):
+        job.process = subprocess.Popen([sys.executable, "-c", code], stderr=subprocess.DEVNULL)
+        job.process.wait()
+        job.status, job.attempts = "running", 1
+    scheduler.reap([])
+    assert crashed.status == "pending" and broken.status == "failed"
+    assert "event=grid_crash job=eval-act-imu-fast signal=6" in capsys.readouterr().out
+    crashed.process = subprocess.Popen([sys.executable, "-c", "import os; os.abort()"], stderr=subprocess.DEVNULL)
+    crashed.process.wait()
+    crashed.status, crashed.attempts = "running", grid.MAX_ATTEMPTS
+    scheduler.reap([])
+    assert crashed.status == "failed"

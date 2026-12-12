@@ -17,7 +17,8 @@ evals wait on CPU physics and render latency (4 parallel evals give 2.7x the
 steps/s of one). Parallelism therefore pays mostly by running evals next to
 training, and by spreading jobs over several GPUs.
 
-A job that runs out of GPU memory is retried with its kind's estimate raised
+A job killed by a signal (a crash in the renderer or Isaac) starts over, up to 3
+attempts. A job that runs out of GPU memory is retried with its kind's estimate raised
 by 1.5x. If SmolVLA runs out of memory while it is the only job on its GPU,
 every SmolVLA cell switches to a frozen SigLIP (``--freeze-vision``) and
 SmolVLA cells already trained with a trainable SigLIP are retrained, so all
@@ -486,6 +487,12 @@ class Grid:
                 else:
                     job.status = "pending"
                 print(f"event=grid_oom job={job.name} alone={int(alone)} next={job.status}", flush=True)
+            elif code < 0 and job.attempts < MAX_ATTEMPTS:
+                # Killed by a signal, not a Python error: Dr.Jit aborted one eval in seven episodes with
+                # CUDA_ERROR_ILLEGAL_ADDRESS. A job starts over from its seed, so a retry changes no result.
+                job.status = "pending"
+                entry["crashes"] = self.history.get(job.name, {}).get("crashes", 0) + 1
+                print(f"event=grid_crash job={job.name} signal={-code} attempt={job.attempts} next=retry", flush=True)
             else:
                 job.status = "failed"
                 job.note = f"exit {code}"
