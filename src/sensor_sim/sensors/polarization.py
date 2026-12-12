@@ -21,35 +21,66 @@ def stokes_from_film(image: np.ndarray, names: list[str] | tuple[str, ...]) -> d
     return out
 
 
-def stokes_from_beauty(rgb: np.ndarray) -> dict[str, np.ndarray]:
-    """Four analyzer angles on one RGB frame. S0 is the mean of the analyzers."""
-    luma = rgb.astype(np.float64).mean(axis=-1)
-    grad_x = np.zeros_like(luma)
-    grad_y = np.zeros_like(luma)
-    grad_x[:, 1:-1] = luma[:, 2:] - luma[:, :-2]
-    grad_y[1:-1, :] = luma[2:, :] - luma[:-2, :]
-    angle = np.arctan2(grad_y, grad_x)
-    analyzers = [
-        luma * (0.5 + 0.5 * np.cos(2.0 * (angle - theta)))
-        for theta in (0.0, np.pi / 4.0, np.pi / 2.0, 3.0 * np.pi / 4.0)
-    ]
-    s0 = 0.5 * (analyzers[0] + analyzers[2])
-    s1 = analyzers[0] - analyzers[2]
-    s2 = analyzers[1] - analyzers[3]
-    s3 = np.zeros_like(s0)
-    return {"s0": s0, "s1": s1, "s2": s2, "s3": s3}
+REFRACTIVE_INDEX = 1.5
+"""Assumed index of every surface for the fast model: a typical dielectric (glass, plastic, paint)."""
 
 
-def coarse_from_beauty(rgb: np.ndarray) -> dict[str, np.ndarray]:
-    """One-pass stand-in for the light-pass filter. It does not read Mitsuba."""
-    luma = rgb.astype(np.float64).mean(axis=-1)
-    s0 = luma
-    s1 = np.zeros_like(luma)
-    s2 = np.zeros_like(luma)
-    s1[:, 1:] = luma[:, 1:] - luma[:, :-1]
-    s2[1:, :] = luma[1:, :] - luma[:-1, :]
-    s3 = np.zeros_like(luma)
-    return {"s0": s0, "s1": s1, "s2": s2, "s3": s3}
+def camera_rays(wrist: dict, height: int, width: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """World ray direction per pixel, and the image's right and up axes, for Mitsuba's ``look_at`` camera.
+
+    ``fov_deg`` spans the image width (``fov_axis="x"``). Row 0 is the top of the image.
+    """
+    origin = np.asarray(wrist["origin_m"], dtype=np.float64)
+    forward = np.asarray(wrist["target_m"], dtype=np.float64) - origin
+    forward /= np.linalg.norm(forward)
+    left = np.cross(np.asarray(wrist["up"], dtype=np.float64), forward)
+    left /= np.linalg.norm(left)
+    up = np.cross(forward, left)
+    right = -left
+    half = np.tan(np.radians(float(wrist["fov_deg"])) / 2.0)
+    xs = ((np.arange(width) + 0.5) / width * 2.0 - 1.0) * half
+    ys = (1.0 - (np.arange(height) + 0.5) / height * 2.0) * half * height / width
+    rays = forward + xs[None, :, None] * right + ys[:, None, None] * up
+    rays /= np.linalg.norm(rays, axis=-1, keepdims=True)
+    return rays, right, up
+
+
+def diffuse_dolp(cos_theta: np.ndarray, n: float = REFRACTIVE_INDEX) -> np.ndarray:
+    """Degree of linear polarization of diffuse reflection at emission angle theta (Atkinson & Hancock 2006, eq. 3)."""
+    cos_theta = np.clip(np.asarray(cos_theta, dtype=np.float64), 0.0, 1.0)
+    sin2 = 1.0 - cos_theta**2
+    numerator = (n - 1.0 / n) ** 2 * sin2
+    denominator = 2.0 + 2.0 * n**2 - (n + 1.0 / n) ** 2 * sin2 + 4.0 * cos_theta * np.sqrt(n**2 - sin2)
+    return numerator / denominator
+
+
+def fresnel_diffuse_stokes(rgb: np.ndarray, normals: np.ndarray, wrist: dict) -> dict[str, np.ndarray]:
+    """Fast polarization: Stokes from one RGB render and its shading normals.
+
+    S0 is the mean of R, G, B. DoLP is the diffuse Fresnel model at the angle
+    between the normal and the view ray. The angle of polarization is the
+    normal projected on the image (diffuse light is polarized in the plane of
+    incidence). S3 is 0. The model ignores specular and metal reflection, and
+    every surface has index 1.5.
+    """
+    image = np.asarray(rgb, dtype=np.float64)
+    normal = np.asarray(normals, dtype=np.float64)
+    height, width = image.shape[:2]
+    if normal.shape != (height, width, 3):
+        raise ClosedLoopError(f"reason=fast_normals_missing shape={getattr(normal, 'shape', None)}")
+    s0 = image.mean(axis=-1)
+    rays, right, up = camera_rays(wrist, height, width)
+    length = np.linalg.norm(normal, axis=-1)
+    hit = length > 1e-6
+    unit = np.where(hit[..., None], normal / np.maximum(length, 1e-12)[..., None], 0.0)
+    facing = np.sum(unit * rays, axis=-1)
+    unit = np.where((facing > 0.0)[..., None], -unit, unit)  # face the camera
+    cos_theta = np.abs(facing)
+    dolp = np.where(hit, diffuse_dolp(cos_theta), 0.0)
+    phi = np.arctan2(unit @ up, unit @ right)
+    s1 = s0 * dolp * np.cos(2.0 * phi)
+    s2 = s0 * dolp * np.sin(2.0 * phi)
+    return {"s0": s0, "s1": s1, "s2": s2, "s3": np.zeros_like(s0)}
 
 
 def linear_polarization(stokes: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:

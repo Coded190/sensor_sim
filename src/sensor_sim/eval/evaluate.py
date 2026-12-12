@@ -44,22 +44,39 @@ if TYPE_CHECKING:
 
 
 def sensor_latency_map(sensor_seconds: dict) -> dict[str, dict[str, float]]:
-    """Per-sensor seconds for the fast and physical stacks from one snapshot's render clocks."""
+    """Per-sensor render seconds for the fast and physical stacks from one snapshot's render clocks.
+
+    A sensor that reads another sensor's render is charged that render: physical
+    iToF reads ``rgb``; fast polarization and fast iToF read ``fast_rgb``. So
+    the entries are standalone costs and do not sum to the stack. Runs recorded
+    before the shared render have their own ``itof``, ``fast_polarization`` and
+    ``fast_itof`` jobs, which are used when present.
+    """
+
+    def first(*names: str) -> float | None:
+        for name in names:
+            if sensor_seconds.get(name) is not None:
+                return sensor_seconds[name]
+        return None
+
+    def pair(left: str, right: str) -> float | None:
+        if sensor_seconds.get(left) is None or sensor_seconds.get(right) is None:
+            return None
+        return float(sensor_seconds[left]) + float(sensor_seconds[right])
+
     physical = {
+        "rgb": sensor_seconds.get("rgb"),
         "polarization": sensor_seconds.get("polarization"),
-        "stereo": None
-        if sensor_seconds.get("stereo_left") is None or sensor_seconds.get("stereo_right") is None
-        else float(sensor_seconds["stereo_left"]) + float(sensor_seconds["stereo_right"]),
-        "itof": sensor_seconds.get("itof"),
+        "stereo": pair("stereo_left", "stereo_right"),
+        "itof": first("itof", "rgb"),
         "events": sensor_seconds.get("events"),
         "imu": sensor_seconds.get("imu"),
     }
     fast = {
-        "polarization": sensor_seconds.get("fast_polarization"),
-        "stereo": None
-        if sensor_seconds.get("fast_stereo_left") is None or sensor_seconds.get("fast_stereo_right") is None
-        else float(sensor_seconds["fast_stereo_left"]) + float(sensor_seconds["fast_stereo_right"]),
-        "itof": sensor_seconds.get("fast_itof"),
+        "rgb": sensor_seconds.get("fast_rgb"),
+        "polarization": first("fast_polarization", "fast_rgb"),
+        "stereo": pair("fast_stereo_left", "fast_stereo_right"),
+        "itof": first("fast_itof", "fast_rgb"),
         "events": sensor_seconds.get("fast_events"),
         "imu": sensor_seconds.get("fast_imu", sensor_seconds.get("imu")),
     }

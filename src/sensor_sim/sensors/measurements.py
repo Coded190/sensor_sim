@@ -28,6 +28,9 @@ from sensor_sim.sensors.polarization import linear_polarization, stokes_from_fil
 from sensor_sim.utils.events import event_line
 from sensor_sim.utils.profiler import span
 
+ITOF_RANGE_M = 299_792_458.0 / (2.0 * 20e6)
+"""Unambiguous range of the 20 MHz iToF: 7.49 m."""
+
 if TYPE_CHECKING:
     from sensor_sim.sensors.stream import SensorSession
 
@@ -214,15 +217,17 @@ def job_frames(name: str) -> tuple[str, str, str]:
 def measurements_from_products(
     packet: dict, products: dict, *, itof, events, imu_emulate, luma_history: list, clock: dict | None = None
 ) -> dict:
-    """Five independent physical sensors. None of them is a slice of another sensor's film.
+    """Physical sensors. RGB is a plain render; polarization is the Stokes render; iToF reads
+    depth and albedo from the RGB render; stereo and events have their own renders.
 
     ``clock``, when given, receives the encode seconds of each sensor (and ``pack``,
     the resize into policy tensors).
     """
     del luma_history
-    from sensor_sim.sensors.methods import PHYSICAL
+    from sensor_sim.sensors.methods import EVENT_DN_PER_RADIANCE, PHYSICAL
 
     film = _product(products, "stokes")
+    rgb = np.asarray(_product(products, "rgb"), dtype=np.float64)
     left_rgb = _product(products, "stereo_left")
     right_rgb = _product(products, "stereo_right")
     depth = _product(products, "itof_depth")
@@ -237,7 +242,8 @@ def measurements_from_products(
     with _stage(clock, "physical", "itof"):
         taps = itof(depth, albedo)
     with _stage(clock, "physical", "events"):
-        packet_rows = event_records([frame], [t_end], events)
+        # v2e reads intensity on a 0-255 scale; see EVENT_DN_PER_RADIANCE.
+        packet_rows = event_records([np.asarray(frame) * EVENT_DN_PER_RADIANCE], [t_end], events)
         positive, negative, timestamp = bin_event_packet(packet_rows, int(frame.shape[0]), int(frame.shape[1]))
     with _stage(clock, "physical", "imu"):
         dt = float(packet.get("pose_dt", PHYSICS_DT))
@@ -248,9 +254,7 @@ def measurements_from_products(
     def item(payload: dict) -> dict:
         return {**common, **payload}
 
-    rgb = np.asarray(film[:, :, :3], dtype=np.float64)
-    if float(np.max(np.abs(rgb))) <= 1e-8:
-        rgb = np.repeat(stokes["s0"][..., None], 3, axis=-1)
+    phase = phase_from_taps(taps)
     measurements = {
         "polarization": item({"stokes": stokes, "dolp": dolp, "aolp": aolp, "definition": PHYSICAL["polarization"]}),
         "stereo": item(
@@ -262,7 +266,15 @@ def measurements_from_products(
                 "definition": PHYSICAL["stereo"],
             }
         ),
-        "itof": item({"taps": taps, "depth_m": depth, "phase": phase_from_taps(taps), "definition": PHYSICAL["itof"]}),
+        "itof": item(
+            {
+                "taps": taps,
+                "depth_m": depth,
+                "phase": phase,
+                "decoded_depth_m": phase * ITOF_RANGE_M,
+                "definition": PHYSICAL["itof"],
+            }
+        ),
         "events": item(
             {
                 "packet": packet_rows,
@@ -281,6 +293,7 @@ def measurements_from_products(
         "sensor_measure",
         source="independent",
         snapshot_id=packet["snapshot_id"],
+        rgb="mitsuba_path_rgb",
         polarization="mitsuba_stokes",
         stereo="mitsuba_stereo_pair",
         itof="visionsim.emulate.itof.simulation.simulate_measurements",
@@ -324,12 +337,13 @@ def require_same_view(fast: dict, physical: dict) -> None:
 
 
 def fast_from_products(packet: dict, products: dict, luma_history: list, clock: dict | None = None) -> dict:
-    """Cheaper simulator of each sensor. Not a crop of the Stokes film."""
+    """Cheaper simulator of each sensor. One 1-spp centre render serves RGB, polarization, and iToF."""
     del luma_history
     from sensor_sim.sensors.methods import FAST, homodyne_phase, quantize
-    from sensor_sim.sensors.polarization import coarse_from_beauty
+    from sensor_sim.sensors.polarization import fresnel_diffuse_stokes
 
-    rgb = _product(products, "fast_beauty")
+    rgb = _product(products, "fast_rgb")
+    normals = _product(products, "fast_normals")
     left_rgb = _product(products, "fast_stereo_left")
     right_rgb = _product(products, "fast_stereo_right")
     depth = _product(products, "fast_depth")
@@ -338,7 +352,7 @@ def fast_from_products(packet: dict, products: dict, luma_history: list, clock: 
     if previous is None:
         previous = current
     with _stage(clock, "fast", "polarization"):
-        coarse = coarse_from_beauty(np.asarray(rgb, dtype=np.float64))
+        coarse = fresnel_diffuse_stokes(rgb, normals, packet["mitsuba_snapshot"]["wrist_camera"])
         dolp, aolp = linear_polarization(coarse)
     with _stage(clock, "fast", "events"):
         counts = fast_events(previous, current)
@@ -529,26 +543,31 @@ def _stereo_offsets(packet: dict) -> tuple[np.ndarray, np.ndarray]:
 
 
 def grab_jobs(packet: dict, *, spp: int, versions: tuple[str, ...]) -> list[tuple[str, str, int, np.ndarray | None]]:
-    """Ordered Mitsuba grabs for one frozen snapshot. Physical then fast."""
+    """Ordered Mitsuba grabs for one frozen snapshot. Physical then fast.
+
+    Each render is made once. ``rgb`` is the centre view's plain render: RGB reads
+    its colour and iToF its depth and albedo. ``fast_rgb`` also feeds fast
+    polarization (normals) and fast iToF (depth). Events keep their own render
+    because its seed is fixed: new Monte Carlo noise per frame would fire as events.
+    """
     left, right = _stereo_offsets(packet)
     jobs: list[tuple[str, str, int, np.ndarray | None]] = []
     if "physical" in versions:
         jobs.extend(
             [
                 ("polarization", "polarization", int(spp), None),
+                ("rgb", "rgb", int(spp), None),
                 ("stereo_left", "rgb", int(spp), left),
                 ("stereo_right", "rgb", int(spp), right),
-                ("itof", "depth", int(spp), None),
                 ("events", "intensity", int(spp), None),
             ]
         )
     if "fast" in versions:
         jobs.extend(
             [
-                ("fast_polarization", "rgb", 1, None),
+                ("fast_rgb", "rgb", 1, None),
                 ("fast_stereo_left", "rgb", 1, left),
                 ("fast_stereo_right", "rgb", 1, right),
-                ("fast_itof", "depth", 1, None),
                 ("fast_events", "intensity", 1, None),
             ]
         )
@@ -566,20 +585,22 @@ def products_from_rendered(
     next_prev = event_prev
     if "physical" in versions:
         products["stokes"] = rendered["polarization"]["stokes"]
+        products["rgb"] = rendered["rgb"]["rgb"]
         products["stereo_left"] = rendered["stereo_left"]["rgb"]
         products["stereo_right"] = rendered["stereo_right"]["rgb"]
-        if rendered["itof"].get("distance_m") is None:
+        if rendered["rgb"].get("distance_m") is None:
             raise ClosedLoopError("reason=distance_missing")
-        products["itof_depth"] = rendered["itof"]["distance_m"]
-        products["itof_albedo"] = rendered["itof"]["albedo"]
+        products["itof_depth"] = rendered["rgb"]["distance_m"]
+        products["itof_albedo"] = rendered["rgb"]["albedo"]
         products["event_frame"] = rendered["events"]["intensity"]
     if "fast" in versions:
-        products["fast_beauty"] = rendered["fast_polarization"]["rgb"]
+        products["fast_rgb"] = rendered["fast_rgb"]["rgb"]
+        products["fast_normals"] = rendered["fast_rgb"].get("normals")
         products["fast_stereo_left"] = rendered["fast_stereo_left"]["rgb"]
         products["fast_stereo_right"] = rendered["fast_stereo_right"]["rgb"]
-        if rendered["fast_itof"].get("distance_m") is None:
+        if rendered["fast_rgb"].get("distance_m") is None:
             raise ClosedLoopError("reason=distance_missing")
-        products["fast_depth"] = rendered["fast_itof"]["distance_m"]
+        products["fast_depth"] = rendered["fast_rgb"]["distance_m"]
         products["fast_event_frame"] = rendered["fast_events"]["intensity"]
         products["fast_event_prev"] = event_prev if event_prev is not None else products["fast_event_frame"]
         next_prev = np.asarray(products["fast_event_frame"])

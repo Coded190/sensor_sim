@@ -38,7 +38,7 @@ from sensor_sim.eval.stats import latency_summary
 from sensor_sim.runs import RunLayout
 from sensor_sim.utils.events import event_line
 
-LATENCY_SENSORS = ("polarization", "stereo", "itof", "events", "imu")
+LATENCY_SENSORS = ("rgb", "polarization", "stereo", "itof", "events", "imu")
 GAIN_CONDITIONS = ("stokes", "stereo", "imu", "itof", "events", "stereo_imu", "all")
 BASELINE_CONDITION = "s0_rgb"
 
@@ -72,7 +72,8 @@ def _collect_sensor_medians(collect_rows: list[dict]) -> dict:
             for name, value in mapped[version].items():
                 buckets[version][name].append(value)
     return {
-        version: {name: latency_summary(values) for name, values in buckets[version].items()} for version in buckets
+        version: {name: latency_summary(values) for name, values in buckets[version].items() if values}
+        for version in buckets
     }
 
 
@@ -101,7 +102,8 @@ def _eval_sensor_medians(eval_path: Path) -> dict | None:
             for name, value in (mapped.get(version) or {}).items():
                 buckets[version][name].append(float(value))
     return {
-        version: {name: latency_summary(values) for name, values in buckets[version].items()} for version in buckets
+        version: {name: latency_summary(values) for name, values in buckets[version].items() if values}
+        for version in buckets
     }
 
 

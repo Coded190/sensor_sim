@@ -36,7 +36,7 @@ SENSOR_LABEL = {
     "itof": "iToF",
     "events": "Events",
     "imu": "IMU",
-    "rgb": "RGB\n(S0 image)",
+    "rgb": "RGB\n(plain render)",
 }
 # Sensors each policy reads (its training condition).
 POLICY_SENSORS = {"act": SENSORS, "diffusion": SENSORS, "smolvla": ("rgb",)}
@@ -125,49 +125,36 @@ def budgets(policies: tuple[str, ...]) -> dict:
     }
 
 
-def sensor_table(isolated: dict) -> dict[str, dict[str, dict]]:
-    """Per stack and sensor: stats of the seconds to produce one measurement. Adds ``rgb``.
+# Sensors that read another sensor's render instead of making their own.
+READS_RENDER = {"physical": {"itof": "rgb"}, "fast": {"polarization": "rgb", "itof": "rgb"}}
 
-    ``rgb`` is what an RGB-only platform renders: the fast stack's 1-spp beauty
-    render (``fast_polarization`` job) plus its resize. Physical RGB comes from
-    the Stokes film, so physical ``rgb`` equals the polarization render.
+
+def sensor_table(isolated: dict) -> dict[str, dict[str, dict]]:
+    """Per stack and sensor: stats of the seconds to produce one measurement.
+
+    Each entry is the sensor's standalone cost: its renders, its encode, and
+    the render it reads (``READS_RENDER``). ``rgb`` is the centre-view plain
+    render plus the resize into policy tensors, which is what an RGB-only
+    platform pays. ``stack`` counts every render once, plus the resize.
     """
     samples: dict[str, dict[str, list[float]]] = {"physical": defaultdict(list), "fast": defaultdict(list)}
     for row in isolated.get("snapshots", []):
         for version, values in row["sensors"].items():
+            pack = float(row["pack"].get(version, 0.0))
+            shared = READS_RENDER.get(version, {})
             for sensor, seconds in values.items():
-                if sensor == "pack":
+                if sensor in ("pack", "rgb"):
                     continue
-                samples[version][sensor].append(float(seconds))
-            samples[version]["pack"].append(float(row["pack"].get(version, 0.0)))
-            stack = sum(float(values.get(sensor, 0.0)) for sensor in SENSORS) + float(row["pack"].get(version, 0.0))
+                extra = float(values.get(shared[sensor], 0.0)) if sensor in shared else 0.0
+                samples[version][sensor].append(float(seconds) + extra)
+            if "rgb" in values:
+                samples[version]["rgb"].append(float(values["rgb"]) + pack)
+            samples[version]["pack"].append(pack)
+            stack = sum(float(values.get(sensor, 0.0)) for sensor in ("rgb", *SENSORS)) + pack
             samples[version]["stack"].append(stack)
-    out: dict[str, dict[str, dict]] = {}
-    for version, table in samples.items():
-        out[version] = {sensor: describe(values) for sensor, values in table.items()}
-    for version in ("fast", "physical"):
-        if "polarization" in samples[version]:
-            rgb = [
-                render + pack
-                for render, pack in zip(
-                    _render_only(isolated, version, "polarization"), samples[version]["pack"], strict=False
-                )
-            ]
-            out[version]["rgb"] = describe(rgb)
-    return out
-
-
-def _render_only(isolated: dict, version: str, sensor: str) -> list[float]:
-    """Render seconds of one sensor (without its encode), from the per-snapshot sensor_seconds."""
-    values = []
-    key = sensor if version == "physical" else f"fast_{sensor}"
-    for row in isolated.get("snapshots", []):
-        seconds = row.get("render_seconds", {}).get(key)
-        if seconds is None:
-            seconds = row["sensors"].get(version, {}).get(sensor)
-        if seconds is not None:
-            values.append(float(seconds))
-    return values
+    return {
+        version: {sensor: describe(values) for sensor, values in table.items()} for version, table in samples.items()
+    }
 
 
 def forward_table(isolated: dict) -> dict[str, dict[str, dict]]:
@@ -410,7 +397,8 @@ def chart_sensor_gap(sensors: dict, out: Path, spp: int) -> Path:
     _caption(
         figure,
         "Isolated phase: each stage runs alone with CUDA synchronized. Sensor time = its Mitsuba renders "
-        "+ its encode (VisionSIM or analytic). RGB = the stack's S0 image (fast 1 spp, physical 32 spp) + resize. IMU has no render.",
+        "+ its encode (VisionSIM or analytic) + any render it reads (iToF reads the RGB render; fast polarization too). "
+        "RGB = plain centre render (fast 1 spp, physical 32 spp) + resize. IMU has no render.",
     )
     figure.tight_layout(rect=(0, 0.05, 0.93, 1))
     path = out / "sensor_gap.png"

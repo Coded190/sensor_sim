@@ -23,3 +23,6 @@ __pycache__/
 # Blender files are large; room layouts stay local in data/scenes/<room>/.
 *.blend
 *.blend1
+
+# Machine-specific Claude Code settings (paths on this host).
+.claude/settings.local.json

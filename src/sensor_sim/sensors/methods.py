@@ -1,14 +1,17 @@
 """Fast and physical place_t sensors.
 
-Physical polarization is a Mitsuba Stokes render. Physical stereo is two
-camera renders. Physical iToF, events, and IMU are VisionSIM calls.
-``FAST`` names are the cheaper simulator of that same sensor."""
+Physical RGB is a plain path-traced render of the wrist view. Physical
+polarization is a Mitsuba Stokes render. Physical stereo is two camera renders.
+Physical iToF reads depth and albedo from the RGB render and calls VisionSIM;
+events and IMU are VisionSIM calls too. ``FAST`` names are the cheaper
+simulator of that same sensor. docs/sensors.md lists each method and its source."""
 
 from __future__ import annotations
 
 import numpy as np
 
 PHYSICAL = {
+    "rgb": "mitsuba_path_rgb",
     "polarization": "mitsuba_stokes",
     "stereo": "mitsuba_stereo_pair",
     "itof": "visionsim_simulate_measurements",
@@ -18,11 +21,12 @@ PHYSICAL = {
 
 
 FAST = {
-    "polarization": "coarse_from_beauty",
+    "rgb": "spp1_path_rgb",
+    "polarization": "fresnel_diffuse_from_normals",
     "stereo": "spp1_stereo_pair",
     "itof": "idealized_depth",
-    "events": "two_frame_threshold",
-    "imu": "quantized_kinematics",
+    "events": "ideal_log_contrast",
+    "imu": "ideal_kinematics_quantized",
 }
 
 
@@ -38,7 +42,44 @@ STEREO_BASELINE_M = 0.065
 STEREO_FOCAL_PX = 512.0
 
 
-EVENT_CONTRAST = 0.15
+EVENT_CONTRAST = 0.2
+"""ON/OFF log-intensity threshold. The VisionSIM v2e default, so fast and physical fire at the same contrast."""
+
+
+EVENT_DN_PER_RADIANCE = 255.0
+"""Assumed exposure: linear radiance 1.0 maps to 255 on the 0-255 scale v2e expects.
+
+Our films peak near 1-2. v2e's ``lin_log`` is linear below 20 and logarithmic
+above, so radiance 0-1 fed as is falls entirely in the linear segment and a
++50 % brightness step fires as few events as the shot noise."""
+
+
+DVS_LINLOG_THRESHOLD = 20.0
+
+
+def dvs_lin_log(intensity: np.ndarray) -> np.ndarray:
+    """v2e's photoreceptor curve on the 0-255 scale: linear below 20, natural log above."""
+    x = np.asarray(intensity, dtype=np.float64)
+    slope = np.log(DVS_LINLOG_THRESHOLD) / DVS_LINLOG_THRESHOLD
+    with np.errstate(divide="ignore"):
+        logged = np.log(np.maximum(x, 1e-12))
+    return np.where(x <= DVS_LINLOG_THRESHOLD, x * slope, logged)
+
+
+def ideal_event_counts(
+    previous: np.ndarray, current: np.ndarray, contrast: float = EVENT_CONTRAST
+) -> tuple[np.ndarray, np.ndarray]:
+    """Noise-free event camera between two linear-radiance frames (Mueggler 2017, ESIM).
+
+    Each pixel fires one event per ``contrast`` its log intensity moved. There is
+    no low-pass filter, threshold mismatch, leak, or shot noise.
+    """
+    delta = dvs_lin_log(np.asarray(current) * EVENT_DN_PER_RADIANCE) - dvs_lin_log(
+        np.asarray(previous) * EVENT_DN_PER_RADIANCE
+    )
+    positive = np.floor(np.clip(delta, 0.0, None) / contrast)
+    negative = np.floor(np.clip(-delta, 0.0, None) / contrast)
+    return positive, negative
 
 
 def stokes_policy_image(stokes: dict[str, np.ndarray]) -> np.ndarray:
@@ -119,8 +160,33 @@ def imu_from_positions(positions_m: np.ndarray, yaw_rad: np.ndarray, dt_s: float
     return signal.astype(np.float32)
 
 
+def ideal_imu(poses: np.ndarray, dt_s: float, gravity: np.ndarray | None = None) -> np.ndarray:
+    """Noise-free IMU at the last pose: specific force and angular velocity in the sensor frame.
+
+    Specific force is ``R^T (a_world - g)`` with ``g = (0, 0, -9.8)`` m/s^2, so a
+    sensor at rest reads +9.8 along its world-up axis. Angular velocity is the
+    rotation vector of ``R_prev^T R_last`` over ``dt_s``. VisionSIM's
+    ``emulate_imu`` uses the same frame and gravity, then adds noise and bias.
+    """
+    from scipy.spatial.transform import Rotation
+
+    pose = np.asarray(poses, dtype=np.float64)
+    if pose.ndim != 3 or pose.shape[1:] != (4, 4) or pose.shape[0] < 3:
+        raise ValueError(f"reason=imu_poses shape={pose.shape}")
+    if dt_s <= 0.0:
+        raise ValueError(f"reason=imu_dt dt_s={dt_s}")
+    g = np.array([0.0, 0.0, -9.8]) if gravity is None else np.asarray(gravity, dtype=np.float64)
+    position = pose[-3:, :3, 3]
+    acceleration = (position[2] - 2.0 * position[1] + position[0]) / dt_s**2
+    rotation = pose[-1, :3, :3]
+    force = rotation.T @ (acceleration - g)
+    relative = pose[-2, :3, :3].T @ rotation
+    omega = Rotation.from_matrix(relative).as_rotvec() / dt_s
+    return np.concatenate([force, omega]).astype(np.float32)
+
+
 def quantize(signal: np.ndarray, step: float = 0.05) -> np.ndarray:
-    """Fast IMU. The same kinematic signal, rounded to ``step``."""
+    """Fast IMU. The ideal kinematic signal, rounded to ``step``."""
     values = np.asarray(signal, dtype=np.float64)
     return (np.round(values / step) * step).astype(np.float32)
 

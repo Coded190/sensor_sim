@@ -18,7 +18,7 @@ def test_free_sensor_subtracts_measured_call_not_budget():
 def test_lane_mapping():
     assert lane_for_sensor_job("stereo_left") == "stereo_physical"
     assert lane_for_sensor_job("fast_stereo_right") == "stereo_fast"
-    assert lane_for_sensor_job("fast_itof") == "other_sensors_fast"
+    assert lane_for_sensor_job("fast_rgb") == "other_sensors_fast"
     assert lane_for_sensor_job("polarization") == "other_sensors_physical"
 
 

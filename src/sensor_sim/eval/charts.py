@@ -9,7 +9,7 @@ import numpy as np
 from sensor_sim.envs.timing import POLICY_BUDGET_S, action_steps_for_policy, model_call_hz
 from sensor_sim.utils.events import event_line
 
-LATENCY_SENSORS = ("polarization", "stereo", "itof", "events", "imu")
+LATENCY_SENSORS = ("rgb", "polarization", "stereo", "itof", "events", "imu")
 
 
 def _fmt(value: float | None) -> str:

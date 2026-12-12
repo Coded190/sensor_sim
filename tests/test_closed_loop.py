@@ -125,14 +125,18 @@ def _calls():
 def _bundle(film, distance):
     rgb = np.asarray(film[:, :, :3], dtype=np.float32)
     depth = None if distance is None else np.asarray(distance, dtype=np.float64)
+    normals = np.zeros((*rgb.shape[:2], 3), dtype=np.float64)
+    normals[:, :, 2] = 1.0
     return {
         "stokes": film,
+        "rgb": rgb,
         "stereo_left": rgb,
         "stereo_right": np.roll(rgb, 1, axis=1),
         "itof_depth": depth,
         "itof_albedo": None if depth is None else np.full(depth.shape, 0.5),
         "event_frame": rgb.mean(axis=-1),
-        "fast_beauty": rgb * 0.5,
+        "fast_rgb": rgb * 0.5,
+        "fast_normals": normals,
         "fast_stereo_left": rgb,
         "fast_stereo_right": np.roll(rgb, 2, axis=1),
         "fast_depth": np.ones_like(rgb[:, :, 0]) if depth is None else depth,
@@ -402,6 +406,7 @@ def test_fast_and_physical_are_one_wrist_view():
             "distance_m": distance,
             "albedo": np.full(distance.shape, 0.5),
             "intensity": rgb.mean(axis=-1),
+            "normals": np.dstack([np.zeros(distance.shape), np.zeros(distance.shape), np.ones(distance.shape)]),
         }
 
     session = SensorSession(render, itof=itof, events=events, imu=imu, spp=1)
@@ -483,7 +488,12 @@ def test_imu_uses_the_control_interval():
     packet["pose_dt"] = CONTROL_TICKS * PHYSICS_DT
     fast = fast_from_products(packet, _bundle(film, distance), [])
     interval = CONTROL_TICKS * PHYSICS_DT
-    assert fast["imu"]["imu"][2] == pytest.approx(0.05 / interval**2)
+    # Fast IMU is the ideal sensor: specific force R^T (a - g) in the hand frame, rounded to 0.05.
+    position = moved[-3:, :3, 3]
+    acceleration = (position[2] - 2.0 * position[1] + position[0]) / interval**2
+    expected = moved[-1, :3, :3].T @ (acceleration - np.array([0.0, 0.0, -9.8]))
+    assert np.allclose(fast["imu"]["imu"][:3], expected, atol=0.026)
+    assert np.allclose(fast["imu"]["imu"][3:], 0.0)
 
 
 def test_scripted_push_approaches_a_distant_t():
@@ -647,9 +657,9 @@ def test_fast_spp1_miss_is_kept():
     film = np.zeros((4, 4, 15), dtype=np.float32)
     film[:, :, :6] = 0.25
     products = _bundle(film, np.ones((4, 4)))
-    products["fast_beauty"] = np.zeros((4, 4, 3), dtype=np.float32)
+    products["fast_rgb"] = np.zeros((4, 4, 3), dtype=np.float32)
     measured = fast_from_products(packet, products, [])
-    assert measured["polarization"]["definition"] == "coarse_from_beauty"
+    assert measured["polarization"]["definition"] == "fresnel_diffuse_from_normals"
     assert measured["policy"]["images"]["rgb"].shape == (3, 128, 128)
 
 
@@ -724,6 +734,8 @@ def _stream_packet(snapshot_id: str, physics_step: int = 0) -> dict:
             "wrist_camera": {
                 "origin_m": [0.4, 0.0, 0.55],
                 "target_m": [0.45, 0.0, 0.45],
+                "up": [1.0, 0.0, 0.0],
+                "fov_deg": 77.3,
             },
         },
     }
@@ -745,11 +757,14 @@ def _stream_session(film, distance):
             stokes = film.copy()
             stokes[0, 0, 0] = rgb[0, 0, 0]
             return {"stokes": stokes, "distance_m": distance.copy()}
+        normals = np.zeros((*rgb.shape[:2], 3))
+        normals[:, :, 2] = 1.0
         return {
             "rgb": rgb,
             "distance_m": distance.copy(),
             "albedo": np.full(distance.shape, 0.5),
             "intensity": rgb.mean(axis=-1),
+            "normals": normals,
         }
 
     return SensorSession(render, itof=itof, events=events, imu=imu, spp=1)

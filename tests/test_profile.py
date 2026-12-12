@@ -65,7 +65,10 @@ def test_job_frames_maps_every_grab_job():
     frames = {name: job_frames(name) for name in names}
     assert frames["stereo_left"] == ("physical", "stereo", "render_left")
     assert frames["fast_stereo_right"] == ("fast", "stereo", "render_right")
-    assert frames["fast_itof"] == ("fast", "itof", "render")
+    assert frames["rgb"] == ("physical", "rgb", "render")
+    assert frames["fast_rgb"] == ("fast", "rgb", "render")
+    # iToF and fast polarization read the RGB render; they have no render job of their own.
+    assert "itof" not in frames and "fast_itof" not in frames and "fast_polarization" not in frames
     assert frames["events"] == ("physical", "events", "render")
 
 

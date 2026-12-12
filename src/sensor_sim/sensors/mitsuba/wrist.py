@@ -1,8 +1,9 @@
-"""The wrist camera rendered with Mitsuba: a polarized (Stokes) scene and a path-traced RGB copy.
+"""The wrist camera rendered with Mitsuba: a polarized (Stokes) scene and path-traced RGB copies.
 
 Each call renders one camera of one frozen snapshot: ``polarization`` returns
-the Stokes film, anything else returns RGB plus depth and albedo AOVs. Stereo
-eyes are the same camera shifted by ``offset``.
+the Stokes film, anything else returns RGB plus depth and albedo AOVs (and
+shading normals at the fast spp). Stereo eyes are the same camera shifted by
+``offset``.
 """
 
 from __future__ import annotations
@@ -110,8 +111,10 @@ class MitsubaWrist:
                     render_scene["goal_outline"] = marking
         reuse = bool(self.scene.get("integrator", {}).get("reuse_graph"))
         # Each scene gets its own dicts: a loaded integrator keeps one recorded graph.
-        for render_scene in (self.rgb_scene, self.rgb_scene_right, self.rgb_scene_fast):
+        for render_scene in (self.rgb_scene, self.rgb_scene_right):
             render_scene["integrator"] = rgb_integrator(reuse)
+        # Fast polarization is computed from this render's normals.
+        self.rgb_scene_fast["integrator"] = rgb_integrator(reuse, normals=True)
         if self.stereo_policy_res:
             self._policy_res_film(self.rgb_scene)
             self._policy_res_film(self.rgb_scene_right)

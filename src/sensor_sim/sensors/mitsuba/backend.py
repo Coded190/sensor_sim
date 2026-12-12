@@ -490,8 +490,10 @@ def install_tee_mesh(scene: dict, obj_path: Path) -> None:
     LOGGER.info(f"event=mitsuba_t mesh={obj_path} instance=dyn_t_stem")
 
 
-def rgb_integrator(reuse_graph: bool) -> dict:
-    """Path tracing plus depth and albedo AOVs.
+def rgb_integrator(reuse_graph: bool, *, normals: bool = False) -> dict:
+    """Path tracing plus depth and albedo AOVs, and shading normals when ``normals``.
+
+    Fast polarization reads the normals; the AOV pass costs little next to the path kernel.
 
     ``AOVIntegrator::render`` renders its inner integrator with that
     integrator's own ``render`` before the AOV pass, so the inner path tracer
@@ -499,7 +501,8 @@ def rgb_integrator(reuse_graph: bool) -> dict:
     (about 6 s for kitchen1) and only the cheap AOV pass is replayed.
     """
     path: dict = {"type": "path"}
-    integrator: dict = {"type": "aov", "aovs": "depth:depth,albedo:albedo", "integrator": path}
+    aovs = "depth:depth,albedo:albedo" + (",sh_normal:sh_normal" if normals else "")
+    integrator: dict = {"type": "aov", "aovs": aovs, "integrator": path}
     if reuse_graph:
         path["reuse_graph"] = True
         integrator["reuse_graph"] = True
@@ -542,7 +545,7 @@ def rgb_channel_map(width: int, aov: list[str]) -> dict[str, int]:
 
 
 def render_rgb_products(scene: dict, spp: int, seed: int) -> dict:
-    """RGB, depth, and albedo from the path-traced wrist scene."""
+    """RGB, depth, albedo, and (when the AOV is on) world shading normals from the path-traced wrist scene."""
     import mitsuba as mi
 
     try:
@@ -571,6 +574,9 @@ def render_rgb_products(scene: dict, spp: int, seed: int) -> dict:
     else:
         albedo = np.clip(rgb.mean(axis=-1), 0.0, 1.0)
         LOGGER.info("event=rgb_albedo source=rgb_mean")
+    normals = None
+    if all(name in channels for name in NORMAL_NAMES):
+        normals = np.stack([raw[:, :, channels[name]] for name in NORMAL_NAMES], axis=-1).astype(np.float64)
     LOGGER.info(
         f"event=rgb_products spp={int(spp)} seed={int(seed)} rgb={tuple(rgb.shape)} "
         f"distance={None if distance is None else tuple(distance.shape)}",
@@ -580,6 +586,7 @@ def render_rgb_products(scene: dict, spp: int, seed: int) -> dict:
         "distance_m": None if distance is None else distance.astype(np.float64),
         "albedo": np.asarray(albedo, dtype=np.float64),
         "intensity": rgb.mean(axis=-1).astype(np.float64),
+        "normals": normals,
     }
 
 

@@ -19,16 +19,41 @@ def stereo_eyes(origin: np.ndarray, right: np.ndarray) -> tuple[np.ndarray, np.n
     return origin - half, origin + half
 
 
+ITOF_BINS = 64
+"""Time bins per code period. 8 bins bias depth by up to 51 mm through the interpolated correlation; 64 bins by 0.06 mm."""
+
+
+def itof_codes(captures: int = 4, bins: int = ITOF_BINS) -> tuple[np.ndarray, np.ndarray]:
+    """Continuous-wave sinusoidal modulation and four reference codes shifted by 0, 90, 180, 270 degrees.
+
+    Same waveforms as VisionSIM ``make_conv_sinusoidal_codes``. The earlier codes
+    (constant modulation, one-hot references) gave four identical taps at every
+    depth, so the decoded phase was 0 everywhere.
+    """
+    samples = np.arange(bins, dtype=np.float64)
+    phases = 2.0 * np.pi * np.arange(captures)[:, None] / captures
+    modulation = 0.5 + 0.5 * np.cos(2.0 * np.pi * samples / bins)
+    modulation_codes = np.broadcast_to(modulation / modulation.sum(), (captures, bins)).copy()
+    reference_codes = 0.5 + 0.5 * np.cos(2.0 * np.pi * samples / bins - phases)
+    return modulation_codes, reference_codes
+
+
 def itof_taps(depth: np.ndarray, albedo: np.ndarray, simulate, ambient_power: float = 0.05) -> np.ndarray:
-    """VisionSIM correlation taps. ``simulate`` is ``simulate_measurements``."""
+    """VisionSIM correlation taps. ``simulate`` is ``simulate_measurements``.
+
+    A depth of 0 or less is a ray that hit nothing. It becomes NaN, which
+    VisionSIM treats as no return (ambient light only), instead of 1/0**2.
+    """
     depth = np.asarray(depth, dtype=np.float64)
+    depth = np.where(depth > 0.0, depth, np.nan)
     albedo = np.asarray(albedo, dtype=np.float64)
-    modulation = np.ones((4, 8), dtype=np.float64)
-    reference = np.eye(4, 8, dtype=np.float64)
+    modulation, reference = itof_codes()
     period = 1.0 / 20e6
     event_line(
         "itof_taps",
         function="visionsim.emulate.itof.simulation.simulate_measurements",
+        codes="conv_sinusoid",
+        bins=ITOF_BINS,
         ambient_power=ambient_power,
         period_s=period,
         captures=4,
@@ -67,11 +92,9 @@ def imu_signal(
         acc = np.asarray(last["acc_reading"], dtype=np.float64).reshape(3)
         gyro = np.asarray(last["gyro_reading"], dtype=np.float64).reshape(3)
         return np.concatenate([acc, gyro]).astype(np.float32)
-    positions = poses[:, :3, 3]
-    velocity = (positions[1:] - positions[:-1]) / dt
-    acceleration = (velocity[1:] - velocity[:-1]) / dt
-    angular = np.zeros(3, dtype=np.float64)
-    return np.concatenate([acceleration[-1], angular]).astype(np.float32)
+    from sensor_sim.sensors.methods import ideal_imu
+
+    return ideal_imu(poses, dt)
 
 
 def event_records(frames: list[np.ndarray], times: list[float], generate) -> np.ndarray:
@@ -92,10 +115,10 @@ def event_records(frames: list[np.ndarray], times: list[float], generate) -> np.
 
 
 def fast_events(first: np.ndarray, last: np.ndarray) -> np.ndarray:
-    """One threshold on the two endpoint frames. Not an event list."""
-    delta = np.asarray(last, dtype=np.float64) - np.asarray(first, dtype=np.float64)
-    positive = (delta > 0.05).astype(np.float64)
-    negative = (delta < -0.05).astype(np.float64)
+    """Ideal event camera between the two frames: ON and OFF counts per pixel. Not an event list."""
+    from sensor_sim.sensors.methods import ideal_event_counts
+
+    positive, negative = ideal_event_counts(first, last)
     return np.stack([positive, negative], axis=0)
 
 
@@ -115,21 +138,30 @@ def bin_event_packet(packet: np.ndarray, height: int, width: int) -> tuple[np.nd
     negative = np.zeros((height, width), dtype=np.float64)
     timestamp = np.zeros((height, width), dtype=np.float64)
     rows = np.asarray(packet, dtype=np.float64).reshape(-1, 4)
-    for x_coord, y_coord, stamp, polarity in rows:
-        column = int(np.clip(x_coord, 0, width - 1))
-        row = int(np.clip(y_coord, 0, height - 1))
-        if polarity >= 0.0:
-            positive[row, column] += 1.0
-        else:
-            negative[row, column] += 1.0
-        timestamp[row, column] = stamp
+    if rows.shape[0] == 0:
+        return positive, negative, timestamp
+    column = np.clip(rows[:, 0], 0, width - 1).astype(np.int64)
+    row = np.clip(rows[:, 1], 0, height - 1).astype(np.int64)
+    on = rows[:, 3] >= 0.0
+    np.add.at(positive, (row[on], column[on]), 1.0)
+    np.add.at(negative, (row[~on], column[~on]), 1.0)
+    # Timestamps only grow, so the latest event of a pixel is its maximum.
+    np.maximum.at(timestamp, (row, column), rows[:, 2])
     return positive, negative, timestamp
 
 
 def phase_from_taps(taps: np.ndarray) -> np.ndarray:
-    """Phase in [0, 1) decoded from four correlation taps. This is a logged gap, not the policy tensor."""
+    """Phase in [0, 1) of the four sinusoidal taps (VisionSIM ``decode_sinusoid``).
+
+    Least-squares fit of the taps onto ``[1, cos(phi_k), sin(phi_k)]``. Depth is
+    ``phase * c / (2 f)``; at 20 MHz one cycle is 7.49 m.
+    """
     stacked = np.asarray(taps, dtype=np.float64)
-    angle = np.arctan2(stacked[3] - stacked[1], stacked[0] - stacked[2])
+    captures = stacked.shape[0]
+    angles = 2.0 * np.pi * np.arange(captures) / captures
+    design = np.column_stack([np.ones(captures), np.cos(angles), np.sin(angles)])
+    coefficients = np.linalg.lstsq(design, stacked.reshape(captures, -1), rcond=None)[0]
+    angle = np.arctan2(coefficients[2], coefficients[1]).reshape(stacked.shape[1:])
     return np.mod(angle / (2.0 * np.pi), 1.0)
 
 

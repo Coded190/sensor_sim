@@ -90,3 +90,75 @@ def test_fps_drops_frame_1_and_the_realtime_gate():
     assert fps_from_frames(frames) == pytest.approx(25.0)
     assert is_realtime(0.04) == 1
     assert is_realtime(0.10) == 0
+
+
+def test_itof_taps_decode_back_to_depth():
+    """Four sinusoidal taps carry phase. The old constant codes gave four equal taps and phase 0."""
+    from sensor_sim.sensors.emulated import phase_from_taps, visionsim_itof
+    from sensor_sim.sensors.measurements import ITOF_RANGE_M
+
+    depth = np.array([[0.3, 0.6], [1.0, 5.0]])
+    taps = visionsim_itof(depth, np.full_like(depth, 0.5))
+    assert taps.shape == (4, 2, 2)
+    assert not np.allclose(taps[0], taps[1])
+    assert np.allclose(phase_from_taps(taps) * ITOF_RANGE_M, depth, atol=1e-3)
+    missed = visionsim_itof(np.zeros((1, 1)), np.full((1, 1), 0.5))
+    assert np.isfinite(missed).all()
+
+
+def test_fast_events_use_log_contrast():
+    """A +50 % step is 0.405 in log intensity, two 0.2 thresholds, at any brightness above v2e's linear knee."""
+    from sensor_sim.sensors.emulated import fast_events
+
+    frame = np.full((2, 2), 0.5)
+    assert fast_events(frame, frame).sum() == 0.0
+    counts = fast_events(frame, frame * 1.5)
+    assert np.all(counts[0] == 2.0) and np.all(counts[1] == 0.0)
+    assert np.allclose(fast_events(frame * 2.0, frame * 3.0), counts)
+    assert np.all(fast_events(frame * 1.5, frame)[1] == 2.0)
+
+
+def test_bin_event_packet_counts_and_keeps_the_last_stamp():
+    from sensor_sim.sensors.emulated import bin_event_packet
+
+    rows = np.array([[1, 0, 0.1, 1], [1, 0, 0.3, 1], [1, 0, 0.2, -1], [0, 1, 0.4, -1]], dtype=np.float64)
+    positive, negative, stamp = bin_event_packet(rows, 2, 2)
+    assert positive[0, 1] == 2.0 and negative[0, 1] == 1.0 and negative[1, 0] == 1.0
+    assert stamp[0, 1] == pytest.approx(0.3) and stamp[1, 0] == pytest.approx(0.4)
+
+
+def test_ideal_imu_reads_gravity_at_rest_and_the_turn_rate():
+    from scipy.spatial.transform import Rotation
+
+    from sensor_sim.sensors.methods import ideal_imu
+
+    still = np.stack([np.eye(4)] * 3)
+    assert np.allclose(ideal_imu(still, 0.002), [0, 0, 9.8, 0, 0, 0], atol=1e-6)
+    turning = np.stack([np.eye(4)] * 3)
+    for index in range(3):
+        turning[index, :3, :3] = Rotation.from_rotvec([0.0, 0.0, 0.5 * 0.002 * index]).as_matrix()
+    assert ideal_imu(turning, 0.002)[5] == pytest.approx(0.5, rel=1e-6)
+
+
+def test_fast_polarization_follows_the_fresnel_diffuse_model():
+    from sensor_sim.sensors.polarization import diffuse_dolp, fresnel_diffuse_stokes, linear_polarization
+
+    assert diffuse_dolp(np.array(1.0)) == pytest.approx(0.0)
+    assert diffuse_dolp(np.array(0.0)) == pytest.approx(0.384, abs=1e-3)
+    wrist = {"origin_m": [0, 0, 0], "target_m": [0, 0, -1], "up": [0, 1, 0], "fov_deg": 1.0}
+    rgb = np.ones((1, 1, 3))
+    # A surface tilted 60 degrees toward the image's right axis.
+    normal = np.array([[[np.sin(np.radians(60)), 0.0, np.cos(np.radians(60))]]])
+    stokes = fresnel_diffuse_stokes(rgb, normal, wrist)
+    dolp, aolp = linear_polarization(stokes)
+    assert dolp[0, 0] == pytest.approx(float(diffuse_dolp(np.array(0.5))), rel=1e-3)
+    assert abs(np.cos(aolp[0, 0])) == pytest.approx(1.0, abs=1e-3)  # parallel to the plane of incidence
+    assert stokes["s3"][0, 0] == 0.0
+
+
+def test_each_centre_render_is_made_once():
+    from sensor_sim.sensors.measurements import grab_jobs
+
+    jobs = grab_jobs({"hand_pose": np.eye(4)}, spp=32, versions=("fast", "physical"))
+    centre = [(name, camera, spp) for name, camera, spp, offset in jobs if offset is None]
+    assert [name for name, *_ in centre] == ["polarization", "rgb", "events", "fast_rgb", "fast_events"]

@@ -35,9 +35,9 @@ Measured quantities. Each is reported as median, p95 and p99.
 
 | Symbol | What is timed |
 |---|---|
-| `T_sense(s, v)` | one measurement of sensor `s` in version `v`: Mitsuba render jobs + OptiX denoise + EXR write + encode (VisionSIM iToF taps, v2e events, IMU emulation, or the analytic fast encode) |
-| `T_sense_stack(v)` | every sensor of version `v` plus the pack/resize to the 128×128 policy image. The sensors run serially on one GPU, so this is the sum |
-| `T_rgb` | what an RGB-only platform pays: the polarization (beauty) render plus pack |
+| `T_sense(s, v)` | one measurement of sensor `s` in version `v`, standalone: its Mitsuba renders (+ OptiX denoise and EXR write for polarization) + its encode (VisionSIM iToF taps, v2e events, IMU emulation, or the fast model) + any render it reads. Physical iToF reads the RGB render; fast polarization and fast iToF read the fast RGB render |
+| `T_sense_stack(v)` | every render of version `v` once, every encode, and the pack/resize to the 128×128 policy image. The renders run serially on one GPU, so this is a sum. It is less than the sum of the `T_sense` rows because shared renders count once |
+| `T_rgb` | what an RGB-only platform pays: the plain centre-view render plus pack |
 | `T_obs(p)` | `observation_batch`: measurement → tensors on the device |
 | `T_fwd(p)` | `predict_action_chunk`, CUDA-synchronized. Diffusion reports each of its 8 denoising steps. SmolVLA splits into worker preprocess, forward and postprocess, and IPC |
 | `T_act` | `env.step`: exactly 25 physics ticks (50 ms of simulated time) plus the controller |
@@ -57,6 +57,17 @@ its target, up to 2.2 s of simulated time per action. Their replan stalls look
 small because sensing finished during those long steps. Do not compare their
 closed-loop rows with later runs.
 
+Profiles recorded before the shared-render change (2026-12-11, evening) charged
+physical RGB the whole polarization render (Stokes, denoise, EXR write), rendered
+the centre view a second time for iToF, and rendered it twice at 1 spp for fast
+polarization and fast iToF. Their iToF taps carried no phase and their physical
+events were mostly noise. See [sensors.md](sensors.md).
+With the same snapshots and views, the new render list also made every physical
+`mi.render` 50–95 ms faster (polarization 174 → 98 ms), while Nsight showed the
+same GPU kernel time. The saving is CPU-side and its cause is not isolated: GPU
+clock idling and the event change were tested and ruled out. Compare render times
+only between runs of the same code.
+
 Published deployment rates are drawn as reference lines only. They are not
 pass/fail criteria, and they were measured on other hardware.
 
@@ -72,8 +83,8 @@ pass/fail criteria, and they were measured on other hardware.
 - Every policy executes Ta = 8 actions per chunk at 20 Hz.
 - ACT predicts 8 actions with one forward pass. It does not use temporal ensembling.
 - Diffusion encodes the observation once per chunk, then runs 8 denoising passes of its noise head. It is a small in-repo model, not the paper's U-Net.
-- SmolVLA (`lerobot/smolvla_base`, about 450M parameters) predicts its native 50 actions. The first 8 are executed. It sees only the wrist S0 RGB image and state, so it is the RGB-only baseline. It runs in a LeRobot subprocess, and the time spent passing data over IPC is reported separately.
-- Physical sensors render at 32 spp and fast sensors at 1 spp, on a 512×288 film.
+- SmolVLA (`lerobot/smolvla_base`, about 450M parameters) predicts its native 50 actions. The first 8 are executed. It sees only the wrist RGB image (the plain render) and state, so it is the RGB-only baseline. It runs in a LeRobot subprocess, and the time spent passing data over IPC is reported separately.
+- Physical sensors render at 32 spp and fast sensors at 1 spp, on a 512×512 film (kitchen1's wrist camera).
 - Under Isaac, Mitsuba is the patched build with `reuse_graph`. Each spp and film size keeps its own recorded graph. `profile_summary.json` records the interpreter and whether graph reuse was active.
 
 ## Passes and tools
