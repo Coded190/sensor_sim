@@ -36,6 +36,9 @@ class RobotConfig:
 @dataclass(frozen=True)
 class TaskConfig:
     type: str = "place_t"
+    # Seeded per-episode jitter of the T start: uniform +-xy per axis and +-yaw.
+    start_jitter_xy_m: float = 0.0
+    start_jitter_yaw_rad: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -61,6 +64,10 @@ class PolicyConfig:
 class CollectConfig:
     steps: int = 100  # control steps per collected episode
     episodes: int = 1
+    # Keep only episodes the task scores as successful, trying new seeds until
+    # ``episodes`` are kept or ``max_attempts`` (0 means 3 x episodes) run out.
+    require_success: bool = False
+    max_attempts: int = 0
 
 
 @dataclass(frozen=True)

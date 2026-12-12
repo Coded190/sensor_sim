@@ -90,7 +90,11 @@ class IsaacFrankaEnv:
         tee: dict | None = None,
         goal_outline: dict | None = None,
         gripper: float = 0.0,
+        start_jitter_xy_m: float = 0.0,
+        start_jitter_yaw_rad: float = 0.0,
     ) -> None:
+        self.start_jitter_xy_m = float(start_jitter_xy_m)
+        self.start_jitter_yaw_rad = float(start_jitter_yaw_rad)
         self.goal = np.asarray(goal, dtype=np.float64)
         self.goal_yaw = float(goal_yaw)
         self.base = np.asarray(base, dtype=np.float64)
@@ -306,7 +310,10 @@ class IsaacFrankaEnv:
         vertices = np.asarray(self.tee["vertices"], dtype=np.float64)
         # Support uses the authored tee height. The body itself is raised by
         # START_CONTACT_GAP_M so the colliders do not start inside each other.
-        box = support_under_tee(vertices, self.t_position, self.t_yaw, goal=self.goal, goal_yaw=self.goal_yaw)
+        # Jittered starts need room on the support: the jitter plus 1 cm for the
+        # corners swinging with the yaw jitter (35 mm reach x 0.17 rad = 6 mm).
+        margin = SUPPORT_MARGIN_M + (self.start_jitter_xy_m + 0.01 if self.start_jitter_xy_m > 0.0 else 0.0)
+        box = support_under_tee(vertices, self.t_position, self.t_yaw, margin, goal=self.goal, goal_yaw=self.goal_yaw)
         base_xy = self.base[:2, 3]
         if not support_clears_base(box, base_xy):
             raise ClosedLoopError(f"reason=support_hits_base center={box['center'].tolist()} base={base_xy.tolist()}")
@@ -335,6 +342,9 @@ class IsaacFrankaEnv:
         spawn_t = self.t_position.copy()
         spawn_t[2] = float(box["top_z"] - float(vertices[:, 2].min()) + START_CONTACT_GAP_M)
         self.t_position = spawn_t.copy()
+        # Authored start; reset(seed) jitters around it.
+        self._spawn_t0 = spawn_t.copy()
+        self._t_yaw0 = float(self.t_yaw)
         # Collide as the T's own boxes. The convex hull plus a bounding-box
         # collider made a solid square that filled both notches of the T.
         boxes = tee_boxes(vertices, self.tee["faces"])
@@ -602,13 +612,41 @@ class IsaacFrankaEnv:
         }
 
     def reset(self, seed: int) -> dict:
-        del seed
+        """Restart at the authored pose, with the T start jittered by ``seed`` (see ``jittered_start``)."""
+        from sensor_sim.sim.base import jittered_start
+
         if self._sim is None:
             raise ClosedLoopError("reason=isaac_unavailable")
         self.physics_step = 0
         self._force_peak_n = {"tee": 0.0, "fingers": 0.0}
         self._step_force_n = {"tee": 0.0, "fingers": 0.0}
         self._sim.reset()
+        start, yaw = jittered_start(
+            seed, self._spawn_t0, self._t_yaw0, self.start_jitter_xy_m, self.start_jitter_yaw_rad
+        )
+        if self.start_jitter_xy_m > 0.0 or self.start_jitter_yaw_rad > 0.0:
+            state = [*start.tolist(), *_yaw_quat_wxyz(yaw), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            self._tee.write_root_state_to_sim(
+                self._torch.tensor(state, device=self._tee.device, dtype=self._torch.float32).view(1, 13)
+            )
+            self._tee.write_data_to_sim()
+        self.t_position, self.t_yaw = start, yaw
+        self.park_offset_m = float(
+            park_offset_m(
+                np.asarray(self.tee["vertices"], dtype=np.float64),
+                self.t_yaw,
+                self.t_position,
+                self.goal,
+                clearance_m=PARK_CLEARANCE_M,
+            )
+        )
+        event_line(
+            "isaac_reset",
+            seed=int(seed),
+            t_start_m=",".join(f"{value:.5f}" for value in start),
+            t_yaw_rad=yaw,
+            park_offset_m=self.park_offset_m,
+        )
         self._contacted = False
         self._seat_robot_base()
         self._write_joints(self._joints0, self._gripper0)

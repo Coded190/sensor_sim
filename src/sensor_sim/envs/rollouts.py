@@ -55,33 +55,95 @@ def collect(config: ExperimentConfig, run: RunLayout, scene: str) -> None:
         _collect(config, run, scene, env, session)
 
 
+def completion_step(rows: list[dict], task, pose: dict) -> int | None:
+    """First control step after which the task's success predicate holds (``None`` if never)."""
+    for index, row in enumerate(rows):
+        state = {**pose, "position": np.asarray(row["next_t_position"]), "yaw": float(row["next_t_yaw"])}
+        if task.success(state):
+            return index
+    return None
+
+
 def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBackend, session: SensorSession) -> None:
+    """Collect until ``collect.episodes`` episodes are kept; with ``require_success`` failures are dropped."""
     folder = run.episodes(scene)
     folder.mkdir(parents=True, exist_ok=True)
     actor = timing_actor(config)
-    expert = make_task(config).expert_action
-    all_rows = []
-    stored = None
-    for episode in range(int(config.collect.episodes)):
-        if episode:
+    task = make_task(config)
+    wanted = int(config.collect.episodes)
+    require = bool(config.collect.require_success)
+    attempts = int(config.collect.max_attempts) or 3 * wanted
+    all_rows: list[dict] = []
+    kept_images: list[dict] = []
+    summary = []
+    for attempt in range(attempts if require else wanted):
+        if len(kept_images) == wanted:
+            break
+        if attempt:
             session.begin_episode()
+        seed = config.seed + attempt
         rows, images = collect_episode(
             env,
             version="physical",
             steps=int(config.collect.steps),
-            seed=config.seed + episode,
+            seed=seed,
             session=session,
             policy=actor,
-            expert=expert,
+            expert=task.expert_action,
         )
-        all_rows.extend(dict(row, episode=episode) for row in rows)
-        stored = (
-            images if stored is None else {key: np.concatenate([stored[key], value]) for key, value in images.items()}
+        pose = env.predicate_pose()
+        success = bool(task.success(pose))
+        metrics = task.metrics(pose)
+        done_at = completion_step(rows, task, pose)
+        keep = success or not require
+        episode = len(kept_images) if keep else None
+        summary.append(
+            {
+                "attempt": attempt,
+                "seed": seed,
+                "episode": episode,
+                "success": int(success),
+                "completion_step": done_at,
+                "t_start_m": rows[0]["t_position"],
+                "t_start_yaw_rad": rows[0]["t_yaw"],
+                **metrics,
+            }
         )
         event_line(
-            "collect_episode", scene=scene, episode=episode, steps=len(rows), backend=config.sim.type, view_matched=1
+            "collect_episode",
+            scene=scene,
+            attempt=attempt,
+            seed=seed,
+            episode=-1 if episode is None else episode,
+            steps=len(rows),
+            success=int(success),
+            completion_step=-1 if done_at is None else done_at,
+            coverage=metrics.get("coverage"),
+            backend=config.sim.type,
+            view_matched=1,
         )
-    assert stored is not None
+        if keep:
+            all_rows.extend(dict(row, episode=episode, seed=seed) for row in rows)
+            kept_images.append(images)
+    successes = sum(item["success"] for item in summary)
+    completions = [item["completion_step"] for item in summary if item["completion_step"] is not None]
+    report = {
+        "scene": scene,
+        "require_success": int(require),
+        "steps": int(config.collect.steps),
+        "wanted": wanted,
+        "kept": len(kept_images),
+        "attempts": len(summary),
+        "success_rate": successes / max(len(summary), 1),
+        "completion_step_max": max(completions, default=None),
+        "completion_step_median": float(np.median(completions)) if completions else None,
+        "episodes": summary,
+    }
+    (folder / "collect_summary.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if len(kept_images) < wanted:
+        event_line("collect_short", scene=scene, kept=len(kept_images), wanted=wanted, attempts=len(summary))
+        raise CheckFailed(f"reason=collect_success kept={len(kept_images)} wanted={wanted} attempts={len(summary)}")
+    stored = {key: np.concatenate([images[key] for images in kept_images]) for key in kept_images[0]}
     for label in ("fast", "physical"):
         require_policy_rgb(stored[f"{label}_rgb"])
     if any(int(row["view_matched"]) != 1 for row in all_rows):
@@ -96,6 +158,7 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
         observations=str(arrays),
         rows=len(all_rows),
         backend=config.sim.type,
+        success_rate=report["success_rate"],
         rgb_fast=float(np.max(stored["fast_rgb"])),
         rgb_physical=float(np.max(stored["physical_rgb"])),
     )

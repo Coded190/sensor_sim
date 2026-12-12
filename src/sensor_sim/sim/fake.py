@@ -65,7 +65,11 @@ class FakeFrankaEnv:
         joints: np.ndarray | None = None,
         t_position: np.ndarray | None = None,
         goal_yaw: float = 0.0,
+        start_jitter_xy_m: float = 0.0,
+        start_jitter_yaw_rad: float = 0.0,
     ) -> None:
+        self.start_jitter_xy_m = float(start_jitter_xy_m)
+        self.start_jitter_yaw_rad = float(start_jitter_yaw_rad)
         self.goal = np.zeros(3, dtype=np.float64) if goal is None else np.asarray(goal, dtype=np.float64)
         self.goal_yaw = float(goal_yaw)
         self.base = np.eye(4, dtype=np.float64) if base is None else np.asarray(base, dtype=np.float64)
@@ -88,10 +92,15 @@ class FakeFrankaEnv:
             self.t_position[2] -= 0.05
         else:
             self.t_position = self._t0.copy()
-        self.t_yaw = 0.0
+        from sensor_sim.sim.base import jittered_start
+
+        self.t_position, self.t_yaw = jittered_start(
+            self.seed, self.t_position, 0.0, self.start_jitter_xy_m, self.start_jitter_yaw_rad
+        )
         self.poses = [self.hand.copy()]
         self.park_offset_m = float(DEFAULT_PARK_OFFSET_M)
         self._force_peak_n = {"tee": 0.0, "fingers": 0.0}
+        self._step_force_n = 0.0
         return self.packet()
 
     def packet(self) -> dict:
@@ -122,8 +131,8 @@ class FakeFrankaEnv:
             "tee_force_peak_n": float(getattr(self, "_force_peak_n", {}).get("tee", 0.0)),
             "finger_force_peak_n": float(getattr(self, "_force_peak_n", {}).get("fingers", 0.0)),
             "t_speed_m_s": 0.0,
-            "step_tee_force_n": 0.0,
-            "step_finger_force_n": 0.0,
+            "step_tee_force_n": float(getattr(self, "_step_force_n", 0.0)),
+            "step_finger_force_n": float(getattr(self, "_step_force_n", 0.0)),
         }
 
     def step(self, action: np.ndarray, *, log: bool = True) -> dict:
@@ -152,6 +161,8 @@ class FakeFrankaEnv:
                 "fingers": max(self._force_peak_n.get("fingers", 0.0), CONTACT_FORCE_N),
             }
         self.control_step += 1
+        # Like Isaac, the next packet reports the contact force of the last step.
+        self._step_force_n = CONTACT_FORCE_N if touched else 0.0
         packet = self.packet()
         packet["t_delta_m"] = float(np.linalg.norm(self.t_position - before))
         packet["hand_delta_m"] = float(np.linalg.norm(self.hand[:3, 3] - before_hand))

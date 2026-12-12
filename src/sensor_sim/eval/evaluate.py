@@ -230,6 +230,7 @@ def _evaluate(
             {
                 "episode": episode,
                 "success": int(success),
+                **task.metrics(pose),
                 "position_error_m": position_error,
                 "sensor_seconds": sensor_seconds,
                 "policy_seconds": policy_seconds,

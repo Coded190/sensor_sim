@@ -543,6 +543,39 @@ def test_setup_tee_has_more_than_three_vertices_and_the_support_clears_the_base(
     for point in (tee["position"], goal):
         assert np.all(point[:2] >= box["min_xy"]) and np.all(point[:2] <= box["max_xy"])
     assert box["top_z"] == pytest.approx(float(tee["vertices"][:, 2].min() + tee["position"][2]))
+    # With the experiment's 2 cm start jitter the support grows by 3 cm and still clears the base.
+    start = np.asarray(room["t_position_m"], dtype=np.float64)
+    wide = support_under_tee(
+        tee["vertices"], start, tee["yaw"], 0.03 + 0.02 + 0.01, goal=goal, goal_yaw=room["goal_yaw_rad"]
+    )
+    assert support_clears_base(wide, base)
+    # After the snap the support top is the kitchen1 counter.
+    assert wide["top_z"] == pytest.approx(room["goal_outline_surface_z_m"], abs=1e-6)
+
+
+def test_start_jitter_is_seeded_bounded_and_off_by_default():
+    from sensor_sim.sim.base import jittered_start
+
+    start = np.array([0.5, 0.1, 0.9])
+    assert jittered_start(3, start, 1.0, 0.0, 0.0) == (pytest.approx(start), 1.0)
+    first = jittered_start(3, start, 1.0, 0.02, 0.17)
+    again = jittered_start(3, start, 1.0, 0.02, 0.17)
+    other = jittered_start(4, start, 1.0, 0.02, 0.17)
+    np.testing.assert_array_equal(first[0], again[0])
+    assert first[1] == again[1]
+    assert not np.allclose(first[0], other[0])
+    draws = [jittered_start(seed, start, 1.0, 0.02, 0.17) for seed in range(200)]
+    offsets = np.array([position - start for position, _yaw in draws])
+    yaws = np.array([yaw - 1.0 for _position, yaw in draws])
+    assert np.all(np.abs(offsets[:, :2]) <= 0.02) and np.all(offsets[:, 2] == 0.0)
+    assert np.all(np.abs(yaws) <= 0.17) and np.std(yaws) > 0.05
+
+
+def test_fake_reset_jitters_the_t_per_seed():
+    env = FakeFrankaEnv(t_position=np.array([0.5, 0.0, 0.1]), start_jitter_xy_m=0.02, start_jitter_yaw_rad=0.17)
+    first = env.reset(1)["t_position"].copy()
+    assert not np.allclose(env.reset(2)["t_position"], first)
+    np.testing.assert_array_equal(env.reset(1)["t_position"], first)
 
 
 def test_park_keeps_the_fingertips_off_the_kitchen1_t():
@@ -594,26 +627,87 @@ def test_kitchen1_t_loads_in_its_own_frame_as_two_boxes():
     assert bar_center == pytest.approx([0.0, 0.022, 0.0], abs=1e-6)
 
 
-def test_scripted_push_commands_through_centroid_after_contact_force():
-    from sensor_sim.tasks.place_t.expert import CONTACT_FORCE_N, PUSH_DISTANCE_M, pinch_world, scripted_push
+def _contact_packet(goal_offset):
+    from sensor_sim.tasks.place_t.expert import pinch_world
 
     packet = FakeFrankaEnv().packet()
     pinch = pinch_world(packet["hand_pose"])
     packet["t_position"] = pinch + np.array([0.026, 0.0, 0.0])
-    packet["goal"] = packet["t_position"] + np.array([0.10, 0.0, 0.0])
+    packet["goal"] = packet["t_position"] + np.array([goal_offset, 0.0, 0.0])
+    packet["t_yaw"], packet["goal_yaw"] = 0.0, 0.0
     packet["park_offset_m"] = 0.026
     packet["hand_pose"] = packet["hand_pose"].copy()
     packet["hand_pose"][:3, 3] = (
         packet["t_position"] - np.array([0.026, 0.0, 0.0]) - packet["hand_pose"][:3, 2] * 0.1123
     )
+    return packet
+
+
+def test_scripted_push_leads_the_t_by_the_distance_left_to_the_goal():
+    from sensor_sim.tasks.place_t.expert import (
+        CONTACT_FORCE_N,
+        CONTACT_OVERLAP_M,
+        PARK_CLEARANCE_M,
+        PUSH_GAIN,
+        PUSH_MAX_STEP_M,
+        scripted_push,
+    )
+
+    packet = _contact_packet(0.10)
     # Without force, stay in the overlap phase (command toward the face).
     cold = scripted_push(packet)
-    assert float(cold[0]) > 0.0
-    assert float(cold[0]) < PUSH_DISTANCE_M
-    packet["tee_force_peak_n"] = CONTACT_FORCE_N
-    packet["finger_force_peak_n"] = CONTACT_FORCE_N
+    assert float(cold[0]) == pytest.approx(PARK_CLEARANCE_M + CONTACT_OVERLAP_M, abs=1e-6)
+    packet["tee_force_peak_n"] = packet["finger_force_peak_n"] = CONTACT_FORCE_N
+    # Contact earlier but none this step: advance one push step to find the face.
+    searching = scripted_push(packet)
+    assert float(searching[0]) == pytest.approx(PUSH_MAX_STEP_M, abs=1e-6)
+    packet["step_tee_force_n"] = CONTACT_FORCE_N
+    far = scripted_push(packet)
+    assert float(far[0]) == pytest.approx(PUSH_MAX_STEP_M, abs=1e-6)
+    near = _contact_packet(0.012)
+    near["tee_force_peak_n"] = near["finger_force_peak_n"] = near["step_tee_force_n"] = CONTACT_FORCE_N
+    slow = scripted_push(near)
+    assert float(slow[0]) == pytest.approx(PUSH_GAIN * 0.012, abs=1e-6)
+    assert float(far[4]) == 0.0 and float(far[3]) == 0.0
+
+
+def test_scripted_push_backs_off_and_rises_once_the_outline_is_covered():
+    from sensor_sim.tasks.place_t.expert import APPROACH_CLEARANCE_M, CONTACT_FORCE_N, scripted_push
+
+    packet = _contact_packet(0.001)
+    packet["tee_force_peak_n"] = packet["finger_force_peak_n"] = CONTACT_FORCE_N
     command = scripted_push(packet)
-    assert float(command[0]) == pytest.approx(PUSH_DISTANCE_M + 0.026, abs=1e-3)
+    assert float(command[0]) < 0.0
+    assert float(command[2]) == pytest.approx(APPROACH_CLEARANCE_M, abs=1e-6)
+
+
+def test_yaw_error_shifts_the_contact_along_the_bar():
+    from sensor_sim.tasks.place_t.expert import YAW_OFFSET_MAX_M, YAW_PUSH_SIGN, yaw_contact_offset_m
+
+    assert yaw_contact_offset_m(0.0, 0.0) == 0.0
+    assert np.sign(yaw_contact_offset_m(0.0, 0.05)) == np.sign(YAW_PUSH_SIGN)
+    assert abs(yaw_contact_offset_m(0.0, 1.0)) == pytest.approx(YAW_OFFSET_MAX_M)
+
+
+@pytest.mark.parametrize("goal_offset", [(0.08, 0.0), (0.17, -0.02)])
+def test_scripted_push_covers_the_goal_outline_and_stays_on_the_fake_backend(goal_offset):
+    # Straight pushes like kitchen1's (17.5 cm, a few cm lateral). The fake's
+    # kinematic contact and IK are too crude for long re-parks; Isaac is the
+    # real check (the pilot collect).
+    from sensor_sim.tasks.place_t.expert import scripted_push
+    from sensor_sim.tasks.place_t.task import place_t_metrics
+
+    env = FakeFrankaEnv()
+    start = env.t_position.copy()
+    env.goal = start + np.array([*goal_offset, 0.0])
+    env.goal_yaw = env.t_yaw
+    coverage = []
+    for _ in range(120):
+        env.step(scripted_push(env.packet()), log=False)
+        coverage.append(place_t_metrics(env.predicate_pose())["coverage"])
+    reached = next(index for index, value in enumerate(coverage) if value >= 0.80)
+    assert min(coverage[reached:]) >= 0.80
+    assert place_t_episode_success(env.predicate_pose())
 
 
 def test_rgb_film_keeps_depth_and_albedo_when_alpha_is_omitted():

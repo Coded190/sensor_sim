@@ -14,7 +14,10 @@ def make_env(config: ExperimentConfig, scene: str, *, backend: str | None = None
     """A launched physics backend for ``scene``. ``backend`` overrides ``config.sim.type``."""
     robot = get_robot(config.robot.type)
     entry = SIMS.get(backend or config.sim.type)
-    return entry.build(scene, load_placement(scene), robot)
+    room = dict(load_placement(scene))
+    room["start_jitter_xy_m"] = float(config.task.start_jitter_xy_m)
+    room["start_jitter_yaw_rad"] = float(config.task.start_jitter_yaw_rad)
+    return entry.build(scene, room, robot)
 
 
 def make_task(config: ExperimentConfig) -> Task:

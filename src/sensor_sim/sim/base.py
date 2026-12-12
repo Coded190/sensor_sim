@@ -74,4 +74,21 @@ def room_pose(room: dict) -> dict:
         "joints": np.asarray(room["joints_rad"], dtype=np.float64),
         "t_position": np.asarray(room["t_position_m"], dtype=np.float64),
         "goal_yaw": float(room["goal_yaw_rad"]),
+        "start_jitter_xy_m": float(room.get("start_jitter_xy_m", 0.0)),
+        "start_jitter_yaw_rad": float(room.get("start_jitter_yaw_rad", 0.0)),
     }
+
+
+def jittered_start(seed: int, position, yaw: float, xy_m: float, yaw_rad: float) -> tuple[np.ndarray, float]:
+    """The T start for one episode: uniform within +-``xy_m`` per axis and +-``yaw_rad``, seeded by ``seed``.
+
+    With both limits zero the authored start comes back unchanged. The stream
+    is ``SeedSequence([seed, 1])`` so it does not share draws with other seeded RNGs.
+    """
+    start = np.asarray(position, dtype=np.float64).reshape(3).copy()
+    if xy_m <= 0.0 and yaw_rad <= 0.0:
+        return start, float(yaw)
+    rng = np.random.default_rng(np.random.SeedSequence([int(seed), 1]))
+    offset = rng.uniform(-1.0, 1.0, size=3) * np.array([xy_m, xy_m, yaw_rad])
+    start[:2] += offset[:2]
+    return start, float(yaw) + float(offset[2])

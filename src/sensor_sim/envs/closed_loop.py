@@ -101,6 +101,8 @@ def collect_episode(
                 "label": action.tolist(),
                 "t_position": packet["t_position"].tolist(),
                 "next_t_position": nxt["t_position"].tolist(),
+                "t_yaw": float(packet["t_yaw"]),
+                "next_t_yaw": float(nxt["t_yaw"]),
                 "t_delta_m": float(nxt.get("t_delta_m", np.linalg.norm(nxt["t_position"] - packet["t_position"]))),
                 "hand_xyz": packet["hand_pose"][:3, 3].tolist(),
                 "hand_delta_m": float(nxt["hand_delta_m"]),
