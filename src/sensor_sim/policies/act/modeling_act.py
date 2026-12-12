@@ -15,11 +15,15 @@ Changed for this study, and why:
 - Each modality's tokens get a learned modality embedding, and the IMU gets its
   own token, so the encoder can tell the sensors apart.
 - ``modality_dropout`` masks a whole sensor's tokens (key padding) per sample.
+- The learning rate warms up and decays, and gradients are clipped at norm 1
+  (LeRobot: constant rate, clip 10), so the from-scratch stem does not collapse.
 - The chunk is 8 with all 8 executed, to keep the 20 Hz timing in
   ``envs.timing``; the paper uses 100 at 50 Hz.
 """
 
 from __future__ import annotations
+
+import math
 
 import numpy as np
 import torch
@@ -218,6 +222,12 @@ class ACTPolicy(SensorPolicy):
         kld = (-0.5 * (1 + log_sigma_x2 - mu.pow(2) - log_sigma_x2.exp())).sum(-1).mean()
         loss = l1 + float(self.config.kl_weight) * kld
         return loss, {"l1": float(l1.detach()), "kld": float(kld.detach())}
+
+    def lr_factor(self, step: int, total: int) -> float:
+        warmup = int(self.config.lr_warmup_steps)
+        if warmup <= 0:
+            return 1.0
+        return min(1.0, (step + 1) / warmup) * 0.5 * (1.0 + math.cos(math.pi * step / max(total, 1)))
 
     @torch.no_grad()
     def predict_action_chunk(self, batch: dict[str, torch.Tensor]) -> torch.Tensor:

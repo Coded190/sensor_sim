@@ -65,6 +65,7 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     last = 0.0
     seed = int(np.random.SeedSequence(config.seed).generate_state(1, dtype=np.uint64)[0])
     sampler = torch.Generator().manual_seed(seed)
+    clip = float(getattr(policy.config, "grad_clip_norm", 0.0))
     policy.train()
     for step in range(int(config.train.steps)):
         draw = torch.randint(0, count, (batch_size,), generator=sampler)
@@ -76,6 +77,8 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
         loss, _info = policy(batch)
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
+        if clip > 0.0:
+            torch.nn.utils.clip_grad_norm_(policy.parameters(), clip)
         optimizer.step()
         schedule.step()
         last = float(loss.detach())

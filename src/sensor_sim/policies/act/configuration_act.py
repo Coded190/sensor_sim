@@ -21,4 +21,8 @@ class ACTConfig:
     kl_weight: float = 10.0
     dropout: float = 0.1
     weight_decay: float = 1e-4
+    # Without these the from-scratch image stem collapsed within 1000 steps at
+    # lr 1e-4 and the policy ran on joint angles alone.
+    lr_warmup_steps: int = 500  # linear warmup, then cosine decay to 0
+    grad_clip_norm: float = 1.0
     modality_dropout: float = 0.0  # chance of masking each non-RGB sensor per training sample

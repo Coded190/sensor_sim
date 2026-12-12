@@ -263,3 +263,14 @@ def test_the_trainer_fits_a_collected_run(kind, tmp_path):
     assert metrics["chunks"] == 2 * (18 - (7 if kind == "diffusion" else 0))
     policy = load_policy(checkpoint)
     assert policy.stats()[f"{OBS_IMAGE}.rgb:mean"] != [0.0, 0.0, 0.0]
+
+
+def test_act_warms_up_decays_and_clips_so_the_image_stem_survives():
+    from sensor_sim.policies.factory import make_policy
+
+    policy = make_policy("act", condition="s0_rgb")
+    factors = [policy.lr_factor(step, 12500) for step in (0, 499, 6250, 12500)]
+    assert factors[0] == pytest.approx(1 / 500) and factors[1] > 0.99
+    assert factors[2] == pytest.approx(0.5) and factors[3] == pytest.approx(0.0)
+    assert policy.config.grad_clip_norm == 1.0
+    assert make_policy("act", condition="s0_rgb", lr_warmup_steps=0).lr_factor(0, 10) == 1.0
