@@ -76,7 +76,7 @@ The 48 cells alone cannot answer RQ1 and RQ2: they have one training seed, every
 | `challenges` | RQ1: which sensors help when the policy can train in the hard condition? | ACT, all 16 cells, in two scenes: the T in the counter's colour, and dim light. Each has its own demos in `<run>/challenges/<name>/` | 32 | 32 |
 
 - **Dim** is refused at eval only. Images are in radiance units, so a policy trained in the lit room would get inputs 200 times smaller. That tests the scaling, not the sensor.
-- **Why ACT only, outside `cross`.** It is the cheapest policy to train. A result from these studies is about ACT until it is repeated on another policy.
+- **Why ACT only, outside `cross`.** It is the cheapest policy to train. A result from these studies is about ACT until it is repeated on another policy: `--studies seeds --study-policies diffusion` repeats the seed study on Diffusion.
 - **A gain counts as a finding** only if its sign is the same for every training seed. The interval over start poses alone is not enough.
 - **Still missing:** transparent and reflective objects, where depth sensors fail. The room is matte for now.
 

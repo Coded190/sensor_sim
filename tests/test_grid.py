@@ -42,6 +42,7 @@ def _args(run_dir: Path, **changes) -> argparse.Namespace:
         "conditions": None,
         "stages": "collect,train,eval,report",
         "studies": "",
+        "study_policies": "act",
         "skip_main": False,
         "smolvla_steps": None,
         "freeze_vision": False,
@@ -330,3 +331,15 @@ def test_the_grid_waits_while_other_programs_fill_the_card(tmp_path, capsys):
     assert scheduler.place(job, [{**busy[0], "used": 200.0}]) == 0
     scheduler.gpu_mib[scheduler.key(job)] = 20000.0  # more than the card has: waiting would never end
     assert scheduler.place_alone(job, busy) == 0
+
+
+def test_the_seed_study_can_run_diffusion_alone(tmp_path):
+    main = grid.Grid(_args(tmp_path)).jobs
+    jobs = grid.Grid(_args(tmp_path, studies="seeds", study_policies="diffusion")).jobs
+    added = [job for name, job in jobs.items() if name not in main and job.kind != "report"]
+    assert len(added) == 2 * 2 * 16 and {job.policy for job in added} == {"diffusion"}
+    job = jobs["train-diffusion-itof-fast-2"]
+    config = _job_config(job)
+    assert (config.policy.type, config.train_seed, job.checkpoint_key) == ("diffusion", 2, "2")
+    with pytest.raises(SystemExit, match="study-policies"):
+        grid.Grid(_args(tmp_path, study_policies="smolvla"))

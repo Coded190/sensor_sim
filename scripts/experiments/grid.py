@@ -58,6 +58,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from itertools import product
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -125,7 +126,9 @@ HELDOUT_DEMOS = 6
 HELDOUT_SEED = 500  # collect uses seeds 0-99 and evals start at 10 000
 LOCK_STALE_S = 600.0  # a running driver refreshes its lock every few seconds
 STUDIES = ("cross", "camouflage", "drop", "samples", "seeds", "challenges")
-STUDY_POLICY = "act"  # the cheapest to train; cross uses every policy, because it trains nothing
+# Policies the studies may train: SmolVLA trains in another environment and cannot mask a sensor.
+# The default is ACT, the cheapest. cross uses every policy, because it trains nothing.
+STUDY_POLICIES = ("act", "diffusion")
 DROPOUT = ("policy.options.modality_dropout=0.3", "policy.options.dropout_rgb=true")
 SAMPLE_DEMOS = (10, 20)
 SAMPLE_CONDITIONS = ("s0_rgb", "stereo", "itof", "all")
@@ -268,6 +271,9 @@ class Grid:
         unknown = set(self.studies) - set(STUDIES)
         if unknown:
             raise SystemExit(f"unknown studies: {', '.join(sorted(unknown))}; known: {', '.join(STUDIES)}")
+        self.study_policies = [p for p in args.study_policies.split(",") if p]
+        if not self.study_policies or set(self.study_policies) - set(STUDY_POLICIES):
+            raise SystemExit(f"--study-policies must be from {', '.join(STUDY_POLICIES)}")
         self.smolvla_steps = int(args.smolvla_steps or self.config.train.steps)
         state = self._load(self.state_path)
         self.freeze_vision = bool(args.freeze_vision or state.get("smolvla_freeze_vision", False))
@@ -431,31 +437,28 @@ class Grid:
                     self._study_job("cross", policy, condition, version, showing=(f"eval.version={other}",))
 
     def _study_camouflage(self) -> None:
-        for condition in self.conditions:
-            for version in self.versions:
-                self._study_job("camouflage", STUDY_POLICY, condition, version, showing=("eval.challenge=camouflage",))
+        for policy, condition, version in product(self.study_policies, self.conditions, self.versions):
+            self._study_job("camouflage", policy, condition, version, showing=("eval.challenge=camouflage",))
 
     def _study_drop(self) -> None:
         images, use_imu = condition_spec("all")
         sensors = ("rgb", *images, *(("imu",) if use_imu else ()))
-        for version in self.versions:
-            for training in ((), DROPOUT):
-                if training:
-                    self._study_job("drop", STUDY_POLICY, "all", version, training)
-                for sensor in sensors:
-                    self._study_job("drop", STUDY_POLICY, "all", version, training, (f"eval.drop_sensors=[{sensor}]",))
+        for policy, version, training in product(self.study_policies, self.versions, ((), DROPOUT)):
+            if training:
+                self._study_job("drop", policy, "all", version, training)
+            for sensor in sensors:
+                self._study_job("drop", policy, "all", version, training, (f"eval.drop_sensors=[{sensor}]",))
 
     def _study_samples(self) -> None:
-        for condition in SAMPLE_CONDITIONS:
-            for version in self.versions:
-                for demos in SAMPLE_DEMOS:
-                    self._study_job("samples", STUDY_POLICY, condition, version, (f"train.episodes={demos}",))
+        cells = product(self.study_policies, SAMPLE_CONDITIONS, self.versions, SAMPLE_DEMOS)
+        for policy, condition, version, demos in cells:
+            self._study_job("samples", policy, condition, version, (f"train.episodes={demos}",))
 
     def _study_seeds(self) -> None:
-        for seed in TRAIN_SEEDS:
-            for condition in self.conditions:
-                for version in self.versions:
-                    self._study_job("seeds", STUDY_POLICY, condition, version, (f"train.seed={seed}",))
+        for seed, policy, condition, version in product(
+            TRAIN_SEEDS, self.study_policies, self.conditions, self.versions
+        ):
+            self._study_job("seeds", policy, condition, version, (f"train.seed={seed}",))
 
     def _study_challenges(self) -> None:
         """A separate small grid per challenge: the demos differ, so nothing can be shared with the main run."""
@@ -463,27 +466,26 @@ class Grid:
             root, challenge = f"challenges/{name}", f"sensors.challenge={name}"
             demos = self._collect_jobs(f"-{name}", "challenges", root, (challenge,))
             evals = []
-            for condition in self.conditions:
-                for version in self.versions:
-                    cell = ("--set", challenge, "--set", f"policy.type={STUDY_POLICY}")
-                    cell += ("--condition", condition, "--version", version)
-                    label = f"{STUDY_POLICY}-{condition}-{version}-trained_in_{name}"
-                    key = str(self.seed)
-                    for family, deps in (("train", demos), ("eval", [f"train-{label}"])):
-                        self.jobs[f"{family}-{label}"] = Job(
-                            f"{family}-{label}",
-                            f"{family}_{STUDY_POLICY}",
-                            self._sensor_sim(family, *cell, root=root),
-                            list(deps),
-                            STUDY_POLICY,
-                            condition,
-                            version,
-                            key,
-                            key,
-                            "challenges",
-                            root,
-                        )
-                    evals.append(f"eval-{label}")
+            for policy, condition, version in product(self.study_policies, self.conditions, self.versions):
+                cell = ("--set", challenge, "--set", f"policy.type={policy}")
+                cell += ("--condition", condition, "--version", version)
+                label = f"{policy}-{condition}-{version}-trained_in_{name}"
+                key = str(self.seed)
+                for family, deps in (("train", demos), ("eval", [f"train-{label}"])):
+                    self.jobs[f"{family}-{label}"] = Job(
+                        f"{family}-{label}",
+                        f"{family}_{policy}",
+                        self._sensor_sim(family, *cell, root=root),
+                        list(deps),
+                        policy,
+                        condition,
+                        version,
+                        key,
+                        key,
+                        "challenges",
+                        root,
+                    )
+                evals.append(f"eval-{label}")
             argv = self._sensor_sim("report", "--set", challenge, root=root)
             self.jobs[f"report-{name}"] = Job(f"report-{name}", "report", argv, evals, study="challenges", root=root)
 
@@ -907,6 +909,11 @@ def main() -> int:
     parser.add_argument("--stages", default="collect,train,eval,report", help="job families to run")
     parser.add_argument(
         "--studies", default="", help=f"follow-ups after the main grid: all, or from {','.join(STUDIES)}"
+    )
+    parser.add_argument(
+        "--study-policies",
+        default="act",
+        help=f"policies of every study except cross, from {','.join(STUDY_POLICIES)}",
     )
     parser.add_argument("--skip-main", action="store_true", help="run only the studies; the main grid runs elsewhere")
     parser.add_argument("--smolvla-steps", type=int, default=None, help="default: train.steps from the config")
