@@ -180,7 +180,10 @@ class IsaacFrankaEnv:
         sys.argv = [sys.argv[0], "--headless", "--enable_cameras"]
         from isaaclab.app import AppLauncher
 
-        self._app = AppLauncher(headless=True, enable_cameras=True).app
+        # With multi-GPU rendering on, Isaac Sim 5.1 segfaults in librtx.scenedb on a machine with two RTX PRO 6000
+        # and driver 595. A job uses one GPU, and Mitsuba renders every image, so nothing needs it.
+        kit_args = "--/renderer/multiGpu/enabled=false"
+        self._app = AppLauncher(headless=True, enable_cameras=True, kit_args=kit_args).app
         import isaaclab.sim as sim_utils
         import omni.kit.app
         import omni.kit.commands
