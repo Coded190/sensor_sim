@@ -348,7 +348,7 @@ def test_a_new_driver_takes_over_a_job_that_still_runs(tmp_path):
             time.sleep(0.05)
         second = grid.Grid(_args(tmp_path, max_jobs_per_gpu=1))
         job = second.jobs[name]
-        job.argv = argv
+        job.argv = ["sensor-sim", *argv[1:]]  # an eval starts as sensor-sim and goes on as Isaac's Python
         second.adopt()
         assert [j.name for j in second.running()] == [name]
         assert job.gpu == 1 and job.process.pid == process.pid and job.process.poll() is None

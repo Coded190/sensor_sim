@@ -691,8 +691,9 @@ class Grid:
         for job in self.jobs.values():
             if job.status != "pending":
                 continue
-            # A script's command line starts with its interpreter, so compare the end.
-            found = next((p for p in processes if p[1][-len(job.argv) :] == job.argv), None)
+            # Compare the arguments, not the program: collect and eval replace themselves with Isaac's Python.
+            arguments = job.argv[1:]
+            found = next((p for p in processes if p[1][-len(arguments) :] == arguments), None)
             if found is None:
                 if self.is_done(job):  # it ended after the job list was made
                     job.status = "done"
