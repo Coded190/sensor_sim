@@ -110,3 +110,45 @@ def test_each_replan_sends_its_own_repeatable_noise_seed():
         for _ in range(2):
             policy.predict_action_chunk(batch)
     assert len(set(sent[:4])) == 4 and sent[:2] == sent[4:]
+
+
+def test_stored_image_features_equal_the_live_encoder_and_leave_the_policy_unchanged():
+    path = repo_path("scripts", "policy", "train_smolvla.py")
+    spec = importlib.util.spec_from_file_location("train_smolvla", path)
+    assert spec is not None and spec.loader is not None
+    trainer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(trainer)
+
+    class Encoder:
+        def embed_image(self, image):
+            return image.flatten(2).mean(-1, keepdim=True) * 3.0
+
+    class Policy:
+        """The two methods of LeRobot's policy that turn images into features."""
+
+        def __init__(self):
+            names = [trainer.CAMERAS.IMAGE_PREFIX + name for name in ("wrist", "itof")]
+            self.config = types.SimpleNamespace(image_features=names)
+            self.model = types.SimpleNamespace(vlm_with_expert=Encoder())
+
+        def prepare_images(self, batch):
+            images = [batch[name] * 2.0 - 1.0 for name in self.config.image_features if name in batch]
+            return images, [torch.ones(len(image), dtype=torch.bool) for image in images]
+
+        def features(self, batch):
+            images, masks = self.prepare_images(batch)
+            return [self.model.vlm_with_expert.embed_image(image) for image in images], masks
+
+    policy = Policy()
+    frames = np.random.default_rng(0).random((2, 10, 3, 8, 8), dtype=np.float32)
+    cameras = {"wrist": frames[0], "itof": frames[1]}
+    draw = np.array([7, 2, 2])
+    batch = {trainer.CAMERAS.IMAGE_PREFIX + name: torch.from_numpy(value[draw]) for name, value in cameras.items()}
+    live, live_masks = policy.features(batch)
+    stored = trainer.ImageFeatures(policy, cameras, "cpu", batch=4)
+    with stored.batch(draw):
+        cached, masks = policy.features({})  # the images are not needed any more
+    assert all(torch.allclose(a, b) for a, b in zip(live, cached, strict=True))
+    assert all(torch.equal(a, b) for a, b in zip(live_masks, masks, strict=True))
+    again, _ = policy.features(batch)
+    assert all(torch.equal(a, b) for a, b in zip(live, again, strict=True))

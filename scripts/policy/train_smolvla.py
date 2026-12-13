@@ -22,6 +22,7 @@ the same ``metrics.json``, ``train_log.jsonl``, ``model.json`` and
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import sys
@@ -185,6 +186,43 @@ def unfreeze_vision(policy) -> int:
     return count
 
 
+class ImageFeatures:
+    """What the frozen SigLIP and its connector make of every training image, computed once.
+
+    The images are never augmented, so each pass over the demos would compute the same features again.
+    They stay in system memory (about 730 MiB per camera for 50 demos); a batch is copied at each step.
+    """
+
+    def __init__(self, policy, cameras: dict[str, np.ndarray], device: str, batch: int = 64) -> None:
+        self.policy, self.device = policy, device
+        encode = policy.model.vlm_with_expert.embed_image
+        self.features: list[torch.Tensor] = []
+        with torch.no_grad():
+            for name in policy.config.image_features:
+                frames = cameras[name.removeprefix(CAMERAS.IMAGE_PREFIX)]
+                parts = []
+                for start in range(0, len(frames), batch):
+                    part = torch.from_numpy(frames[start : start + batch]).to(device)
+                    images, _masks = policy.prepare_images({name: part})
+                    parts.append(encode(images[0]).cpu())
+                self.features.append(torch.cat(parts))
+        torch.cuda.empty_cache()  # the encoder's batches are larger than a training step needs
+
+    @contextlib.contextmanager
+    def batch(self, draw: np.ndarray):
+        """Inside this block the policy's forward pass reads the stored features of samples ``draw``."""
+        index = torch.from_numpy(draw)
+        picked = [part[index].to(self.device) for part in self.features]
+        mask = torch.ones(len(draw), dtype=torch.bool, device=self.device)
+        vlm = self.policy.model.vlm_with_expert
+        self.policy.prepare_images = lambda _batch: (picked, [mask] * len(picked))
+        vlm.embed_image = lambda features: features
+        try:
+            yield
+        finally:
+            del self.policy.prepare_images, vlm.embed_image
+
+
 def _stats(values: np.ndarray) -> dict[str, torch.Tensor]:
     flat = values.reshape(-1, values.shape[-1]).astype(np.float64)
     std = flat.std(axis=0)
@@ -205,6 +243,12 @@ def main() -> None:
     parser.add_argument("--version", default="physical", choices=("physical", "fast"))
     parser.add_argument("--condition", default="s0_rgb", choices=tuple(CAMERAS.CONDITIONS))
     parser.add_argument("--freeze-vision", action="store_true", help="keep SigLIP frozen (the out-of-memory fallback)")
+    parser.add_argument(
+        "--cache-features",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="with a frozen SigLIP, encode every image once and not at every step",
+    )
     parser.add_argument("--steps", type=int, default=2000)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--lr", type=float, default=1e-4)
@@ -280,17 +324,23 @@ def main() -> None:
 
     count = states.shape[0]
     started = time.perf_counter()
+    features = ImageFeatures(policy, cameras, device) if args.freeze_vision and args.cache_features else None
+    if features:
+        size = sum(part.nbytes for part in features.features) / 2**20
+        print(f"event=smolvla_features mib={size:.0f} seconds={time.perf_counter() - started:.1f}", flush=True)
     last = float("nan")
     for step in range(args.steps):
         draw = rng.integers(0, count, size=min(args.batch_size, count))
-        batch = {CAMERAS.IMAGE_PREFIX + name: torch.from_numpy(frames[draw]) for name, frames in cameras.items()}
-        batch["observation.state"] = torch.from_numpy(states[draw])
+        batch: dict = {"observation.state": torch.from_numpy(states[draw])}
+        if features is None:
+            batch |= {CAMERAS.IMAGE_PREFIX + name: torch.from_numpy(frames[draw]) for name, frames in cameras.items()}
         batch["action"] = torch.from_numpy(chunks[draw])
         batch["task"] = [task] * len(draw)
         try:
             processed = preprocessor(batch)
             processed["action_is_pad"] = torch.from_numpy(pads[draw]).to(device)
-            loss, _info = policy.forward(processed)
+            with features.batch(draw) if features else contextlib.nullcontext():
+                loss, _info = policy.forward(processed)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
         except torch.cuda.OutOfMemoryError:

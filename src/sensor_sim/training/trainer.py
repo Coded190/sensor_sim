@@ -129,6 +129,9 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     policy = make_policy(config.policy.type, condition=config.policy.condition, **config.policy.options)
     samples = _samples(policy, rows)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    # RTX 5080, batch 8: 24 % to 29 % more Diffusion steps per second, 4 % to 14 % more for ACT. ACT held-out error in y
+    # went from 2.74 to 2.79 mm (one cell).
+    torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = True
     event_line("train_device", device=str(device))
     with observations:
         data = policy.episode_dataset(cast(Any, observations), samples, version=config.policy.version)
