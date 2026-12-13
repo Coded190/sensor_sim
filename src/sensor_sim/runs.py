@@ -5,6 +5,7 @@
   config.yaml                  resolved experiment config of the first command
   episodes/<scene>/            transitions.json + observations.npz (both sensor stacks)
   episodes_heldout/<scene>/    the same files for demos that no policy trains on (optional)
+  collect_partial/             finished demos of a collect that has not ended; deleted at its end
   checkpoints/<scene>/<version>/<condition>/<policy>/seed<k>/
     final/                     config.json, model.pt, stats.json, metrics.json, run.json,
                                train_log.jsonl, model.json, architecture.txt

@@ -103,3 +103,38 @@ def test_a_crash_while_saving_leaves_no_summary_and_no_partial_archive(gated, tm
         gated(tmp_path, ["collect.episodes=2"])
     # The grid reads collect_summary.json as "the demos are complete".
     assert sorted(path.name for path in (tmp_path / "episodes" / "kitchen1").iterdir()) == ["transitions.json"]
+
+
+def test_a_crashed_collect_resumes_and_matches_an_uninterrupted_one(gated, tmp_path, monkeypatch):
+    overrides = ["collect.episodes=3", "collect.require_success=true"]
+    whole = gated(tmp_path / "whole", overrides)
+    ran = []
+
+    def crash_on_seed_3(env, *, steps, seed, **kwargs):
+        if seed == 3 and 3 not in ran:
+            ran.append(seed)
+            raise RuntimeError("renderer crash")
+        ran.append(seed)
+        return _fake_episode(env, steps=steps, seed=seed, **kwargs)
+
+    monkeypatch.setattr(rollouts, "collect_episode", crash_on_seed_3)
+    with pytest.raises(RuntimeError, match="renderer crash"):
+        gated(tmp_path / "resumed", overrides)
+    assert not (tmp_path / "resumed" / "episodes" / "kitchen1" / "collect_summary.json").exists()
+    resumed = gated(tmp_path / "resumed", overrides)
+
+    assert ran == [0, 1, 2, 3, 3, 4]  # finished attempts, kept or dropped, do not run again
+    for name in ("transitions.json", "collect_summary.json"):
+        assert (resumed / name).read_text() == (whole / name).read_text()
+    left, right = np.load(resumed / "observations.npz"), np.load(whole / "observations.npz")
+    assert left.files == right.files
+    assert all(np.array_equal(left[key], right[key]) for key in left.files)
+    assert not list((tmp_path / "resumed" / "collect_partial").rglob("*.npz"))
+
+
+def test_attempts_made_with_other_settings_are_not_reused(tmp_path):
+    def folder(*overrides):
+        return rollouts.PartialDemos(load_config(None, list(overrides)), tmp_path).folder
+
+    assert folder() == folder("collect.episodes=7")
+    assert len({folder(), folder("collect.steps=9"), folder("sensors.challenge=camouflage"), folder("seed=5")}) == 4
