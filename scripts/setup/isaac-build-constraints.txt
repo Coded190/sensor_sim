@@ -1,0 +1,2 @@
+# flatdict 4.0.1 (Isaac Lab) builds with pkg_resources, which newer setuptools removed.
+setuptools==80.9.0
