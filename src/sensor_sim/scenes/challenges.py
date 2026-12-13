@@ -14,12 +14,17 @@ one to a whole run (demos and evals); ``eval.challenge`` shows it only at eval.
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import numpy as np
+
 from sensor_sim.errors import ClosedLoopError
 
 CHALLENGES = ("camouflage", "dim")
 DIM_FACTOR = 0.005
 DIM_MAX_E_PER_UNIT = 2000.0
 """Longest camera exposure in the dim room: about 3 electrons per film pixel from the counter (assumed)."""
+PATCH_M = 0.1
 EVAL_ONLY = ("camouflage",)
 """Challenges that a policy trained in the nominal scene can be shown. ``dim`` is not one: images are
 in radiance units, so its inputs would be 200 times smaller, which tests the scaling, not the sensor."""
@@ -39,12 +44,53 @@ def dim_lighting(lighting: dict, factor: float = DIM_FACTOR) -> dict:
     }
 
 
-def surface_bsdf(scene: dict, shape_id: str) -> dict:
-    """The material of a room shape in a scene dict, for the camouflaged T."""
+def surface_bsdf(scene: dict, shape_id: str, position: np.ndarray) -> dict:
+    """The matte color of a room shape at ``position`` (world, on its surface), for the camouflaged T.
+
+    A textured surface gives the mean color of the ``PATCH_M`` square around the position.
+    """
     node = scene[shape_id]
     mesh = scene[node["shapegroup"]["id"]]["mesh"] if node.get("type") == "instance" else node
     bsdf = mesh["bsdf"]
+    if bsdf.get("type") == "twosided":
+        bsdf = bsdf["bsdf"]
     reflectance = bsdf.get("reflectance") or {}
+    if bsdf.get("type") == "diffuse" and reflectance.get("type") == "bitmap":
+        color = _texture_color(Path(mesh["filename"]), Path(reflectance["filename"]), np.asarray(position))
+        return {"type": "diffuse", "reflectance": {"type": "rgb", "value": color}}
     if bsdf.get("type") != "diffuse" or reflectance.get("type") != "rgb":
         raise ClosedLoopError(f"reason=camouflage_needs_plain_diffuse shape={shape_id} bsdf={bsdf}")
     return {"type": "diffuse", "reflectance": dict(reflectance)}
+
+
+def _texture_color(ply: Path, image: Path, position: np.ndarray) -> list[float]:
+    """Mean linear color of an sRGB texture over the horizontal patch of a mesh around ``position``."""
+    from PIL import Image
+
+    from sensor_sim.utils.mesh_io import read_ply_mesh
+
+    mesh = read_ply_mesh(ply)
+    faces = np.array([[corner[0] for corner in face] for face in mesh["corners"]])
+    a, b, c = (mesh["vertices"][faces[:, i]] for i in range(3))
+    uv = mesh["texcoords"][faces]
+    encoded = np.asarray(Image.open(image).convert("RGB"), dtype=np.float64) / 255.0
+    linear = np.where(encoded <= 0.04045, encoded / 12.92, ((encoded + 0.055) / 1.055) ** 2.4)
+    height, width = linear.shape[:2]
+    ab, ac = b - a, c - a
+    area = ab[:, 0] * ac[:, 1] - ac[:, 0] * ab[:, 1]
+    level = np.abs(area) > 1e-14
+    colors = []
+    for offset in np.stack(np.meshgrid(*[np.linspace(-PATCH_M / 2, PATCH_M / 2, 21)] * 2), axis=-1).reshape(-1, 2):
+        ap = position[:2] + offset - a[:, :2]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            u = (ap[:, 0] * ac[:, 1] - ac[:, 0] * ap[:, 1]) / area
+            v = (ab[:, 0] * ap[:, 1] - ap[:, 0] * ab[:, 1]) / area
+        z = a[:, 2] + u * ab[:, 2] + v * ac[:, 2]
+        under = np.flatnonzero(level & (u >= 0) & (v >= 0) & (u + v <= 1) & (np.abs(z - position[2]) < 0.005))
+        if len(under):
+            index = under[0]
+            s, t = uv[index, 0] + u[index] * (uv[index, 1] - uv[index, 0]) + v[index] * (uv[index, 2] - uv[index, 0])
+            colors.append(linear[min(int(t * height), height - 1), min(int(s * width), width - 1)])
+    if not colors:
+        raise ClosedLoopError(f"reason=camouflage_surface_missing mesh={ply.name} position={position.tolist()}")
+    return [round(float(value), 4) for value in np.mean(colors, axis=0)]

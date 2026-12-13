@@ -212,7 +212,7 @@ def export_bundle(scene: str) -> Path:
         event_line("scene_bundle_missing", scene=scene, path=str(extracted), detail="blend_extract_failed")
         raise FileNotFoundError(f"reason=scene_bundle_missing path={extracted}")
     payload = json.loads((extracted / "extracted.json").read_text(encoding="utf-8"))
-    meshes, normals, uvs, images = {}, {}, {}, {}
+    meshes, normals, uvs, images, glass = {}, {}, {}, {}, {}
     for item in payload["meshes"]:
         normals[item["id"]] = np.load(extracted / f"{item['id']}_normals.npy")
         vertices = np.load(extracted / f"{item['id']}_vertices.npy")
@@ -222,13 +222,15 @@ def export_bundle(scene: str) -> Path:
             # Blender counts v from the bottom of the image, Mitsuba from the top for PLY meshes.
             uvs[item["id"]] = np.load(extracted / f"{item['id']}_uv.npy") * [1.0, -1.0] + [0.0, 1.0]
             images[item["id"]] = np.load(extracted / f"{item['id']}_image.npy")
+            if item.get("glass"):
+                glass[item["id"]] = item["glass"]
     try:
         require_reuse_graph()
     except ClosedLoopError as exc:
         event_line("reuse_graph_unavailable", scene=scene, detail=str(exc))
         raise
     path = write_bundle(data_root(), scene, meshes, normals, uvs)
-    write_colors(data_root(), scene, images)
+    write_colors(data_root(), scene, images, glass)
     require_bundle(data_root(), scene)
     event_line("bundle_ready", scene=scene, path=str(path), meshes=len(meshes))
     if placement_path(scene).is_file():

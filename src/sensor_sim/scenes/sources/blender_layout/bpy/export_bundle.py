@@ -10,7 +10,8 @@ surface area and its normals survive. The ``MAX_MESHES`` most detailed objects s
 separate and all smaller ones are joined into one last mesh, so nothing is left out.
 
 ``bake_colors.py`` bakes the color of every object. An object of one color keeps its vertices and gets
-that color; the others get texture coordinates and an image.
+that color; the others get texture coordinates and an image. The glass faces of an object become
+meshes of their own, after all the others.
 """
 
 from __future__ import annotations
@@ -126,6 +127,30 @@ def _with_uv(item: tuple, corner_uv: np.ndarray) -> tuple:
     return vertices[old], normals[old], index.reshape(-1, 3).astype(np.int32), flat[first]
 
 
+def _part(vertices: np.ndarray, normals: np.ndarray, faces: np.ndarray, uv: np.ndarray) -> dict:
+    """The given faces with only the vertices they use."""
+    used, index = np.unique(faces, return_inverse=True)
+    return {
+        "vertices": vertices[used],
+        "normals": normals[used],
+        "faces": index.reshape(-1, 3).astype(np.int32),
+        "uv": uv[used],
+    }
+
+
+def _is_solid(vertices: np.ndarray, faces: np.ndarray) -> bool:
+    """True for a closed surface with every face outward. Its glass refracts; an open sheet only reflects."""
+    _, index = np.unique(np.round(vertices * 1e5).astype(np.int64), axis=0, return_inverse=True)
+    corners = index.reshape(-1)[faces]
+    corners = corners[(corners != np.roll(corners, 1, axis=1)).all(axis=1)]
+    edges = np.concatenate([corners[:, [0, 1]], corners[:, [1, 2]], corners[:, [2, 0]]])
+    forward, count = np.unique(edges, axis=0, return_counts=True)
+    closed = (count == 1).all() and np.array_equal(forward, np.unique(edges[:, ::-1], axis=0))
+    origin = vertices.mean(axis=0)
+    a, b, c = (vertices[faces[:, i]] - origin for i in range(3))
+    return bool(closed and np.einsum("ij,ij->i", a, np.cross(b, c)).sum() > 0.0)
+
+
 def _joined(meshes: list[dict]) -> dict:
     offsets = np.cumsum([0] + [len(item["vertices"]) for item in meshes[:-1]])
     image, uvs = pack([(item["image"], item["uv"]) for item in meshes])
@@ -144,7 +169,7 @@ def main() -> None:
     bpy.ops.wm.open_mainfile(filepath=blend)
     out = Path(destination)
     out.mkdir(parents=True, exist_ok=True)
-    meshes = []
+    meshes, glass_parts = [], []
     for obj in list(bpy.data.objects):
         if obj.type not in SURFACES:
             continue
@@ -159,23 +184,21 @@ def main() -> None:
         ratio = 1.0
         if source_faces > TARGET_FACES:
             item, ratio = _simplified_mesh(obj, item)
-        image, corner_uv = bake(obj, ratio, item[0][item[2]])
+        image, corner_uv, glass = bake(obj, ratio, item[0][item[2]])
         if corner_uv is None:
             vertices, normals, faces = item
             uv = np.full((len(vertices), 2), 0.5)
         else:
             vertices, normals, faces, uv = _with_uv(item, corner_uv)
-        meshes.append(
-            {
-                "name": obj.name,
-                "vertices": vertices,
-                "normals": normals,
-                "faces": faces,
-                "uv": uv,
-                "image": image,
-                "source_faces": source_faces,
-            }
-        )
+        opaque = np.ones(len(faces), dtype=bool)
+        for number, (mask, material) in enumerate(glass):
+            opaque &= ~mask
+            part = _part(vertices, normals, faces[mask], uv)
+            material["solid"] = _is_solid(part["vertices"], part["faces"])
+            glass_parts.append({"name": f"glass:{obj.name}:{number}", **part, "image": image, "glass": material})
+        if opaque.any():
+            part = _part(vertices, normals, faces[opaque], uv)
+            meshes.append({"name": obj.name, **part, "image": image, "source_faces": source_faces})
     if not meshes:
         raise SystemExit(f"reason=no_visible_meshes blend={blend}")
     # A curve's own mesh counts as an instance of itself, and it is exported above.
@@ -189,11 +212,11 @@ def main() -> None:
     if len(meshes) > MAX_MESHES:
         meshes = [*meshes[:MAX_MESHES], _joined(meshes[MAX_MESHES:])]
     payload = []
-    for index, item in enumerate(meshes):
+    for index, item in enumerate([*meshes, *glass_parts]):
         stem = f"mesh_{index}"
         for key in ("vertices", "normals", "faces", "uv", "image"):
             np.save(out / f"{stem}_{key}.npy", item[key])
-        payload.append({"id": stem, "name": item["name"], "role": "room"})
+        payload.append({"id": stem, "name": item["name"], "role": "room", "glass": item.get("glass")})
     # The manifest schema needs an arm and a T. The loop renders both from their own files.
     for name, role in (("policy_t", "t"), ("panda_hand", "panda_hand")):
         stem = f"mesh_{len(payload)}"

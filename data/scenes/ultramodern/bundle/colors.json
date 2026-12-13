@@ -36,11 +36,7 @@
     "texture": "textures/mesh_11.jpg"
   },
   "mesh_12": {
-    "albedo": [
-      0.8998,
-      0.8998,
-      0.8999
-    ]
+    "texture": "textures/mesh_12.jpg"
   },
   "mesh_13": {
     "texture": "textures/mesh_13.jpg"
@@ -61,14 +57,14 @@
     "texture": "textures/mesh_18.jpg"
   },
   "mesh_19": {
-    "texture": "textures/mesh_19.jpg"
-  },
-  "mesh_20": {
     "albedo": [
       0.8068,
       0.8068,
       0.8068
     ]
+  },
+  "mesh_20": {
+    "texture": "textures/mesh_20.jpg"
   },
   "mesh_21": {
     "texture": "textures/mesh_21.jpg"
@@ -104,6 +100,47 @@
     "texture": "textures/mesh_31.jpg"
   },
   "mesh_32": {
-    "texture": "textures/mesh_32.jpg"
+    "glass": {
+      "tint": [
+        0.8638,
+        0.9118,
+        0.9598
+      ],
+      "ior": 1.5,
+      "solid": true
+    }
+  },
+  "mesh_33": {
+    "glass": {
+      "tint": [
+        0.7615,
+        0.7683,
+        0.7732
+      ],
+      "ior": 1.08,
+      "solid": false
+    }
+  },
+  "mesh_34": {
+    "glass": {
+      "tint": [
+        0.7617,
+        0.7685,
+        0.7734
+      ],
+      "ior": 1.08,
+      "solid": true
+    }
+  },
+  "mesh_35": {
+    "glass": {
+      "tint": [
+        0.7612,
+        0.768,
+        0.7729
+      ],
+      "ior": 1.08,
+      "solid": true
+    }
   }
 }

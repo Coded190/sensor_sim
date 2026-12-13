@@ -517,10 +517,10 @@
         [
           0.33717045398208856,
           0.2725827601844289,
-          0.4530765414237976
+          0.41522298753261566
         ]
       ],
-      "mesh_hash": "3069",
+      "mesh_hash": "1236",
       "material_subsets": [],
       "uv_primvar": "st",
       "source_object": "mesh_10",
@@ -604,53 +604,6 @@
       ],
       "local_bounds": [
         [
-          0.32169749587774277,
-          -0.578812450170517,
-          0.28676001727581024
-        ],
-        [
-          0.4816974028944969,
-          -0.4188125878572464,
-          0.44676001369953156
-        ]
-      ],
-      "mesh_hash": "8064",
-      "material_subsets": [],
-      "uv_primvar": "st",
-      "source_object": "mesh_12",
-      "material_id": "room"
-    },
-    {
-      "id": "mesh_13",
-      "usd_path": "/World/mesh_13",
-      "prototype_local_transform": [
-        [
-          1.0,
-          0.0,
-          0.0,
-          0.0
-        ],
-        [
-          0.0,
-          1.0,
-          0.0,
-          0.0
-        ],
-        [
-          0.0,
-          0.0,
-          1.0,
-          0.0
-        ],
-        [
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ]
-      ],
-      "local_bounds": [
-        [
           -1.950000052163391,
           3.3891651006254966,
           0.0
@@ -661,15 +614,15 @@
           2.0399999618530273
         ]
       ],
-      "mesh_hash": "3924",
+      "mesh_hash": "3488",
       "material_subsets": [],
       "uv_primvar": "st",
-      "source_object": "mesh_13",
+      "source_object": "mesh_12",
       "material_id": "room"
     },
     {
-      "id": "mesh_14",
-      "usd_path": "/World/mesh_14",
+      "id": "mesh_13",
+      "usd_path": "/World/mesh_13",
       "prototype_local_transform": [
         [
           1.0,
@@ -711,12 +664,12 @@
       "mesh_hash": "2832",
       "material_subsets": [],
       "uv_primvar": "st",
-      "source_object": "mesh_14",
+      "source_object": "mesh_13",
       "material_id": "room"
     },
     {
-      "id": "mesh_15",
-      "usd_path": "/World/mesh_15",
+      "id": "mesh_14",
+      "usd_path": "/World/mesh_14",
       "prototype_local_transform": [
         [
           1.0,
@@ -758,12 +711,12 @@
       "mesh_hash": "3252",
       "material_subsets": [],
       "uv_primvar": "st",
-      "source_object": "mesh_15",
+      "source_object": "mesh_14",
       "material_id": "room"
     },
     {
-      "id": "mesh_16",
-      "usd_path": "/World/mesh_16",
+      "id": "mesh_15",
+      "usd_path": "/World/mesh_15",
       "prototype_local_transform": [
         [
           1.0,
@@ -805,12 +758,12 @@
       "mesh_hash": "3299",
       "material_subsets": [],
       "uv_primvar": "st",
-      "source_object": "mesh_16",
+      "source_object": "mesh_15",
       "material_id": "room"
     },
     {
-      "id": "mesh_17",
-      "usd_path": "/World/mesh_17",
+      "id": "mesh_16",
+      "usd_path": "/World/mesh_16",
       "prototype_local_transform": [
         [
           1.0,
@@ -852,12 +805,12 @@
       "mesh_hash": "2151",
       "material_subsets": [],
       "uv_primvar": "st",
-      "source_object": "mesh_17",
+      "source_object": "mesh_16",
       "material_id": "room"
     },
     {
-      "id": "mesh_18",
-      "usd_path": "/World/mesh_18",
+      "id": "mesh_17",
+      "usd_path": "/World/mesh_17",
       "prototype_local_transform": [
         [
           1.0,
@@ -899,12 +852,12 @@
       "mesh_hash": "1608",
       "material_subsets": [],
       "uv_primvar": "st",
-      "source_object": "mesh_18",
+      "source_object": "mesh_17",
       "material_id": "room"
     },
     {
-      "id": "mesh_19",
-      "usd_path": "/World/mesh_19",
+      "id": "mesh_18",
+      "usd_path": "/World/mesh_18",
       "prototype_local_transform": [
         [
           1.0,
@@ -946,12 +899,12 @@
       "mesh_hash": "1608",
       "material_subsets": [],
       "uv_primvar": "st",
-      "source_object": "mesh_19",
+      "source_object": "mesh_18",
       "material_id": "room"
     },
     {
-      "id": "mesh_20",
-      "usd_path": "/World/mesh_20",
+      "id": "mesh_19",
+      "usd_path": "/World/mesh_19",
       "prototype_local_transform": [
         [
           1.0,
@@ -993,12 +946,12 @@
       "mesh_hash": "1420",
       "material_subsets": [],
       "uv_primvar": "st",
-      "source_object": "mesh_20",
+      "source_object": "mesh_19",
       "material_id": "room"
     },
     {
-      "id": "mesh_21",
-      "usd_path": "/World/mesh_21",
+      "id": "mesh_20",
+      "usd_path": "/World/mesh_20",
       "prototype_local_transform": [
         [
           1.0,
@@ -1040,12 +993,12 @@
       "mesh_hash": "918",
       "material_subsets": [],
       "uv_primvar": "st",
-      "source_object": "mesh_21",
+      "source_object": "mesh_20",
       "material_id": "room"
     },
     {
-      "id": "mesh_22",
-      "usd_path": "/World/mesh_22",
+      "id": "mesh_21",
+      "usd_path": "/World/mesh_21",
       "prototype_local_transform": [
         [
           1.0,
@@ -1087,12 +1040,12 @@
       "mesh_hash": "1039",
       "material_subsets": [],
       "uv_primvar": "st",
-      "source_object": "mesh_22",
+      "source_object": "mesh_21",
       "material_id": "room"
     },
     {
-      "id": "mesh_23",
-      "usd_path": "/World/mesh_23",
+      "id": "mesh_22",
+      "usd_path": "/World/mesh_22",
       "prototype_local_transform": [
         [
           1.0,
@@ -1134,12 +1087,12 @@
       "mesh_hash": "815",
       "material_subsets": [],
       "uv_primvar": "st",
-      "source_object": "mesh_23",
+      "source_object": "mesh_22",
       "material_id": "room"
     },
     {
-      "id": "mesh_24",
-      "usd_path": "/World/mesh_24",
+      "id": "mesh_23",
+      "usd_path": "/World/mesh_23",
       "prototype_local_transform": [
         [
           1.0,
@@ -1181,12 +1134,12 @@
       "mesh_hash": "815",
       "material_subsets": [],
       "uv_primvar": "st",
-      "source_object": "mesh_24",
+      "source_object": "mesh_23",
       "material_id": "room"
     },
     {
-      "id": "mesh_25",
-      "usd_path": "/World/mesh_25",
+      "id": "mesh_24",
+      "usd_path": "/World/mesh_24",
       "prototype_local_transform": [
         [
           1.0,
@@ -1228,12 +1181,12 @@
       "mesh_hash": "815",
       "material_subsets": [],
       "uv_primvar": "st",
-      "source_object": "mesh_25",
+      "source_object": "mesh_24",
       "material_id": "room"
     },
     {
-      "id": "mesh_26",
-      "usd_path": "/World/mesh_26",
+      "id": "mesh_25",
+      "usd_path": "/World/mesh_25",
       "prototype_local_transform": [
         [
           1.0,
@@ -1275,12 +1228,12 @@
       "mesh_hash": "910",
       "material_subsets": [],
       "uv_primvar": "st",
-      "source_object": "mesh_26",
+      "source_object": "mesh_25",
       "material_id": "room"
     },
     {
-      "id": "mesh_27",
-      "usd_path": "/World/mesh_27",
+      "id": "mesh_26",
+      "usd_path": "/World/mesh_26",
       "prototype_local_transform": [
         [
           1.0,
@@ -1322,12 +1275,12 @@
       "mesh_hash": "917",
       "material_subsets": [],
       "uv_primvar": "st",
-      "source_object": "mesh_27",
+      "source_object": "mesh_26",
       "material_id": "room"
     },
     {
-      "id": "mesh_28",
-      "usd_path": "/World/mesh_28",
+      "id": "mesh_27",
+      "usd_path": "/World/mesh_27",
       "prototype_local_transform": [
         [
           1.0,
@@ -1366,15 +1319,15 @@
           0.2867600731551647
         ]
       ],
-      "mesh_hash": "918",
+      "mesh_hash": "638",
       "material_subsets": [],
       "uv_primvar": "st",
-      "source_object": "mesh_28",
+      "source_object": "mesh_27",
       "material_id": "room"
     },
     {
-      "id": "mesh_29",
-      "usd_path": "/World/mesh_29",
+      "id": "mesh_28",
+      "usd_path": "/World/mesh_28",
       "prototype_local_transform": [
         [
           1.0,
@@ -1416,12 +1369,12 @@
       "mesh_hash": "591",
       "material_subsets": [],
       "uv_primvar": "st",
-      "source_object": "mesh_29",
+      "source_object": "mesh_28",
       "material_id": "room"
     },
     {
-      "id": "mesh_30",
-      "usd_path": "/World/mesh_30",
+      "id": "mesh_29",
+      "usd_path": "/World/mesh_29",
       "prototype_local_transform": [
         [
           1.0,
@@ -1463,12 +1416,12 @@
       "mesh_hash": "288",
       "material_subsets": [],
       "uv_primvar": "st",
-      "source_object": "mesh_30",
+      "source_object": "mesh_29",
       "material_id": "room"
     },
     {
-      "id": "mesh_31",
-      "usd_path": "/World/mesh_31",
+      "id": "mesh_30",
+      "usd_path": "/World/mesh_30",
       "prototype_local_transform": [
         [
           1.0,
@@ -1510,12 +1463,12 @@
       "mesh_hash": "56",
       "material_subsets": [],
       "uv_primvar": "st",
-      "source_object": "mesh_31",
+      "source_object": "mesh_30",
       "material_id": "room"
     },
     {
-      "id": "mesh_32",
-      "usd_path": "/World/mesh_32",
+      "id": "mesh_31",
+      "usd_path": "/World/mesh_31",
       "prototype_local_transform": [
         [
           1.0,
@@ -1557,6 +1510,53 @@
       "mesh_hash": "56",
       "material_subsets": [],
       "uv_primvar": "st",
+      "source_object": "mesh_31",
+      "material_id": "room"
+    },
+    {
+      "id": "mesh_32",
+      "usd_path": "/World/mesh_32",
+      "prototype_local_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "local_bounds": [
+        [
+          0.32169749587774277,
+          -0.578812450170517,
+          0.28676001727581024
+        ],
+        [
+          0.4816974028944969,
+          -0.4188125878572464,
+          0.44676001369953156
+        ]
+      ],
+      "mesh_hash": "8064",
+      "material_subsets": [],
+      "uv_primvar": "st",
       "source_object": "mesh_32",
       "material_id": "room"
     },
@@ -1591,17 +1591,17 @@
       ],
       "local_bounds": [
         [
-          0.0,
-          0.0,
-          0.0
+          -0.24523085780616594,
+          -0.9079700560718227,
+          0.10226009413599968
         ],
         [
-          0.02,
-          0.02,
-          0.0
+          0.5752308709191878,
+          0.9079700560718227,
+          0.26126013323664665
         ]
       ],
-      "mesh_hash": "3",
+      "mesh_hash": "280",
       "material_subsets": [],
       "uv_primvar": "st",
       "source_object": "mesh_33",
@@ -1638,6 +1638,100 @@
       ],
       "local_bounds": [
         [
+          -0.007170470671389095,
+          -0.2725827601844289,
+          0.3030805867165327
+        ],
+        [
+          0.33717045398208856,
+          0.2725827601844289,
+          0.4530765414237976
+        ]
+      ],
+      "mesh_hash": "1833",
+      "material_subsets": [],
+      "uv_primvar": "st",
+      "source_object": "mesh_34",
+      "material_id": "room"
+    },
+    {
+      "id": "mesh_35",
+      "usd_path": "/World/mesh_35",
+      "prototype_local_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "local_bounds": [
+        [
+          -1.9199993627851073,
+          3.4253618098084235,
+          0.029999732971191406
+        ],
+        [
+          1.9199993627850929,
+          3.4746381598663967,
+          2.010000228881836
+        ]
+      ],
+      "mesh_hash": "436",
+      "material_subsets": [],
+      "uv_primvar": "st",
+      "source_object": "mesh_35",
+      "material_id": "room"
+    },
+    {
+      "id": "mesh_36",
+      "usd_path": "/World/mesh_36",
+      "prototype_local_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "local_bounds": [
+        [
           0.0,
           0.0,
           0.0
@@ -1651,7 +1745,54 @@
       "mesh_hash": "3",
       "material_subsets": [],
       "uv_primvar": "st",
-      "source_object": "mesh_34",
+      "source_object": "mesh_36",
+      "material_id": "room"
+    },
+    {
+      "id": "mesh_37",
+      "usd_path": "/World/mesh_37",
+      "prototype_local_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "local_bounds": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.02,
+          0.02,
+          0.0
+        ]
+      ],
+      "mesh_hash": "3",
+      "material_subsets": [],
+      "uv_primvar": "st",
+      "source_object": "mesh_37",
       "material_id": "room"
     }
   ],
@@ -3693,13 +3834,193 @@
           1.0
         ]
       ],
-      "visible": false,
-      "dynamic_role": "t"
+      "visible": true,
+      "dynamic_role": "room"
     },
     {
       "id": "mesh_34",
       "prototype_id": "mesh_34",
       "usd_path": "/World/mesh_34",
+      "parent_path": "/World",
+      "local_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "world_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "visible": true,
+      "dynamic_role": "room"
+    },
+    {
+      "id": "mesh_35",
+      "prototype_id": "mesh_35",
+      "usd_path": "/World/mesh_35",
+      "parent_path": "/World",
+      "local_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "world_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "visible": true,
+      "dynamic_role": "room"
+    },
+    {
+      "id": "mesh_36",
+      "prototype_id": "mesh_36",
+      "usd_path": "/World/mesh_36",
+      "parent_path": "/World",
+      "local_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "world_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "visible": false,
+      "dynamic_role": "t"
+    },
+    {
+      "id": "mesh_37",
+      "prototype_id": "mesh_37",
+      "usd_path": "/World/mesh_37",
       "parent_path": "/World",
       "local_transform": [
         [

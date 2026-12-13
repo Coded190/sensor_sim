@@ -3,6 +3,8 @@
 The room renders matte, so the color is the share of the light that the surface reflects in any way:
 Cycles' diffuse, glossy and transmission color passes added up. That works for any node graph (groups,
 mixes, procedural patterns) and keeps metals, whose diffuse color is black.
+
+Glass is the exception: it stays see-through (``_glass``), with Blender's tint and index of refraction.
 """
 
 from __future__ import annotations
@@ -20,6 +22,10 @@ MAX_ALBEDO = 0.9
 """Nothing matte reflects more. White Blender materials would brighten a closed room without end."""
 DEFAULT_COLOR = (0.8, 0.8, 0.8, 1.0)
 """Blender's own color for a surface without a material."""
+GLASS_MIN = 0.3
+"""A material is glass when it transmits at least this share of the light, and twice what it scatters."""
+BLACK_MAX = 0.05
+GLASS_IOR = 1.5
 FLAT_SCALE = 1e-3
 BAKE_UV = "sensor_sim_bake"
 THREADS = 8
@@ -104,8 +110,45 @@ def _unwrap(copy) -> None:
     bpy.ops.object.mode_set(mode="OBJECT")
 
 
-def _corner_uv(copy, expected: np.ndarray) -> np.ndarray:
-    """Texture coordinates per triangle corner, in the order of ``expected`` (world positions)."""
+def _shaders(tree, seen: set | None = None):
+    """Every node of a material, also inside its node groups."""
+    seen = set() if seen is None else seen
+    if tree is None or tree.name in seen:
+        return
+    seen.add(tree.name)
+    for node in tree.nodes:
+        yield node
+        if node.type == "GROUP":
+            yield from _shaders(node.node_tree, seen)
+
+
+def _glass(material, diffuse: np.ndarray, glossy: np.ndarray, transmission: np.ndarray) -> dict | None:
+    """Tint and index of refraction if ``material`` is see-through, from its mean baked passes, else None.
+
+    Transparent shaders are in none of the passes. A material that bakes black and has one is glass too.
+    """
+    if material is None or not material.use_nodes:
+        return None
+    nodes = list(_shaders(material.node_tree))
+    if transmission.mean() >= GLASS_MIN and transmission.mean() >= 2.0 * diffuse.mean():
+        tint = transmission
+    else:
+        clear = [node.inputs["Color"].default_value[:3] for node in nodes if node.type == "BSDF_TRANSPARENT"]
+        if not clear or max(diffuse.max(), glossy.max(), transmission.max()) > BLACK_MAX:
+            return None
+        tint = np.array(min(clear, key=sum))  # the others let shadow rays through
+    ior = GLASS_IOR
+    for node in nodes:
+        principled = node.type == "BSDF_PRINCIPLED" and node.inputs["Transmission Weight"].default_value > 0.0
+        if (principled or node.type in {"BSDF_GLASS", "BSDF_REFRACTION"}) and not node.inputs["IOR"].is_linked:
+            ior = float(node.inputs["IOR"].default_value)
+            break
+    return {"tint": [round(float(value), 4) for value in np.clip(tint, 0.0, 1.0)], "ior": round(max(ior, 1.01), 4)}
+
+
+def _corner_uv(copy, expected: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Texture coordinates per triangle corner, in the order of ``expected`` (world positions), and
+    the material slot of each triangle."""
     mesh = copy.data
     mesh.calc_loop_triangles()
     count = len(mesh.loop_triangles)
@@ -124,11 +167,15 @@ def _corner_uv(copy, expected: np.ndarray) -> np.ndarray:
         world, uv = world[:, ::-1], uv[:, ::-1]
     if world.shape != expected.shape or np.abs(world - expected).max() > 1e-4:
         raise RuntimeError(f"reason=bake_mesh_mismatch object={copy.name} shape={world.shape}")
-    return uv
+    slots = np.empty(count, dtype=np.int32)
+    mesh.loop_triangles.foreach_get("material_index", slots)
+    return uv, slots
 
 
-def bake(obj, ratio: float, corners: np.ndarray) -> tuple[np.ndarray, np.ndarray | None]:
-    """The linear color image of ``obj`` (top row first) and its texture coordinates per triangle corner.
+def bake(obj, ratio: float, corners: np.ndarray) -> tuple[np.ndarray, np.ndarray | None, list]:
+    """The linear color image of ``obj`` (top row first), its texture coordinates per triangle corner, and its glass.
+
+    The glass is a list of (triangle mask, ``{"tint", "ior"}``), one entry per see-through material.
 
     ``corners`` are the exported triangles, (triangles, 3, 3) in world space. An object of one color gives
     a 1 x 1 image and no coordinates.
@@ -148,27 +195,38 @@ def bake(obj, ratio: float, corners: np.ndarray) -> tuple[np.ndarray, np.ndarray
         bpy.context.view_layer.objects.active = copy
         copy.select_set(True)
         _unwrap(copy)
-        uv = _corner_uv(copy, corners)
+        uv, slots = _corner_uv(copy, corners)
         _prepare_materials(copy, image)
         scene.render.engine = "CYCLES"
         scene.cycles.device = "CPU"
         scene.cycles.samples = SAMPLES
         scene.render.threads_mode = "FIXED"
         scene.render.threads = THREADS
-        total, filled = np.zeros((size, size, 3)), np.zeros((size, size), dtype=bool)
+        filled, passes = np.zeros((size, size), dtype=bool), []
         for kind in ("DIFFUSE", "GLOSSY", "TRANSMISSION"):
             image.generated_color = (0.0, 0.0, 0.0, 0.0)
             bpy.ops.object.bake(type=kind, pass_filter={"COLOR"}, margin=MARGIN_PX, use_clear=True)
             pixels = np.empty(size * size * 4, dtype=np.float32)
             image.pixels.foreach_get(pixels)
-            total += pixels.reshape(size, size, 4)[..., :3]
+            passes.append(pixels.reshape(size, size, 4)[..., :3].astype(np.float64))
             filled |= pixels.reshape(size, size, 4)[..., 3] > 0.0
+        double_area = np.linalg.norm(cross, axis=1)
+        glass = []
+        for index, material in enumerate(copy.data.materials):
+            mask = np.minimum(slots, len(copy.data.materials) - 1) == index
+            if double_area[mask].sum() <= 0.0:
+                continue
+            means = [_surface_colors(image_[::-1], uv[mask], double_area[mask]).mean(axis=0) for image_ in passes]
+            found = _glass(material, *means)
+            if found:
+                glass.append((mask, found))
+                print(f"event=glass object={obj.name!r} material={material.name!r} {found}", flush=True)
     finally:
         bpy.context.window.scene = main_scene
         bpy.data.objects.remove(copy)
         bpy.data.scenes.remove(scene)
         bpy.data.images.remove(image)
-    total = _fill_gaps(total, filled)
+    total = _fill_gaps(sum(passes), filled)
     picture = np.clip(np.nan_to_num(total[::-1]), 0.0, MAX_ALBEDO).astype(np.float32)
     colors = _surface_colors(picture, uv, np.linalg.norm(cross, axis=1))
     mean, spread = colors.mean(axis=0), colors.std(axis=0)
@@ -178,8 +236,8 @@ def bake(obj, ratio: float, corners: np.ndarray) -> tuple[np.ndarray, np.ndarray
         flush=True,
     )
     if spread.max() < UNIFORM_STD:
-        return mean.reshape(1, 1, 3).astype(np.float32), None
-    return picture, uv
+        return mean.reshape(1, 1, 3).astype(np.float32), None, glass
+    return picture, uv, glass
 
 
 def _fill_gaps(image: np.ndarray, filled: np.ndarray) -> np.ndarray:

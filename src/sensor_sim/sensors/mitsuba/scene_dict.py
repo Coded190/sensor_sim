@@ -208,7 +208,7 @@ def build_scene_dict(
 
     mi.set_variant(variant)
     validate(manifest)
-    scene = {"type": "scene", "integrator": {"type": "stokes", "integrator": {"type": "path", "max_depth": 5}}}
+    scene = {"type": "scene", "integrator": {"type": "stokes", "integrator": {"type": "path", "max_depth": 8}}}
     camera = manifest["cameras"][0]
     scene["sensor"] = _sensor(camera)
     environment = manifest.get("environment") or {}

@@ -61,9 +61,9 @@ class SensorConfig:
     stereo_shared_film: bool = False
     # A perceptual challenge (scenes/challenges.py) for every render of the run; "" is the nominal scene.
     challenge: str = ""
-    # Render the room in its Blender colors instead of gray. Never compare or mix the two: the images and
-    # the lights (lighting_colors.json) differ.
-    room_colors: bool = False
+    # Render the room in its Blender colors and glass; false gives a gray, opaque room. Never compare or mix
+    # the two: the images and the lights (lighting_colors.json) differ.
+    room_colors: bool = True
 
 
 @dataclass(frozen=True)

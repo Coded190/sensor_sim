@@ -182,11 +182,13 @@ def write_bundle(
     return destination
 
 
-def write_colors(root: Path, scene: str, images: dict[str, np.ndarray]) -> Path:
+def write_colors(root: Path, scene: str, images: dict[str, np.ndarray], glass: dict[str, dict] | None = None) -> Path:
     """Write ``colors.json`` and the textures: the surface colors that ``sensors.room_colors`` turns on.
 
     ``images`` maps a mesh id to a linear color image, top row first. A 1 x 1 image is one color. The
     manifest keeps its gray material, so a run without the setting renders as before.
+
+    ``glass`` maps a mesh id to ``{"tint": linear RGB per surface, "ior", "solid"}`` and replaces its image.
     """
     from PIL import Image
 
@@ -197,6 +199,9 @@ def write_colors(root: Path, scene: str, images: dict[str, np.ndarray]) -> Path:
         stale.unlink()
     record = {}
     for mesh_id, image in images.items():
+        if glass and mesh_id in glass:
+            record[mesh_id] = {"glass": glass[mesh_id]}
+            continue
         if image.shape[:2] == (1, 1):
             record[mesh_id] = {"albedo": [round(float(value), 4) for value in image[0, 0]]}
             continue

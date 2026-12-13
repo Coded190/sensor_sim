@@ -22,17 +22,17 @@
   },
   "shapes": {},
   "_glossy_option": {
-    "mesh_28": {
+    "mesh_25": {
       "label": "counter top under the T",
       "bsdf": "pplastic",
       "roughness": 0.3
     },
-    "mesh_29": {
+    "mesh_26": {
       "label": "tall cabinet fronts",
       "bsdf": "pplastic",
       "roughness": 0.4
     },
-    "mesh_37": {
+    "mesh_34": {
       "label": "floor",
       "bsdf": "pplastic",
       "roughness": 0.5

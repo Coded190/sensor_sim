@@ -88,7 +88,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _scene_setup(args, config) -> int:
     """``scenes snap`` rewrites placement.json, ``scenes light`` writes lighting.json
-    (lighting_colors.json with ``--set sensors.room_colors=true``); ``scenes check`` writes scene_checks/scenes.json."""
+    (lighting_colors.json, or lighting.json with ``--set sensors.room_colors=false``); ``scenes check`` writes scene_checks/scenes.json."""
     import json
 
     from sensor_sim.paths import output_root

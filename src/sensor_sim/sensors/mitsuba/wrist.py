@@ -2,7 +2,7 @@
 
 Each call renders one camera of one frozen snapshot: ``polarization`` returns
 the Stokes film, anything else returns RGB plus depth and albedo AOVs (and
-shading normals at the fast spp). Stereo eyes are the same camera shifted by
+shading normals for the fast stack). Stereo eyes are the same camera shifted by
 ``offset``.
 """
 
@@ -89,16 +89,17 @@ class MitsubaWrist:
         tee_bsdf = scene_materials(bundle)["tee"]
         if challenge == "camouflage":
             placement = json.loads(placement_path(scene).read_text(encoding="utf-8"))
-            tee_bsdf = surface_bsdf(self.scene, placement["support_snap"]["t_position_m"]["mesh"])
+            support = placement["support_snap"]["t_position_m"]
+            surface = np.array([*placement["t_position_m"][:2], support["surface_z_m"]])
+            tee_bsdf = surface_bsdf(self.scene, support["mesh"], surface)
         install_tee_mesh(self.scene, obj, tee_bsdf)
         self.rgb_scene = load_kitchen_scene(bundle, bundle / "geometry", [], room_colors=room_colors)
         install_tee_mesh(self.rgb_scene, obj, tee_bsdf)
         # Second RGB scene so parallel stereo can bind left and right without sharing Mitsuba state.
         self.rgb_scene_right = load_kitchen_scene(bundle, bundle / "geometry", [], room_colors=room_colors)
         install_tee_mesh(self.rgb_scene_right, obj, tee_bsdf)
-        # The fast stack renders at 1 spp. A recorded graph is tied to one spp, so
-        # sharing a scene with the physical renders would re-record it at every
-        # switch. Each spp gets its own loaded scene and keeps its replay.
+        # The fast stack also reads the normals AOV. A recorded graph is tied to one integrator
+        # and one spp, so it gets its own loaded scene and keeps its replay.
         self.rgb_scene_fast = load_kitchen_scene(bundle, bundle / "geometry", [], room_colors=room_colors)
         install_tee_mesh(self.rgb_scene_fast, obj, tee_bsdf)
         room_path = placement_path(scene)

@@ -140,12 +140,32 @@ def test_dim_scales_every_light_and_limits_the_exposure():
     assert noisy.mean() == pytest.approx(image.mean(), rel=0.05)
 
 
-def test_camouflage_copies_the_surface_colour_and_refuses_a_texture():
+def test_camouflage_copies_the_surface_color_and_refuses_glass():
     plain = {"type": "diffuse", "reflectance": {"type": "rgb", "value": [0.5, 0.4, 0.3]}}
-    scene = {"top": {"type": "ply", "bsdf": plain}, "wood": {"type": "ply", "bsdf": {"type": "principled"}}}
-    assert surface_bsdf(scene, "top") == plain
+    scene = {
+        "top": {"type": "ply", "bsdf": {"type": "twosided", "bsdf": plain}},
+        "glass": {"type": "ply", "bsdf": {"type": "dielectric"}},
+    }
+    assert surface_bsdf(scene, "top", np.zeros(3)) == plain
     with pytest.raises(ClosedLoopError, match="camouflage_needs_plain_diffuse"):
-        surface_bsdf(scene, "wood")
+        surface_bsdf(scene, "glass", np.zeros(3))
+
+
+def test_camouflage_reads_the_texture_under_the_t(tmp_path):
+    from sensor_sim.scenes.bundle import write_colors, write_triangle_ply
+
+    corners = np.array([[-1, -1, 0.5], [1, -1, 0.5], [1, 1, 0.5], [-1, 1, 0.5]], dtype=float)
+    uv = np.array([[0, 1], [1, 1], [1, 0], [0, 0]], dtype=float)  # v counts from the top
+    write_triangle_ply(tmp_path / "top.ply", corners, np.array([[0, 1, 2], [0, 2, 3]]), None, uv)
+    image = np.zeros((64, 64, 3), dtype=np.float32)
+    image[:, :32] = (0.5, 0.2, 0.1)  # the half at x < 0
+    (tmp_path / "scenes" / "room" / "bundle").mkdir(parents=True)
+    texture = write_colors(tmp_path, "room", {"top": image}).parent / "textures" / "top.jpg"
+    bsdf = {"type": "diffuse", "reflectance": {"type": "bitmap", "filename": str(texture)}}
+    scene = {"top": {"type": "ply", "filename": str(tmp_path / "top.ply"), "bsdf": {"type": "twosided", "bsdf": bsdf}}}
+    left = surface_bsdf(scene, "top", np.array([-0.5, 0.0, 0.5]))["reflectance"]["value"]
+    np.testing.assert_allclose(left, [0.5, 0.2, 0.1], atol=0.02)
+    assert max(surface_bsdf(scene, "top", np.array([0.5, 0.0, 0.5]))["reflectance"]["value"]) < 0.02
 
 
 def _study(run: RunLayout, condition: str, version: str, key: str, coverage: list[float], **study) -> None:

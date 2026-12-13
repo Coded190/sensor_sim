@@ -238,5 +238,16 @@
   },
   "mesh_39": {
     "texture": "textures/mesh_39.jpg"
+  },
+  "mesh_40": {
+    "glass": {
+      "tint": [
+        0.6896,
+        0.7736,
+        0.7736
+      ],
+      "ior": 1.5,
+      "solid": true
+    }
   }
 }

@@ -97,7 +97,7 @@ def test_no_tracked_code_config_or_data_names_a_machine_folder():
     machine = re.compile(r"/home/\w+|/mnt/\w+|/Users/\w+")
     found = []
     for path in _tracked("src", "scripts", "configs", "data/scenes", "Makefile", ".github", ".env.example"):
-        if path.suffix in {".ply", ".npz", ".png"}:
+        if path.suffix in {".jpg", ".npz", ".ply", ".png"}:
             continue
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
             match = machine.search(line)

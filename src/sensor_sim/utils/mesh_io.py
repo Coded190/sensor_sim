@@ -58,8 +58,9 @@ def read_ply_mesh(path: Path) -> dict:
             np.float64
         )
     texcoords = None
-    if {"s", "t"} <= set(index):
-        texcoords = np.stack([values[:, index["s"]], values[:, index["t"]]], axis=1).astype(np.float64)
+    for first, second in (("s", "t"), ("u", "v")):
+        if {first, second} <= set(index):
+            texcoords = np.stack([values[:, index[first]], values[:, index[second]]], axis=1).astype(np.float64)
     offset = counts["vertex"] * width * 4
     face_bytes = body[offset:]
     faces = []

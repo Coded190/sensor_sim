@@ -1883,7 +1883,7 @@
           2.7000011205673218
         ]
       ],
-      "mesh_hash": "48626",
+      "mesh_hash": "48602",
       "material_subsets": [],
       "uv_primvar": "st",
       "source_object": "mesh_39",
@@ -1920,17 +1920,17 @@
       ],
       "local_bounds": [
         [
-          0.0,
-          0.0,
-          0.0
+          -0.7833881974220276,
+          -1.3678174912929535,
+          0.7503693969920278
         ],
         [
-          0.02,
-          0.02,
-          0.0
+          0.9283538460731506,
+          1.3240770263114143,
+          0.7776426402851939
         ]
       ],
-      "mesh_hash": "3",
+      "mesh_hash": "24",
       "material_subsets": [],
       "uv_primvar": "st",
       "source_object": "mesh_40",
@@ -1981,6 +1981,53 @@
       "material_subsets": [],
       "uv_primvar": "st",
       "source_object": "mesh_41",
+      "material_id": "room"
+    },
+    {
+      "id": "mesh_42",
+      "usd_path": "/World/mesh_42",
+      "prototype_local_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "local_bounds": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.02,
+          0.02,
+          0.0
+        ]
+      ],
+      "mesh_hash": "3",
+      "material_subsets": [],
+      "uv_primvar": "st",
+      "source_object": "mesh_42",
       "material_id": "room"
     }
   ],
@@ -4442,13 +4489,73 @@
           1.0
         ]
       ],
-      "visible": false,
-      "dynamic_role": "t"
+      "visible": true,
+      "dynamic_role": "room"
     },
     {
       "id": "mesh_41",
       "prototype_id": "mesh_41",
       "usd_path": "/World/mesh_41",
+      "parent_path": "/World",
+      "local_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "world_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "visible": false,
+      "dynamic_role": "t"
+    },
+    {
+      "id": "mesh_42",
+      "prototype_id": "mesh_42",
+      "usd_path": "/World/mesh_42",
       "parent_path": "/World",
       "local_transform": [
         [

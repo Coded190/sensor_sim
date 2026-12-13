@@ -8,7 +8,7 @@ These values were measured from `data/scenes/kitchen1/placement.json` and the bu
 
 | Quantity | Value |
 |---|---|
-| Robot base | On the counter top (mesh_28, z = 2.3 mm); robot forward is world +y |
+| Robot base | On the counter top (mesh_25, z = 2.3 mm); robot forward is world +y |
 | T start | 0.512 m in front of the base and 5.1 cm to its left |
 | Goal | 0.175 m beyond the T; the push runs 8.6° off the robot's forward axis |
 | T orientation | The crossbar faces the robot and the stem points at the goal, 3.2° off the push line |
@@ -50,12 +50,13 @@ The exporter now writes Blender's own shading normals, skips hidden objects, the
 
 ## Room colors
 
-By default every room surface is gray (albedo 0.6). `sensors.room_colors: true` renders the room in its Blender colors instead. The surfaces stay matte.
+By default the room renders in its Blender colors, matte, with see-through glass. `sensors.room_colors: false` makes every surface gray (albedo 0.6) and opaque, as in every run before 2026-12-13.
 
 - **Export.** `scenes export` bakes the color of each object with Cycles (`bpy/bake_colors.py`): the diffuse, glossy and transmission colors added up, at most 0.9. An object of one color is stored as that color, the others as a texture of 4 mm per texel and at most 1024 pixels. Both go into `bundle/colors.json` and `bundle/textures/` (4 MB for the three rooms).
-- **Lights.** A colored room needs its own calibration: `sensor-sim scenes light --set sensors.room_colors=true` writes `lighting_colors.json`.
-- **Do not mix.** Gray and colored demos, checkpoints and evals must stay in separate run folders. `run.json` records the setting, but nothing refuses a mix.
-- **Limits.** Glass and other see-through materials become opaque: the diningroom's glass table is pale blue. Leaves keep their full card shape. `camouflage` copies the support's color, so it refuses a textured support.
+- **Glass.** Faces with a see-through material become meshes of their own, marked `glass` in `colors.json`. A material is glass when its baked transmission is at least 0.3 and twice its diffuse color, or when it bakes black and has a Transparent shader (kitchen1). The tint is the transmission color, and the index of refraction comes from the Blender shader (1.5 without one). To change glass in Blender, set **Transmission Weight**, **IOR** and **Base Color** on the Principled BSDF and export again. A closed body renders as `dielectric` and refracts; an open sheet renders as `thindielectric`. Roughness is ignored. Glass polarizes what it reflects and transmits. iToF gets the depth of the glass surface and no return from it, because glass has no albedo.
+- **Lights.** `sensor-sim scenes light` calibrates the colored room and writes `lighting_colors.json`. With `--set sensors.room_colors=false` it writes `lighting.json` for the gray room.
+- **Do not mix.** Gray and colored demos, checkpoints and evals must stay in separate run folders. Runs from before 2026-12-13 are refused, because their `input_layout` is older than 4. Nothing refuses a new gray run next to a colored one; `run.json` records the setting.
+- **Limits.** Leaves and curtains keep their full card shape (Alpha is ignored). Light that reaches a surface through glass is noisier at 32 spp. `camouflage` gives the T the mean color of the counter around it, and refuses a glass support, so it does not run in the diningroom.
 - **kitchen1 changes little.** The counter is gray brushed metal in Blender too. Over five poses the wrist image and the polarization of the T stay nearly the same. The diningroom and the ultramodern room change more.
 
 ## Rooms

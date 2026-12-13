@@ -131,6 +131,12 @@ ramp.inputs[1].default_value = 0.2
 tree.links.new(position.outputs["Position"], split.inputs[0])
 tree.links.new(split.outputs["Z"], ramp.inputs[0])
 tree.links.new(ramp.outputs[0], shader.inputs["Base Color"])  # white above z = 0.2 m, black below
+jar = cube("jar", -18)
+_, shader = color(jar, (0.9, 0.5, 0.5))
+shader.inputs["Transmission Weight"].default_value = 1
+shader.inputs["IOR"].default_value = 1.3
+color(jar, (0.2, 0.2, 0.2))
+jar.data.polygons[0].material_index = 1  # one opaque side, so the glass is open
 bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
 """
     )
@@ -140,7 +146,14 @@ bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
     subprocess.run([*run, str(BPY / "export_bundle.py"), "--", str(blend), str(out)], check=True, capture_output=True)
     records = [item for item in json.loads((out / "extracted.json").read_text())["meshes"] if item["role"] == "room"]
     names = {name for item in records for name in item["name"].removeprefix("joined:").split(",")}
-    assert names == {f"small_{i}" for i in range(45)} | {"mirrored", "detailed", "flat", "striped"}
+    names.remove("glass:jar:0")
+    assert names == {f"small_{i}" for i in range(45)} | {"mirrored", "detailed", "flat", "striped", "jar"}
+    glass = [item for item in records if item["glass"]]
+    assert [item["name"] for item in glass] == ["glass:jar:0"]
+    assert glass[0]["glass"]["ior"] == pytest.approx(1.3) and glass[0]["glass"]["solid"] is False
+    red, green, blue = glass[0]["glass"]["tint"]
+    assert red > 0.8 and green == pytest.approx(blue) and green < red - 0.1
+    assert len(np.load(out / f"{glass[0]['id']}_faces.npy")) == 10
     faces = 0
     for item in records:
         vertices, normals, triangles = (
@@ -158,7 +171,7 @@ bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
             np.testing.assert_allclose(colors[near], np.tile(expected, (near.sum(), 1)), atol=0.02)
         top = (np.abs(centers[:, 0] + 16) < 0.6) & (np.abs(centers[:, 2]) > 0.49)
         np.testing.assert_allclose(colors[top, 0], np.where(centers[top, 2] > 0, 0.9, 0.0), atol=0.02)
-    assert 48 * 12 + 2500 < faces <= 48 * 12 + 5000  # the sphere was simplified from 25 280 triangles
+    assert 49 * 12 + 2500 < faces <= 49 * 12 + 5000  # the sphere was simplified from 25 280 triangles
 
 
 @pytest.mark.blender
@@ -232,6 +245,9 @@ def test_every_room_mesh_has_a_color(scene):
     manifest = json.loads((bundle / "room_scene_manifest.json").read_text())
     assert set(colors) == {item["id"] for item in manifest["instances"] if item["dynamic_role"] == "room"}
     for color in colors.values():
+        if "glass" in color:
+            assert set(color["glass"]) == {"tint", "ior", "solid"} and color["glass"]["ior"] > 1.0
+            continue
         assert (bundle / color["texture"]).is_file() if "texture" in color else len(color["albedo"]) == 3
     assert len(list((bundle / "textures").iterdir())) == sum("texture" in color for color in colors.values())
 
@@ -266,3 +282,35 @@ def test_room_colors_change_the_room_and_textures_are_the_right_way_up(tmp_path)
     render = np.array(mi.render(mi.load_dict(scene), spp=32))
     assert render[4:12].mean() == pytest.approx(0.8, abs=0.05)
     assert render[20:28].mean() == pytest.approx(0.0, abs=0.02)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("solid", [True, False])
+def test_glass_shows_what_is_behind_it(tmp_path, solid):
+    """A tinted pane in front of a white wall: the wall is visible through it, darker by the tint."""
+    mi = pytest.importorskip("mitsuba")
+    from sensor_sim.sensors.mitsuba.backend import apply_room_colors
+    from sensor_sim.sensors.mitsuba.scene_dict import build_scene_dict
+
+    wall = np.array([[-9, 2, -9], [9, 2, -9], [9, 2, 9], [-9, 2, 9]], dtype=float)
+    quad = np.array([[0, 1, 2], [0, 2, 3]])
+    pane = _box([0.0, 0.0, 0.0], [2.0, 0.1, 2.0]) if solid else {"vertices": wall / [9, -1e9, 9], "faces": quad}
+    meshes = {"wall": (wall, quad, "room"), "pane": (pane["vertices"], np.array(pane["faces"]), "room")}
+    manifest = write_bundle(tmp_path, "room", meshes)
+    images = {"wall": np.full((1, 1, 3), 0.8), "pane": np.zeros((1, 1, 3))}
+    write_colors(tmp_path, "room", images, {"pane": {"tint": [0.5, 0.5, 0.5], "ior": 1.5, "solid": solid}})
+    scene = build_scene_dict(
+        json.loads(manifest.read_text()), manifest.parent, manifest.parent / "geometry", variant="cuda_ad_rgb"
+    )
+    apply_room_colors(scene, manifest.parent)
+    scene["integrator"] = {"type": "path"}
+    scene["sensor"] = {
+        "type": "perspective",
+        "fov": 20.0,
+        "to_world": mi.ScalarTransform4f().look_at(origin=[0, -3, 0], target=[0, 0, 0], up=[0, 0, 1]),
+        "film": {"type": "hdrfilm", "width": 16, "height": 16, "pixel_format": "rgb"},
+    }
+    render = np.array(mi.render(mi.load_dict(scene), spp=256)).mean()
+    surfaces = 2 if solid else 1
+    # White light of radiance 1 around: the pane adds its own reflection of 4 % per surface.
+    assert render == pytest.approx(0.8 * 0.5**surfaces, abs=0.12)
