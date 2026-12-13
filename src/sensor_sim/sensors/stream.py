@@ -9,7 +9,7 @@ import numpy as np
 
 from sensor_sim.envs.timing import CONTROL_TICKS, PHYSICS_DT
 from sensor_sim.errors import ClosedLoopError
-from sensor_sim.sensors.base import Sensor
+from sensor_sim.sensors.base import ALL_SENSORS, Sensor
 from sensor_sim.sensors.camera_noise import CameraNoise
 from sensor_sim.sensors.emulated import _visionsim, visionsim_itof
 from sensor_sim.sensors.measurements import finalize_pair, freeze_packet, grab_jobs, job_frames, release_sensors
@@ -424,17 +424,27 @@ class SensorSession:
         )
         return iter(readings)
 
-    def measure_pair(self, packet: dict, versions: tuple[str, ...] = ("fast", "physical")) -> dict:
-        """Each camera and each VisionSIM call is its own timed step."""
+    def measure_pair(
+        self,
+        packet: dict,
+        versions: tuple[str, ...] = ("fast", "physical"),
+        sensors: tuple[str, ...] = ALL_SENSORS,
+    ) -> dict:
+        """Each camera and each VisionSIM call is its own timed step.
+
+        ``sensors`` limits the renders and the encoding to those sensors. Every noise draw is seeded by
+        the episode and the physics step, or by the sensor's own history, so leaving out other sensors
+        changes nothing. ``HISTORY_SENSORS`` must then be measured at every control step.
+        """
         seconds: dict[str, float] = {}
         rendered: dict[str, dict] = {}
-        for name, camera, spp, offset in grab_jobs(packet, spp=self.spp, versions=versions):
+        for name, camera, spp, offset in grab_jobs(packet, spp=self.spp, versions=versions, sensors=sensors):
             started = time.perf_counter()
             with span(*job_frames(name), spp=int(spp)):
                 rendered[name] = self.render(packet, camera=camera, spp=int(spp), offset=offset)
             seconds[name] = time.perf_counter() - started
             event_line("sensor_render", camera=camera, spp=int(spp), seconds=seconds[name], name=name)
-        return finalize_pair(self, packet, rendered, seconds, versions=versions)
+        return finalize_pair(self, packet, rendered, seconds, versions=versions, sensors=sensors)
 
     def measure(self, packet: dict) -> dict:
         return self.measure_pair(packet)["physical"]

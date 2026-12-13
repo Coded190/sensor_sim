@@ -36,7 +36,8 @@ from sensor_sim.envs.timing import (
 from sensor_sim.errors import ClosedLoopError
 from sensor_sim.eval.trace import EvalTrace
 from sensor_sim.runs import RunLayout
-from sensor_sim.sensors.measurements import release_sensors
+from sensor_sim.sensors.base import ALL_SENSORS, HISTORY_SENSORS, SENSOR_NAMES
+from sensor_sim.sensors.measurements import condition_spec, release_sensors
 from sensor_sim.sensors.policy_inputs import LAYOUT_VERSION
 from sensor_sim.sensors.stream import ObsPacket, SensorSession, SensorStream
 from sensor_sim.sim.base import PhysicsBackend
@@ -83,10 +84,18 @@ def arrival(packet: dict, step: int) -> dict | None:
     }
 
 
-def sync_observation(session: SensorSession, packet: dict, version: str) -> ObsPacket:
-    """Measure ``packet`` now, before physics advances, and wrap it like a stream result."""
+def sensors_read(condition: str, session: SensorSession) -> tuple[str, ...]:
+    """What a policy of this condition reads. RGB is always read: every policy has the wrist camera."""
+    if getattr(session, "extra_sensors", None):
+        return ALL_SENSORS  # a plugin sensor may read any of them
+    images, use_imu = condition_spec(condition)
+    return ("rgb", *images, *(("imu",) if use_imu else ()))
+
+
+def sync_observation(session: SensorSession, packet: dict, version: str, sensors: tuple[str, ...]) -> ObsPacket:
+    """Measure ``sensors`` of ``packet`` now, before physics advances, and wrap it like a stream result."""
     started = time.perf_counter()
-    pair = session.measure_pair(packet, versions=(version,))
+    pair = session.measure_pair(packet, versions=(version,), sensors=sensors)
     ready = time.perf_counter()
     sensor_seconds = dict(pair.get("sensor_seconds") or {})
     return ObsPacket(
@@ -184,6 +193,9 @@ def _evaluate(
     if mode not in EVAL_MODES:
         raise ValueError(f"eval.mode={mode!r} expected one of {EVAL_MODES}")
     sync = mode == "sync"
+    reads = sensors_read(condition, session)
+    every_step = tuple(name for name in reads if name in HISTORY_SENSORS)
+    released_names = tuple(name for name in reads if name != "rgb") or ("rgb",)
     scores = []
     timeline = TimelineRecorder()
     trace = EvalTrace()
@@ -206,14 +218,18 @@ def _evaluate(
                 live = env.packet()
                 replanned = not queue
                 arrived = arrived or arrival(live, step_i)
+                current = None
                 if sync:
-                    # Measured every step, so events and IMU see the same history as in collect.
-                    current = sync_observation(session, live, version)
-                    sync_snapshots.append(current.snapshot_id)
-                    # Every step enters the policy's observation history (Diffusion reads two steps).
-                    step_batch = policy.observation_batch(
-                        current.packet, current.pair[version], allow_dark=version == "fast"
-                    )
+                    # A plan reads the newest ``n_obs_steps`` steps. On the others only the sensors with a
+                    # history are measured, so that events and IMU see every step, as in collect.
+                    observed = len(queue) < policy.n_obs_steps
+                    if observed or every_step:
+                        current = sync_observation(session, live, version, reads if observed else every_step)
+                    if observed and current is not None:
+                        sync_snapshots.append(current.snapshot_id)
+                        step_batch = policy.observation_batch(
+                            current.packet, current.pair[version], allow_dark=version == "fast"
+                        )
                 else:
                     stream.submit(live)
                     stream.pump(max_grabs=1)
@@ -221,6 +237,7 @@ def _evaluate(
                     t_need = time.perf_counter()
                     used_finish = 0
                     if sync:
+                        assert current is not None  # an empty queue is always an observed step
                         obs = current
                     else:
                         obs = stream.latest_complete()
@@ -233,6 +250,7 @@ def _evaluate(
                         measurements,
                         t_start=obs.time_s - CONTROL_TICKS * PHYSICS_DT,
                         t_end=obs.time_s,
+                        required=released_names if sync else SENSOR_NAMES,
                     )
                     if released["observation"] is None:
                         event_line(
@@ -321,7 +339,7 @@ def _evaluate(
                 after = env.step(clip_policy_action(action))
                 timeline.add("action_chunk", f"step_{step_i}", action_t0, time.perf_counter())
                 # In stream mode the newest image belongs to an earlier step, so none is kept.
-                seen = (current.pair[version].get("policy") or {}).get("images", {}).get("rgb") if sync else None
+                seen = (current.pair[version].get("policy") or {}).get("images", {}).get("rgb") if current else None
                 trace.step(step_i, live, action, after, image=seen, replan=replanned)
                 if not sync:
                     stream.pump(max_grabs=1)

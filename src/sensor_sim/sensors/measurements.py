@@ -13,7 +13,7 @@ import numpy as np
 
 from sensor_sim.envs.timing import CONTROL_TICKS, PHYSICS_DT
 from sensor_sim.errors import ClosedLoopError
-from sensor_sim.sensors.base import POLICY_IMAGE, POLICY_SENSORS, SENSOR_NAMES
+from sensor_sim.sensors.base import ALL_SENSORS, POLICY_IMAGE, POLICY_SENSORS, SENSOR_NAMES
 from sensor_sim.sensors.emulated import (
     bin_event_packet,
     event_records,
@@ -48,14 +48,16 @@ SENSOR_CONDITIONS = {
 }
 
 
-def release_sensors(measurements: dict, *, t_start: float, t_end: float) -> dict:
+def release_sensors(
+    measurements: dict, *, t_start: float, t_end: float, required: tuple[str, ...] = SENSOR_NAMES
+) -> dict:
     """One observation when every required sensor shares the snapshot and the control interval."""
     if not measurements:
         event_line("sync_incomplete", missing="all")
         return {"observation": None, "reason": "sync_incomplete", "missing": "all"}
     snapshot = None
     missing = []
-    for name in SENSOR_NAMES:
+    for name in required:
         item = measurements.get(name)
         if not item:
             missing.append(name)
@@ -132,10 +134,10 @@ def _fit_map(image: np.ndarray, size: int = POLICY_IMAGE) -> np.ndarray:
     return np.ascontiguousarray(_resize_chw(array, size)).astype(np.float32)
 
 
-def _stamp_policy(measurements: dict, rgb: np.ndarray, *, allow_dark: bool = False) -> None:
-    """Write the policy tensors. Fast and physical share each layout (see ``policy_inputs``).
+def _stamp_policy(measurements: dict, rgb: np.ndarray | None, *, allow_dark: bool = False) -> None:
+    """Write the policy tensors of the sensors in ``measurements``. Fast and physical share each layout.
 
-    A missing RGB film stops the step.
+    A dark or non-finite RGB film stops the step (see ``policy_inputs`` for the layouts).
     """
     from sensor_sim.sensors.policy_inputs import (
         events_input,
@@ -144,46 +146,39 @@ def _stamp_policy(measurements: dict, rgb: np.ndarray, *, allow_dark: bool = Fal
         polarization_input,
     )
 
-    require_policy_rgb(rgb, allow_dark=allow_dark)
-    stokes = measurements["polarization"]["stokes"]
-    # Average Stokes over each policy pixel before the ratios, so DoLP is not biased by noise.
-    polarization = polarization_input(_fit_map(np.stack([stokes[name] for name in ("s0", "s1", "s2")])))
-    left = np.asarray(measurements["stereo"]["left_rgb"], dtype=np.float64)
-    right = np.asarray(measurements["stereo"]["right_rgb"], dtype=np.float64)
-    taps = measurements["itof"].get("taps")
-    if taps is not None:
-        itof = itof_input_from_taps(_fit_map(taps))
-    else:
-        itof = itof_input_from_phase(_fit_map(measurements["itof"]["phase"])[0])
-    positive = measurements["events"].get("positive")
-    negative = measurements["events"].get("negative")
-    if positive is not None and negative is not None:
-        event = events_input(_fit_map(positive)[0], _fit_map(negative)[0])
-    else:
-        event = np.zeros((2, POLICY_IMAGE, POLICY_IMAGE), dtype=np.float32)
-    packet = pad_event_packet(measurements["events"].get("packet", np.zeros((0, 4))))
-    images = {
-        "rgb": _fit_chw(rgb),
-        "polarization": polarization,
-        "stereo": _fit_chw(left),
-        "itof": itof,
-        "events": event,
-    }
-    require_policy_rgb(images["rgb"], allow_dark=allow_dark)
-    measurements["policy"] = {
-        "images": images,
-        "stereo_right": _fit_chw(right),
-        "event_packet": packet,
-        "imu": np.asarray(measurements["imu"]["imu"], dtype=np.float32).reshape(6),
-    }
+    images = {}
+    if rgb is not None:
+        require_policy_rgb(rgb, allow_dark=allow_dark)
+        images["rgb"] = _fit_chw(rgb)
+        require_policy_rgb(images["rgb"], allow_dark=allow_dark)
+    policy: dict = {"images": images}
+    if "polarization" in measurements:
+        stokes = measurements["polarization"]["stokes"]
+        # Average Stokes over each policy pixel before the ratios, so DoLP is not biased by noise.
+        images["polarization"] = polarization_input(_fit_map(np.stack([stokes[name] for name in ("s0", "s1", "s2")])))
+    if "stereo" in measurements:
+        images["stereo"] = _fit_chw(np.asarray(measurements["stereo"]["left_rgb"], dtype=np.float64))
+        policy["stereo_right"] = _fit_chw(np.asarray(measurements["stereo"]["right_rgb"], dtype=np.float64))
+    if "itof" in measurements:
+        taps = measurements["itof"].get("taps")
+        if taps is not None:
+            images["itof"] = itof_input_from_taps(_fit_map(taps))
+        else:
+            images["itof"] = itof_input_from_phase(_fit_map(measurements["itof"]["phase"])[0])
+    if "events" in measurements:
+        item = measurements["events"]
+        images["events"] = events_input(_fit_map(item["positive"])[0], _fit_map(item["negative"])[0])
+        policy["event_packet"] = pad_event_packet(item.get("packet", np.zeros((0, 4))))
+    if "imu" in measurements:
+        policy["imu"] = np.asarray(measurements["imu"]["imu"], dtype=np.float32).reshape(6)
+    snapshot = next(iter(measurements.values()))["snapshot_id"]
+    measurements["policy"] = policy
     event_line(
         "policy_observation",
-        snapshot_id=measurements["polarization"]["snapshot_id"],
-        rgb_max=float(np.max(images["rgb"])),
-        sensors=",".join(POLICY_SENSORS),
-        imu_norm=float(np.linalg.norm(measurements["policy"]["imu"])),
-        itof_channels=int(itof.shape[0]),
-        event_packet=int(packet.shape[1]),
+        snapshot_id=snapshot,
+        sensors=",".join(images),
+        **({"rgb_max": float(np.max(images["rgb"]))} if "rgb" in images else {}),
+        **({"imu_norm": float(np.linalg.norm(policy["imu"]))} if "imu" in policy else {}),
     )
 
 
@@ -238,6 +233,7 @@ def measurements_from_products(
     luma_history: list,
     clock: dict | None = None,
     camera=None,
+    sensors: tuple[str, ...] = ALL_SENSORS,
 ) -> dict:
     """Physical sensors. RGB is a render read through ``camera``; polarization is the Stokes
     render; iToF reads depth and albedo from the RGB render; stereo has its own renders,
@@ -246,99 +242,96 @@ def measurements_from_products(
     ``camera(image, physics_step, eye)`` is the camera noise model (``CameraNoise``).
     Without it RGB and stereo stay clean renders and their definitions drop ``_noisy``.
     ``clock``, when given, receives the encode seconds of each sensor (and ``pack``,
-    the resize into policy tensors).
+    the resize into policy tensors). ``sensors`` limits the work to those sensors: nothing else is
+    read from ``products``, and the result holds no entry for the rest.
     """
     del luma_history
     from sensor_sim.sensors.methods import EVENT_DN_PER_RADIANCE, PHYSICAL
 
-    film = _product(products, "stokes")
-    rgb = np.asarray(_product(products, "rgb"), dtype=np.float64)
-    left_rgb = _product(products, "stereo_left")
-    right_rgb = _product(products, "stereo_right")
-    depth = _product(products, "itof_depth")
-    albedo = _product(products, "itof_albedo")
-    frame = _product(products, "event_frame")
     _t_start, t_end, common = _interval(packet)
     if itof is None or events is None or imu_emulate is None:
         raise ClosedLoopError("reason=visionsim_missing")
-    rgb_definition, stereo_definition, itof_definition = PHYSICAL["rgb"], PHYSICAL["stereo"], PHYSICAL["itof"]
-    if camera is not None:
-        with _stage(clock, "physical", "camera_noise"):
-            step = int(packet["physics_step"])
-            rgb = np.asarray(camera(rgb, step, "rgb"), dtype=np.float64)
-            left_rgb = camera(left_rgb, step, "left")
-            right_rgb = camera(right_rgb, step, "right")
-    else:
-        rgb_definition = rgb_definition.removesuffix("_noisy")
-        stereo_definition = stereo_definition.removesuffix("_noisy")
-        itof_definition = itof_definition.removesuffix("_noisy")
-    with _stage(clock, "physical", "polarization"):
-        stokes = stokes_from_film(film, CHANNEL_NAMES)
-        dolp, aolp = linear_polarization(stokes)
-    with _stage(clock, "physical", "itof"):
-        taps = itof(depth, albedo)
+    noisy = camera is not None
+    step = int(packet["physics_step"])
+    measurements = {}
+    report = {}
+
+    def definition(name: str) -> str:
+        return PHYSICAL[name] if noisy else PHYSICAL[name].removesuffix("_noisy")
+
+    rgb = None
+    if "rgb" in sensors:
+        rgb = np.asarray(_product(products, "rgb"), dtype=np.float64)
         if camera is not None:
-            taps = camera.itof(taps, int(packet["physics_step"]))
-    with _stage(clock, "physical", "events"):
-        # v2e reads intensity on a 0-255 scale; see EVENT_DN_PER_RADIANCE.
-        packet_rows = event_records([np.asarray(frame) * EVENT_DN_PER_RADIANCE], [t_end], events)
-        positive, negative, timestamp = bin_event_packet(packet_rows, int(frame.shape[0]), int(frame.shape[1]))
-    with _stage(clock, "physical", "imu"):
-        dt = float(packet.get("pose_dt", PHYSICS_DT))
-        imu = imu_signal(packet["pose_history"], dt, physical=True, emulate=imu_emulate)
-    with _stage(clock, "physical", "stereo"):
-        left_origin, right_origin = _stereo_origins(packet)
-
-    def item(payload: dict) -> dict:
-        return {**common, **payload}
-
-    phase = phase_from_taps(taps)
+            with _stage(clock, "physical", "camera_noise"):
+                rgb = np.asarray(camera(rgb, step, "rgb"), dtype=np.float64)
+        report["rgb"] = definition("rgb")
+    if "polarization" in sensors:
+        film = _product(products, "stokes")
+        with _stage(clock, "physical", "polarization"):
+            stokes = stokes_from_film(film, CHANNEL_NAMES)
+            dolp, aolp = linear_polarization(stokes)
+        measurements["polarization"] = {"stokes": stokes, "dolp": dolp, "aolp": aolp}
+    if "stereo" in sensors:
+        left_rgb, right_rgb = _product(products, "stereo_left"), _product(products, "stereo_right")
+        if camera is not None:
+            with _stage(clock, "physical", "camera_noise"):
+                left_rgb, right_rgb = camera(left_rgb, step, "left"), camera(right_rgb, step, "right")
+        with _stage(clock, "physical", "stereo"):
+            left_origin, right_origin = _stereo_origins(packet)
+        measurements["stereo"] = {
+            "left_rgb": left_rgb,
+            "right_rgb": right_rgb,
+            "left_origin": left_origin,
+            "right_origin": right_origin,
+        }
+    if "itof" in sensors:
+        depth = _product(products, "itof_depth")
+        with _stage(clock, "physical", "itof"):
+            taps = itof(depth, _product(products, "itof_albedo"))
+            if camera is not None:
+                taps = camera.itof(taps, step)
+        phase = phase_from_taps(taps)
+        measurements["itof"] = {
+            "taps": taps,
+            "depth_m": depth,
+            "phase": phase,
+            "decoded_depth_m": phase * ITOF_RANGE_M,
+        }
+        report["tap_shape"] = ",".join(str(value) for value in taps.shape)
+    if "events" in sensors:
+        frame = _product(products, "event_frame")
+        with _stage(clock, "physical", "events"):
+            # v2e reads intensity on a 0-255 scale; see EVENT_DN_PER_RADIANCE.
+            packet_rows = event_records([np.asarray(frame) * EVENT_DN_PER_RADIANCE], [t_end], events)
+            positive, negative, timestamp = bin_event_packet(packet_rows, int(frame.shape[0]), int(frame.shape[1]))
+        measurements["events"] = {
+            "packet": packet_rows,
+            "events_xy_tp": np.stack([positive, negative], axis=0),
+            "positive": positive,
+            "negative": negative,
+            "timestamp": timestamp,
+        }
+        report["event_rows"] = int(packet_rows.shape[0])
+    if "imu" in sensors:
+        with _stage(clock, "physical", "imu"):
+            dt = float(packet.get("pose_dt", PHYSICS_DT))
+            measurements["imu"] = {"imu": imu_signal(packet["pose_history"], dt, physical=True, emulate=imu_emulate)}
     measurements = {
-        "polarization": item({"stokes": stokes, "dolp": dolp, "aolp": aolp, "definition": PHYSICAL["polarization"]}),
-        "stereo": item(
-            {
-                "left_rgb": left_rgb,
-                "right_rgb": right_rgb,
-                "left_origin": left_origin,
-                "right_origin": right_origin,
-                "definition": stereo_definition,
-            }
-        ),
-        "itof": item(
-            {
-                "taps": taps,
-                "depth_m": depth,
-                "phase": phase,
-                "decoded_depth_m": phase * ITOF_RANGE_M,
-                "definition": itof_definition,
-            }
-        ),
-        "events": item(
-            {
-                "packet": packet_rows,
-                "events_xy_tp": np.stack([positive, negative], axis=0),
-                "positive": positive,
-                "negative": negative,
-                "timestamp": timestamp,
-                "definition": PHYSICAL["events"],
-            }
-        ),
-        "imu": item({"imu": imu, "definition": PHYSICAL["imu"]}),
+        name: {**common, **measurements[name], "definition": definition(name)}
+        for name in SENSOR_NAMES
+        if name in measurements
     }
+    if rgb is not None:
+        measurements["rgb"] = {**common, "definition": definition("rgb")}
     with _stage(clock, "physical", "pack", "resize"):
         _stamp_policy(measurements, rgb)
     event_line(
         "sensor_measure",
         source="independent",
         snapshot_id=packet["snapshot_id"],
-        rgb=rgb_definition,
-        polarization="mitsuba_stokes",
-        stereo=stereo_definition,
-        itof="visionsim.emulate.itof.simulation.simulate_measurements",
-        events="visionsim.emulate.dvs.v2e.emulator.EventEmulator.generate_events",
-        imu="visionsim.emulate.imu.emulate_imu",
-        event_rows=int(packet_rows.shape[0]),
-        tap_shape=",".join(str(value) for value in taps.shape),
+        sensors=",".join(sensors),
+        **report,
     )
     return measurements
 
@@ -374,62 +367,66 @@ def require_same_view(fast: dict, physical: dict) -> None:
     )
 
 
-def fast_from_products(packet: dict, products: dict, luma_history: list, clock: dict | None = None) -> dict:
+def fast_from_products(
+    packet: dict,
+    products: dict,
+    luma_history: list,
+    clock: dict | None = None,
+    sensors: tuple[str, ...] = ALL_SENSORS,
+) -> dict:
     """Cheaper simulator of each sensor. One centre render serves RGB, polarization, and iToF."""
     del luma_history
     from sensor_sim.sensors.methods import FAST, homodyne_phase, quantize
     from sensor_sim.sensors.polarization import fresnel_diffuse_stokes
 
-    rgb = _product(products, "fast_rgb")
-    normals = _product(products, "fast_normals")
-    left_rgb = _product(products, "fast_stereo_left")
-    right_rgb = _product(products, "fast_stereo_right")
-    depth = _product(products, "fast_depth")
-    current = _product(products, "fast_event_frame")
-    previous = products.get("fast_event_prev")
-    if previous is None:
-        previous = current
-    with _stage(clock, "fast", "polarization"):
-        coarse = fresnel_diffuse_stokes(rgb, normals, packet["mitsuba_snapshot"]["wrist_camera"])
-        dolp, aolp = linear_polarization(coarse)
-    with _stage(clock, "fast", "events"):
-        counts = fast_events(previous, current)
-    with _stage(clock, "fast", "imu"):
-        dt = float(packet.get("pose_dt", CONTROL_TICKS * PHYSICS_DT))
-        signal = quantize(imu_signal(packet["pose_history"], dt, physical=False, emulate=None))
-    with _stage(clock, "fast", "itof"):
-        phase = homodyne_phase(depth)
     _t_start, _t_end, common = _interval(packet)
-    with _stage(clock, "fast", "stereo"):
-        left_origin, right_origin = _stereo_origins(packet)
-
-    def item(payload: dict) -> dict:
-        return {**common, **payload}
-
+    measurements = {}
+    rgb = _product(products, "fast_rgb") if "rgb" in sensors else None
+    if "polarization" in sensors:
+        center, normals = _product(products, "fast_rgb"), _product(products, "fast_normals")
+        with _stage(clock, "fast", "polarization"):
+            coarse = fresnel_diffuse_stokes(center, normals, packet["mitsuba_snapshot"]["wrist_camera"])
+            dolp, aolp = linear_polarization(coarse)
+        measurements["polarization"] = {"stokes": coarse, "dolp": dolp, "aolp": aolp}
+    if "stereo" in sensors:
+        left_rgb, right_rgb = _product(products, "fast_stereo_left"), _product(products, "fast_stereo_right")
+        with _stage(clock, "fast", "stereo"):
+            left_origin, right_origin = _stereo_origins(packet)
+        measurements["stereo"] = {
+            "left_rgb": left_rgb,
+            "right_rgb": right_rgb,
+            "left_origin": left_origin,
+            "right_origin": right_origin,
+        }
+    if "itof" in sensors:
+        depth = _product(products, "fast_depth")
+        with _stage(clock, "fast", "itof"):
+            phase = homodyne_phase(depth)
+        measurements["itof"] = {"taps": None, "depth_m": depth, "phase": phase}
+    if "events" in sensors:
+        current = _product(products, "fast_event_frame")
+        previous = products.get("fast_event_prev")
+        with _stage(clock, "fast", "events"):
+            counts = fast_events(current if previous is None else previous, current)
+        measurements["events"] = {
+            "packet": np.zeros((0, 4), dtype=np.float64),
+            "events_xy_tp": counts,
+            "positive": counts[0],
+            "negative": counts[1],
+            "timestamp": np.zeros_like(counts[0]),
+        }
+    if "imu" in sensors:
+        with _stage(clock, "fast", "imu"):
+            dt = float(packet.get("pose_dt", CONTROL_TICKS * PHYSICS_DT))
+            signal = quantize(imu_signal(packet["pose_history"], dt, physical=False, emulate=None))
+        measurements["imu"] = {"imu": signal}
     measurements = {
-        "polarization": item({"stokes": coarse, "dolp": dolp, "aolp": aolp, "definition": FAST["polarization"]}),
-        "stereo": item(
-            {
-                "left_rgb": left_rgb,
-                "right_rgb": right_rgb,
-                "left_origin": left_origin,
-                "right_origin": right_origin,
-                "definition": FAST["stereo"],
-            }
-        ),
-        "itof": item({"taps": None, "depth_m": depth, "phase": phase, "definition": FAST["itof"]}),
-        "events": item(
-            {
-                "packet": np.zeros((0, 4), dtype=np.float64),
-                "events_xy_tp": counts,
-                "positive": counts[0],
-                "negative": counts[1],
-                "timestamp": np.zeros_like(counts[0]),
-                "definition": FAST["events"],
-            }
-        ),
-        "imu": item({"imu": signal, "definition": FAST["imu"]}),
+        name: {**common, **measurements[name], "definition": FAST[name]}
+        for name in SENSOR_NAMES
+        if name in measurements
     }
+    if rgb is not None:
+        measurements["rgb"] = {**common, "definition": FAST["rgb"]}
     with _stage(clock, "fast", "pack", "resize"):
         _stamp_policy(measurements, rgb, allow_dark=True)
     return measurements
@@ -481,6 +478,7 @@ def paired_from_products(
     luma_history: list,
     versions: tuple[str, ...] = ("fast", "physical"),
     camera=None,
+    sensors: tuple[str, ...] = ALL_SENSORS,
 ) -> dict:
     """One Isaac state. Fast and physical are separate simulator calls of that state."""
     view = wrist_view(packet)
@@ -505,19 +503,21 @@ def paired_from_products(
             luma_history=luma_history,
             clock=physical_clock,
             camera=camera,
+            sensors=sensors,
         )
         physical_encode_s = time.perf_counter() - started
         physical["view"] = view
     if "fast" in versions:
         started = time.perf_counter()
-        fast = fast_from_products(packet, products, luma_history, clock=fast_clock)
+        fast = fast_from_products(packet, products, luma_history, clock=fast_clock, sensors=sensors)
         fast_encode_s = time.perf_counter() - started
         fast["view"] = view
     gaps = None
     if fast is not None and physical is not None:
         require_same_view(fast, physical)
-        with span("compare", "gaps"):
-            gaps = measurement_gaps(fast, physical)
+        if set(sensors) == set(ALL_SENSORS):
+            with span("compare", "gaps"):
+                gaps = measurement_gaps(fast, physical)
     return {
         "fast": fast,
         "physical": physical,
@@ -574,8 +574,32 @@ def freeze_packet(packet: dict) -> dict:
     return copy.deepcopy(packet)
 
 
-def grab_jobs(packet: dict, *, spp: int, versions: tuple[str, ...]) -> list[tuple[str, str, int, np.ndarray | None]]:
-    """Ordered Mitsuba grabs for one frozen snapshot. Physical then fast.
+# The renders each sensor reads. A fast sensor reads the same ones with a ``fast_`` prefix, except that
+# fast polarization needs only the centre view. The IMU reads poses.
+SENSOR_FILMS = {
+    "physical": {
+        "rgb": ("rgb",),
+        "polarization": ("polarization",),
+        "stereo": ("stereo_left", "stereo_right"),
+        "itof": ("rgb",),
+        "events": ("events",),
+        "imu": (),
+    },
+    "fast": {
+        "rgb": ("fast_rgb",),
+        "polarization": ("fast_rgb",),
+        "stereo": ("fast_stereo_left", "fast_stereo_right"),
+        "itof": ("fast_rgb",),
+        "events": ("fast_events",),
+        "imu": (),
+    },
+}
+
+
+def grab_jobs(
+    packet: dict, *, spp: int, versions: tuple[str, ...], sensors: tuple[str, ...] = ALL_SENSORS
+) -> list[tuple[str, str, int, np.ndarray | None]]:
+    """Ordered Mitsuba grabs for one frozen snapshot: the films that ``sensors`` read. Physical then fast.
 
     Both versions render at ``spp``, so they differ in the sensor model and not in render noise.
     Until 2026-12-13 the fast renders had 1 spp.
@@ -610,7 +634,8 @@ def grab_jobs(packet: dict, *, spp: int, versions: tuple[str, ...]) -> list[tupl
                 ("fast_events", "fast_intensity", int(spp), None),
             ]
         )
-    return jobs
+    films = {film for version in versions for sensor in sensors for film in SENSOR_FILMS[version][sensor]}
+    return [job for job in jobs if job[0] in films]
 
 
 def products_from_rendered(
@@ -622,27 +647,36 @@ def products_from_rendered(
     """Map named Mitsuba films into the product dict ``paired_from_products`` expects."""
     products: dict[str, np.ndarray] = {}
     next_prev = event_prev
+
+    def center(name: str) -> dict:
+        if rendered[name].get("distance_m") is None:
+            raise ClosedLoopError("reason=distance_missing")
+        return rendered[name]
+
     if "physical" in versions:
-        products["stokes"] = rendered["polarization"]["stokes"]
-        products["rgb"] = rendered["rgb"]["rgb"]
-        products["stereo_left"] = rendered["stereo_left"]["rgb"]
-        products["stereo_right"] = rendered["stereo_right"]["rgb"]
-        if rendered["rgb"].get("distance_m") is None:
-            raise ClosedLoopError("reason=distance_missing")
-        products["itof_depth"] = rendered["rgb"]["distance_m"]
-        products["itof_albedo"] = rendered["rgb"]["albedo"]
-        products["event_frame"] = rendered["events"]["intensity"]
+        if "polarization" in rendered:
+            products["stokes"] = rendered["polarization"]["stokes"]
+        if "rgb" in rendered:
+            view = center("rgb")
+            products.update(rgb=view["rgb"], itof_depth=view["distance_m"], itof_albedo=view["albedo"])
+        if "stereo_left" in rendered:
+            products["stereo_left"] = rendered["stereo_left"]["rgb"]
+            products["stereo_right"] = rendered["stereo_right"]["rgb"]
+        if "events" in rendered:
+            products["event_frame"] = rendered["events"]["intensity"]
     if "fast" in versions:
-        products["fast_rgb"] = rendered["fast_rgb"]["rgb"]
-        products["fast_normals"] = rendered["fast_rgb"].get("normals")
-        products["fast_stereo_left"] = rendered["fast_stereo_left"]["rgb"]
-        products["fast_stereo_right"] = rendered["fast_stereo_right"]["rgb"]
-        if rendered["fast_rgb"].get("distance_m") is None:
-            raise ClosedLoopError("reason=distance_missing")
-        products["fast_depth"] = rendered["fast_rgb"]["distance_m"]
-        products["fast_event_frame"] = rendered["fast_events"]["intensity"]
-        products["fast_event_prev"] = event_prev if event_prev is not None else products["fast_event_frame"]
-        next_prev = np.asarray(products["fast_event_frame"])
+        if "fast_rgb" in rendered:
+            view = center("fast_rgb")
+            products.update(fast_rgb=view["rgb"], fast_depth=view["distance_m"])
+            if view.get("normals") is not None:
+                products["fast_normals"] = view["normals"]
+        if "fast_stereo_left" in rendered:
+            products["fast_stereo_left"] = rendered["fast_stereo_left"]["rgb"]
+            products["fast_stereo_right"] = rendered["fast_stereo_right"]["rgb"]
+        if "fast_events" in rendered:
+            products["fast_event_frame"] = rendered["fast_events"]["intensity"]
+            products["fast_event_prev"] = event_prev if event_prev is not None else products["fast_event_frame"]
+            next_prev = np.asarray(products["fast_event_frame"])
     return products, next_prev
 
 
@@ -653,6 +687,7 @@ def finalize_pair(
     seconds: dict[str, float],
     *,
     versions: tuple[str, ...],
+    sensors: tuple[str, ...] = ALL_SENSORS,
 ) -> dict:
     """Encode VisionSIM products and attach per-sensor clocks for one snapshot."""
     products, session._event_prev = products_from_rendered(rendered, versions=versions, event_prev=session._event_prev)
@@ -665,6 +700,7 @@ def finalize_pair(
         luma_history=session.luma,
         versions=versions,
         camera=session.camera,
+        sensors=sensors,
     )
     # Film grabs only — encode (IMU/taps/events) is added after these sums.
     render_s = sum(value for name, value in seconds.items() if not str(name).startswith("fast_"))

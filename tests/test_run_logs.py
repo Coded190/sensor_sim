@@ -181,8 +181,8 @@ def test_the_trace_stores_every_step_and_pads_a_short_episode(tmp_path):
             trace.step(step, packet, np.ones(5), {"step_tee_force_n": 2.0}, image=image, replan=step % 8 == 0)
         assert trace.finish(pose, seed=steps)["contact_steps"] == steps
     stored = np.load(trace.write(tmp_path / "t.npz"))
-    assert stored["length"].tolist() == [12, 7] and stored["image_count"].tolist() == [3, 2]
-    assert stored["action"].shape == (2, 12, 5) and stored["image"].shape == (2, 3, 4, 4, 3)
+    assert stored["length"].tolist() == [12, 7] and stored["image_count"].tolist() == [2, 1]  # the replans
+    assert stored["action"].shape == (2, 12, 5) and stored["image"].shape == (2, 2, 4, 4, 3)
     assert stored["replan"][0].sum() == 2 and stored["image"].dtype == np.uint8
 
 

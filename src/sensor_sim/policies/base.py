@@ -58,6 +58,9 @@ class Policy(nn.Module):
     def training_chunk_size(self) -> int:
         return 8
 
+    n_obs_steps: int = 1
+    """Control steps of observations that one plan reads. A sync eval measures the images only on those."""
+
     def observation_batch(
         self, packet: dict, measurements: dict, *, allow_dark: bool = False
     ) -> dict[str, torch.Tensor]:

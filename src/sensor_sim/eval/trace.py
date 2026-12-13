@@ -8,7 +8,7 @@ arrays with leading axes (episode, step):
 - ``action`` (5), the policy's raw command in metres, radians and gripper, and
   ``replan``, true where a new chunk starts;
 - ``goal_m`` (3), ``goal_yaw_rad``, ``seed`` and ``length`` (steps run) per episode;
-- ``image``: the RGB image the policy saw, every ``IMAGE_EVERY`` steps
+- ``image``: the RGB image the policy saw, at each replan
   (``image_step``, ``image_count``), as uint8 H×W×3 scaled per episode with gamma 2.2, for viewing only.
 
 ``failure`` names how an episode ended. The labels are rules on the trace with
@@ -24,7 +24,6 @@ import numpy as np
 
 from sensor_sim.tasks.place_t.geometry import footprint_overlap, wrapped_angle
 
-IMAGE_EVERY = 5
 CONTACT_N = 1.0e-4
 MOVED_M = 0.005  # less than this and the T was not pushed
 NEAR_COVERAGE = 0.70  # below the 0.80 threshold, but close
@@ -69,7 +68,7 @@ class EvalTrace:
                 ),
             }
         )
-        if image is not None and step % IMAGE_EVERY == 0:
+        if image is not None and replan:
             self._images.append(np.asarray(image, dtype=np.float32))
             self._image_steps.append(step)
 

@@ -30,6 +30,8 @@ STEREO_FOCAL_PX = 512.0
 POLICY_IMAGE = 128
 POLICY_SENSORS = ("polarization", "stereo", "itof", "events")
 SENSOR_NAMES = ("polarization", "stereo", "itof", "events", "imu")
+ALL_SENSORS = ("rgb", *SENSOR_NAMES)
+HISTORY_SENSORS = ("events", "imu")  # a reading depends on the readings before it
 EVENT_PACKET_LENGTH = 4096
 
 
