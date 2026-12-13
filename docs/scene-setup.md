@@ -52,7 +52,7 @@ The exporter now writes Blender's own shading normals, skips hidden objects, the
 
 All three rooms were exported with the new exporter, snapped and lit by 2026-12-13, and pass `scenes check` without warnings. In each one the scripted expert pushed the T to the goal in Isaac Sim from two seeded starts (2 of 2 each, coverage 0.905 to 0.912 at the end).
 
-- **kitchen1.** The placement did not change. The old bundle with `room_face_normals` and the new one give the same RGB within a tenth of the render noise (21 poses), and the two Isaac episodes end with the same coverage and length. `room_face_normals` is off now, because the normals are right.
+- **kitchen1.** The placement did not change. The old bundle with `room_face_normals` and the new one are interchangeable: the episodes end with the same coverage and length, and over two held-out demos (250 frames) the mean of 16 × 16 pixel blocks differs by less than 0.001 in RGB, stereo, polarization and iToF. Event inputs differ by less than 0.01, and IMU is identical. `room_face_normals` is off now, because the normals are right.
 - **diningroom.** The T and the goal were turned by 67.3°, so the crossbar faces the robot. The arm in the blend has a twisted wrist that cannot reach the start pose, so the start pose is solved from an untwisted arm (`sim/start_pose.py`).
 - **ultramodern.** The T and the goal were turned by 171.8°. The ball (0.53 m) and the dragon (0.17 m) were moved along the table, out of the hand's path. The T starts only 0.41 m from the base, so the start pose has joint 4 at its limit. The room is nearly closed, so little of the environment light enters and renders are noisier than in the other rooms.
 
