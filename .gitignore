@@ -18,6 +18,7 @@ __pycache__/
 /tools/
 /.vendor/
 /outputs/
+/reports/
 /build/
 /meshes/
 /textures/
