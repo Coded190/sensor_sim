@@ -318,3 +318,15 @@ def test_a_lock_of_a_dead_process_on_this_machine_does_not_block(tmp_path):
     scheduler.grid_dir.mkdir(parents=True)
     (scheduler.grid_dir / "driver.lock").write_text(json.dumps({"host": grid.platform.node(), "pid": done.pid}))
     scheduler.lock()
+
+
+def test_the_grid_waits_while_other_programs_fill_the_card(tmp_path, capsys):
+    scheduler = grid.Grid(_args(tmp_path))
+    job = scheduler.jobs["collect"]
+    busy = [{"index": 0, "name": "gpu", "total": 16000.0, "used": 13500.0}]
+    assert scheduler.place(job, busy) is None and scheduler.place_alone(job, busy) is None
+    assert scheduler.place_alone(job, busy) is None
+    assert capsys.readouterr().out.count("event=grid_wait") == 1
+    assert scheduler.place(job, [{**busy[0], "used": 200.0}]) == 0
+    scheduler.gpu_mib[scheduler.key(job)] = 20000.0  # more than the card has: waiting would never end
+    assert scheduler.place_alone(job, busy) == 0

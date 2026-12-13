@@ -275,6 +275,7 @@ class Grid:
         self.ram_mib: dict[str, float] = dict(learned.get("ram_mib", {}))
         self.history: dict[str, dict] = state.get("jobs", {})
         self.jobs: dict[str, Job] = {}
+        self.waiting = False
         self._build()
 
     @staticmethod
@@ -580,7 +581,27 @@ class Grid:
                 best = (device["index"], free)
         return None if best is None else best[0]
 
+    def place_alone(self, job: Job, devices: list[dict]) -> int | None:
+        """A GPU for a job that does not fit although this grid runs nothing.
+
+        Too big for every card by its estimate: try the emptiest one anyway; ``reap`` handles an
+        out-of-memory. Other programs fill the cards: return None, and the loop waits for them.
+        """
+        emptiest = max(devices, key=lambda device: device["total"] - device["used"])
+        largest = max(device["total"] for device in devices) * self.args.gpu_fraction
+        if self.need_gpu(job) > largest:
+            return emptiest["index"]
+        if not self.waiting:
+            print(
+                f"event=grid_wait job={job.name} need_mib={self.need_gpu(job):.0f} "
+                f"free_mib={emptiest['total'] - emptiest['used']:.0f} reason=gpu_or_memory_in_use_by_other_programs",
+                flush=True,
+            )
+        self.waiting = True
+        return None
+
     def launch(self, job: Job, gpu: int) -> None:
+        self.waiting = False
         self.logs.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ)
         env["CUDA_VISIBLE_DEVICES"] = str(gpu)
@@ -820,8 +841,9 @@ class Grid:
                 if gpu is None:
                     if self.running():
                         continue
-                    # Nothing runs and it still does not fit: try it alone on the emptiest GPU; reap handles an OOM.
-                    gpu = max(devices, key=lambda d: d["total"] - d["used"])["index"]
+                    gpu = self.place_alone(job, devices)
+                    if gpu is None:
+                        break
                 self.launch(job, gpu)
                 devices = gpus()
             if not self.running() and not self.ready():
