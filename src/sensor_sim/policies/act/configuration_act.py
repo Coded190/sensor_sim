@@ -27,3 +27,7 @@ class ACTConfig:
     grad_clip_norm: float = 1.0
     modality_dropout: float = 0.0  # chance of masking each non-RGB sensor per training sample
     dropout_rgb: bool = False  # modality_dropout also drops RGB, for policies that must work without it
+    # Start every image trunk from ImageNet weights with frozen BatchNorm (policies/encoders/pretrained.py).
+    # From scratch, a trunk of a multi-sensor policy often collapsed and its sensor was ignored.
+    pretrained_stems: bool = False
+    stem_lr_scale: float = 0.1  # learning rate of the pretrained trunks relative to train.lr

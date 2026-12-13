@@ -32,3 +32,7 @@ class DiffusionConfig:
     warmup_steps: int = 500
     modality_dropout: float = 0.0  # chance of zeroing each non-RGB sensor's features per training sample
     dropout_rgb: bool = False  # modality_dropout also drops RGB, for policies that must work without it
+    # Start every image trunk from ImageNet weights with frozen BatchNorm (policies/encoders/pretrained.py).
+    # From scratch, a trunk of a multi-sensor policy often collapsed and its sensor was ignored.
+    pretrained_stems: bool = False
+    stem_lr_scale: float = 0.1  # learning rate of the pretrained trunks relative to train.lr

@@ -304,7 +304,7 @@ def test_the_trainer_fits_a_collected_run(kind, tmp_path):
     assert metrics["dataset"] == dataset_identity(folder) and metrics["input_layout"] == LAYOUT_VERSION
     policy = load_policy(checkpoint)
     assert policy.stats()[f"{OBS_IMAGE}.rgb:mean"] != [0.0, 0.0, 0.0]
-    # Demos stored with another tensor layout are refused, unless the condition reads only RGB and the IMU.
+    # Demos stored with another tensor layout are refused.
     (folder / "collect_summary.json").write_text("{}")
     with pytest.raises(ValueError, match="input_layout"):
         train(config, layout, "kitchen1")
@@ -319,3 +319,63 @@ def test_act_warms_up_decays_and_clips_so_the_image_stem_survives():
     assert factors[2] == pytest.approx(0.5) and factors[3] == pytest.approx(0.0)
     assert policy.config.grad_clip_norm == 1.0
     assert make_policy("act", condition="s0_rgb", lr_warmup_steps=0).lr_factor(0, 10) == 1.0
+
+
+def _torchvision_weights() -> dict[str, torch.Tensor]:
+    """Random weights with the names and shapes of torchvision's ResNet-18."""
+
+    def norm(name, channels):
+        return {
+            f"{name}.{key}": torch.rand(channels) + 0.5 for key in ("weight", "bias", "running_mean", "running_var")
+        }
+
+    weights = {"conv1.weight": torch.randn(64, 3, 7, 7), "fc.weight": torch.randn(1000, 512), **norm("bn1", 64)}
+    before = 64
+    for layer, channels in enumerate((64, 128, 256, 512), start=1):
+        for block in range(2):
+            name = f"layer{layer}.{block}"
+            weights[f"{name}.conv1.weight"] = torch.randn(channels, before, 3, 3)
+            weights[f"{name}.conv2.weight"] = torch.randn(channels, channels, 3, 3)
+            weights |= norm(f"{name}.bn1", channels) | norm(f"{name}.bn2", channels)
+            if before != channels:
+                weights[f"{name}.downsample.0.weight"] = torch.randn(channels, before, 1, 1)
+                weights |= norm(f"{name}.downsample.1", channels)
+            before = channels
+    return weights
+
+
+@pytest.mark.parametrize("kind", ["act", "diffusion"])
+def test_pretrained_stems_start_from_the_given_weights_and_learn_slowly(kind, monkeypatch, tmp_path):
+    from sensor_sim.policies.encoders import pretrained
+
+    weights = _torchvision_weights()
+    monkeypatch.setattr(pretrained, "imagenet_weights", lambda: weights)
+    policy = make_policy(kind, condition="all", pretrained_stems=True, **TINY[kind])
+    assert pretrained.load_imagenet(policy) == 5  # rgb, polarization, stereo, iToF, events
+    trunks = policy.model.stems.trunks if kind == "act" else policy.model.encoder.stems.trunks
+    torch.testing.assert_close(trunks["itof"].stem[0].weight, weights["conv1.weight"])
+    torch.testing.assert_close(trunks["stereo"].trunk.layers[7].conv2.weight, weights["layer4.1.conv2.weight"])
+    # A gray image gives events (2 channels) and RGB (3) the same response.
+    gray = torch.rand(1, 1, 32, 32)
+    responses = [trunks[name].stem[0](gray.repeat(1, count, 1, 1)) for name, count in (("events", 2), ("rgb", 3))]
+    torch.testing.assert_close(*responses, rtol=1e-3, atol=1e-3)
+
+    rest, slow = policy.make_optimizer(1e-4).param_groups
+    assert rest["lr"] == 1e-4 and slow["lr"] == pytest.approx(1e-5)
+    assert len(rest["params"]) + len(slow["params"]) == len(list(policy.parameters()))
+    assert not any("norm" in name or "stem.1" in name for name, _ in trunks["rgb"].named_parameters())  # frozen
+
+    def no_download():
+        raise AssertionError("a checkpoint holds its own weights")
+
+    monkeypatch.setattr(pretrained, "imagenet_weights", no_download)
+    policy.save_pretrained(tmp_path)
+    loaded = load_policy(tmp_path)
+    for name, value in policy.state_dict().items():
+        torch.testing.assert_close(loaded.state_dict()[name], value)
+
+
+def test_stems_are_from_scratch_unless_asked():
+    policy = make_policy("act", condition="s0_rgb", **TINY["act"])
+    assert isinstance(policy.model.stems.trunks["rgb"].stem[1], torch.nn.GroupNorm)
+    assert len(policy.make_optimizer(1e-4).param_groups) == 1

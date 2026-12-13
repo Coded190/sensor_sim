@@ -1,8 +1,10 @@
 """Per-modality sensor stems shared by ACT and Diffusion Policy.
 
-Every image modality has its own ResNet-18 trunk, trained from scratch with
-GroupNorm (Diffusion Policy's choice when no pretrained weights are used; no
-ImageNet weights are available offline here). A trunk returns a C×h×w feature
+Every image modality has its own ResNet-18 trunk. With ``pretrained_stems`` it starts
+from ImageNet weights with frozen BatchNorm, as in ACT and LeRobot (``pretrained.py``);
+without, it is trained from scratch with GroupNorm (Diffusion Policy's choice). From
+scratch, one trunk of a multi-sensor policy often returned the same features for every
+image, so the policy ignored that sensor (docs/experiments). A trunk returns a C×h×w feature
 map. ACT turns the map into tokens with 2D sine position embeddings; Diffusion
 Policy pools it with a spatial softmax. Stereo runs one trunk on both eyes
 (siamese) and lets left-eye features attend to right-eye features, so
@@ -12,6 +14,7 @@ disparity can be learned without an explicit cost volume.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 
 import numpy as np
 import torch
@@ -25,17 +28,36 @@ def _norm(channels: int) -> nn.GroupNorm:
     return nn.GroupNorm(max(1, channels // 16), channels)
 
 
+class FrozenBatchNorm(nn.Module):
+    """BatchNorm with the statistics and scales of the pretrained weights; nothing in it trains."""
+
+    weight: torch.Tensor
+    bias: torch.Tensor
+    running_mean: torch.Tensor
+    running_var: torch.Tensor
+
+    def __init__(self, channels: int) -> None:
+        super().__init__()
+        for name, value in (("weight", 1.0), ("bias", 0.0), ("running_mean", 0.0), ("running_var", 1.0)):
+            self.register_buffer(name, torch.full((channels,), value))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        scale = self.weight * (self.running_var + 1e-5).rsqrt()
+        shift = self.bias - self.running_mean * scale
+        return x * scale.view(1, -1, 1, 1) + shift.view(1, -1, 1, 1)
+
+
 class _Block(nn.Module):
-    def __init__(self, in_channels: int, out_channels: int, stride: int) -> None:
+    def __init__(self, in_channels: int, out_channels: int, stride: int, norm: Callable[[int], nn.Module]) -> None:
         super().__init__()
         self.conv1 = nn.Conv2d(in_channels, out_channels, 3, stride=stride, padding=1, bias=False)
-        self.norm1 = _norm(out_channels)
+        self.norm1 = norm(out_channels)
         self.conv2 = nn.Conv2d(out_channels, out_channels, 3, padding=1, bias=False)
-        self.norm2 = _norm(out_channels)
+        self.norm2 = norm(out_channels)
         self.skip: nn.Module = nn.Identity()
         if stride != 1 or in_channels != out_channels:
             self.skip = nn.Sequential(
-                nn.Conv2d(in_channels, out_channels, 1, stride=stride, bias=False), _norm(out_channels)
+                nn.Conv2d(in_channels, out_channels, 1, stride=stride, bias=False), norm(out_channels)
             )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -47,23 +69,24 @@ class _Block(nn.Module):
 class ResNetTrunk(nn.Module):
     """ResNet-18 up to layer4. A 128×128 input gives a 512×4×4 map."""
 
-    def __init__(self, in_channels: int) -> None:
+    def __init__(self, in_channels: int, pretrained: bool = False) -> None:
         super().__init__()
+        norm = FrozenBatchNorm if pretrained else _norm
         self.stem = nn.Sequential(
             nn.Conv2d(int(in_channels), 64, 7, stride=2, padding=3, bias=False),
-            _norm(64),
+            norm(64),
             nn.ReLU(inplace=True),
             nn.MaxPool2d(3, stride=2, padding=1),
         )
         self.layers = nn.Sequential(
-            _Block(64, 64, 1),
-            _Block(64, 64, 1),
-            _Block(64, 128, 2),
-            _Block(128, 128, 1),
-            _Block(128, 256, 2),
-            _Block(256, 256, 1),
-            _Block(256, 512, 2),
-            _Block(512, 512, 1),
+            _Block(64, 64, 1, norm),
+            _Block(64, 64, 1, norm),
+            _Block(64, 128, 2, norm),
+            _Block(128, 128, 1, norm),
+            _Block(128, 256, 2, norm),
+            _Block(256, 256, 1, norm),
+            _Block(256, 512, 2, norm),
+            _Block(512, 512, 1, norm),
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -90,9 +113,9 @@ def sine_position_2d(feature_map: torch.Tensor, dimension: int) -> torch.Tensor:
 class StereoTrunk(nn.Module):
     """One trunk on both eyes, then left tokens attend to right tokens (one residual cross-attention layer)."""
 
-    def __init__(self, in_channels: int = 3, heads: int = 8) -> None:
+    def __init__(self, in_channels: int = 3, heads: int = 8, pretrained: bool = False) -> None:
         super().__init__()
-        self.trunk = ResNetTrunk(in_channels)
+        self.trunk = ResNetTrunk(in_channels, pretrained)
         self.cross = nn.MultiheadAttention(TRUNK_CHANNELS, heads, batch_first=True)
         self.norm = nn.LayerNorm(TRUNK_CHANNELS)
 
@@ -111,11 +134,14 @@ class StereoTrunk(nn.Module):
 class SensorStems(nn.Module):
     """One trunk per image modality. ``forward`` maps each name to its feature map."""
 
-    def __init__(self, channels: dict[str, int]) -> None:
+    def __init__(self, channels: dict[str, int], pretrained: bool = False) -> None:
         super().__init__()
         self.names = tuple(channels)
         self.trunks = nn.ModuleDict(
-            {name: StereoTrunk(count) if name == "stereo" else ResNetTrunk(count) for name, count in channels.items()}
+            {
+                name: StereoTrunk(count, pretrained=pretrained) if name == "stereo" else ResNetTrunk(count, pretrained)
+                for name, count in channels.items()
+            }
         )
 
     def forward(self, images: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:

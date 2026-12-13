@@ -23,6 +23,7 @@ from sensor_sim.policies.encoders.data import (
     image_names,
     stored_name,
 )
+from sensor_sim.policies.encoders.pretrained import load_imagenet, trunk_parameters
 
 
 class SensorPolicy(Policy):
@@ -80,6 +81,8 @@ class SensorPolicy(Policy):
         return gather(data, draw)
 
     def prepare_training(self, data: dict[str, torch.Tensor]) -> None:
+        if self.config.pretrained_stems:
+            load_imagenet(self)
         for key in self.frame_keys:
             frames = data[FRAMES + key]
             self.normalizer.fit(key, frames, channel_dim=-1 if key == OBS_IMU else 1)
@@ -94,6 +97,7 @@ class SensorPolicy(Policy):
             "sensors": list(self.sensors),
             "use_imu": self.use_imu,
             "n_obs_steps": self.n_obs_steps,
+            "pretrained_stems": bool(self.config.pretrained_stems),
             "modality_dropout": float(getattr(self.config, "modality_dropout", 0.0)),
         }
 
@@ -113,8 +117,17 @@ class SensorPolicy(Policy):
 
     def make_optimizer(self, lr: float) -> torch.optim.Optimizer:
         return torch.optim.AdamW(
-            self.parameters(), lr=float(lr), weight_decay=float(getattr(self.config, "weight_decay", 0.0))
+            self.parameter_groups(lr), lr=float(lr), weight_decay=float(getattr(self.config, "weight_decay", 0.0))
         )
+
+    def parameter_groups(self, lr: float) -> list[dict]:
+        """Pretrained trunks learn at ``stem_lr_scale`` times the rate of the rest."""
+        if not self.config.pretrained_stems:
+            return [{"params": list(self.parameters())}]
+        trunks = trunk_parameters(self)
+        known = {id(parameter) for parameter in trunks}
+        rest = [parameter for parameter in self.parameters() if id(parameter) not in known]
+        return [{"params": rest}, {"params": trunks, "lr": float(lr) * float(self.config.stem_lr_scale)}]
 
     # Live observations -----------------------------------------------------
 

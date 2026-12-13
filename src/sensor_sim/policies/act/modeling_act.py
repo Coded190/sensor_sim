@@ -8,10 +8,10 @@ with learned queries; an L1 loss on mean/std-normalized actions.
 
 Changed for this study, and why:
 
-- Every image modality has its own ResNet-18 stem (``encoders.modules``),
-  trained from scratch with GroupNorm. LeRobot uses one ImageNet ResNet-18 with
-  frozen BatchNorm; no pretrained weights are available offline, and none exist
-  for Stokes, iToF or event images.
+- Every image modality has its own ResNet-18 stem (``encoders.modules``). With
+  ``pretrained_stems`` each starts from the ImageNet weights with frozen
+  BatchNorm, as in LeRobot, also for Stokes, iToF and event images. Without it
+  they are trained from scratch with GroupNorm.
 - Each modality's tokens get a learned modality embedding, and the IMU gets its
   own token, so the encoder can tell the sensors apart.
 - ``modality_dropout`` masks a whole sensor's tokens (key padding) per sample.
@@ -118,7 +118,7 @@ class ACTNet(nn.Module):
 
         # Observation tokens.
         self.missing: frozenset[str] = frozenset()
-        self.stems = SensorStems({name: POLICY_CHANNELS[name] for name in self.image_names})
+        self.stems = SensorStems({name: POLICY_CHANNELS[name] for name in self.image_names}, config.pretrained_stems)
         self.image_proj = nn.ModuleDict({name: nn.Conv2d(TRUNK_CHANNELS, dim, 1) for name in self.image_names})
         self.modality = nn.ParameterDict({name: nn.Parameter(torch.zeros(dim)) for name in self.image_names})
         self.latent_proj = nn.Linear(int(config.latent_dim), dim)

@@ -17,6 +17,7 @@ Changed for this study, and why:
 - Sampling uses DDIM with 8 steps instead of DDPM over all 100, so a chunk
   costs the 8 noise-net calls counted in ``envs.timing``.
 - No random crop: the policy images are 128 × 128 and both versions are fed the same way.
+- With ``pretrained_stems`` the trunks start from ImageNet weights with frozen BatchNorm.
 - ``modality_dropout`` zeroes a whole sensor's features per sample.
 
 ``diffusers`` is not a dependency here, so the schedule and the DDIM step are
@@ -198,7 +199,7 @@ class ObservationEncoder(nn.Module):
         super().__init__()
         keypoints = int(config.spatial_softmax_num_keypoints)
         self.image_names = tuple(image_names)
-        self.stems = SensorStems({name: POLICY_CHANNELS[name] for name in self.image_names})
+        self.stems = SensorStems({name: POLICY_CHANNELS[name] for name in self.image_names}, config.pretrained_stems)
         self.pools = nn.ModuleDict({name: SpatialSoftmax(FEATURE_MAP, keypoints) for name in self.image_names})
         self.outs = nn.ModuleDict({name: nn.Linear(keypoints * 2, keypoints * 2) for name in self.image_names})
         self.imu = ImuEncoder(int(config.imu_features)) if use_imu else None
@@ -304,7 +305,11 @@ class DiffusionPolicy(SensorPolicy):
 
     def make_optimizer(self, lr: float) -> torch.optim.Optimizer:
         return torch.optim.AdamW(
-            self.parameters(), lr=float(lr), betas=(0.95, 0.999), eps=1e-8, weight_decay=float(self.config.weight_decay)
+            self.parameter_groups(lr),
+            lr=float(lr),
+            betas=(0.95, 0.999),
+            eps=1e-8,
+            weight_decay=float(self.config.weight_decay),
         )
 
     def lr_factor(self, step: int, total: int) -> float:
