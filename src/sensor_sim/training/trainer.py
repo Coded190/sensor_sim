@@ -7,6 +7,7 @@ import shutil
 import time
 from itertools import groupby
 from pathlib import Path
+from typing import Any, cast
 
 import numpy as np
 import torch
@@ -49,6 +50,34 @@ def _load_folder(folder: Path, scene: str) -> tuple[list[dict], np.lib.npyio.Npz
         event_line("view_mismatch", scene=scene)
         raise ClosedLoopError("reason=view_mismatch")
     return rows, np.load(arrays)
+
+
+class FirstFrames:
+    """The first ``count`` frames of every array of an open ``observations.npz``."""
+
+    def __init__(self, arrays: np.lib.npyio.NpzFile, count: int) -> None:
+        self.arrays, self.count = arrays, int(count)
+
+    def __getitem__(self, key: str) -> np.ndarray:
+        return self.arrays[key][: self.count]
+
+    def __enter__(self) -> FirstFrames:
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.arrays.close()
+
+
+def first_episodes(rows: list[dict], observations, count: int) -> tuple[list[dict], FirstFrames]:
+    """The first ``count`` demos, frames included, so the normalization statistics see only those too."""
+    names = list(dict.fromkeys(row.get("episode", 0) for row in rows))
+    if count > len(names):
+        raise ValueError(f"reason=too_few_demos wanted={count} collected={len(names)}")
+    kept = set(names[:count])
+    chosen = [row for row in rows if row.get("episode", 0) in kept]
+    if chosen != rows[: len(chosen)]:
+        raise ValueError("reason=episodes_not_contiguous")
+    return chosen, FirstFrames(observations, len(chosen))
 
 
 def _samples(policy, rows: list[dict]) -> list[dict]:
@@ -94,6 +123,8 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     from sensor_sim.policies.factory import make_policy
 
     rows, observations = load_episodes(run, scene)
+    if config.train.episodes:
+        rows, observations = first_episodes(rows, observations, int(config.train.episodes))
     dataset = dataset_identity(run.episodes(scene))
     sensors, _ = condition_spec(config.policy.condition)
     require_layout(dataset["input_layout"], LAYOUT_VERSION, sensors, run.episodes(scene))
@@ -102,7 +133,7 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     event_line("train_device", device=str(device))
     with observations:
-        data = policy.episode_dataset(observations, samples, version=config.policy.version)
+        data = policy.episode_dataset(cast(Any, observations), samples, version=config.policy.version)
     rgb = data.get(f"{OBS_IMAGE}.rgb", data.get(f"{FRAMES}{OBS_IMAGE}.rgb"))
     rgb_max = None if rgb is None else float(rgb.abs().max())
     data = {key: value.to(device) for key, value in data.items()}
@@ -111,12 +142,14 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     optimizer = policy.make_optimizer(float(config.train.lr))
     total = int(config.train.steps)
     schedule = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: policy.lr_factor(step, total))
-    folder = run.checkpoint(scene, config.policy.version, config.policy.condition, config.policy.type, config.seed)
+    folder = run.checkpoint(
+        scene, config.policy.version, config.policy.condition, config.policy.type, config.checkpoint_key
+    )
     count = int(data[ACTION].shape[0])
     batch_size = min(int(config.train.batch_size), count)
     started = time.perf_counter()
     last = 0.0
-    seed = int(np.random.SeedSequence(config.seed).generate_state(1, dtype=np.uint64)[0])
+    seed = int(np.random.SeedSequence(config.train_seed).generate_state(1, dtype=np.uint64)[0])
     sampler = torch.Generator().manual_seed(seed)
     clip = float(getattr(policy.config, "grad_clip_norm", 0.0))
     probes = _probes(config, run, scene, policy, data, rows)
@@ -178,6 +211,7 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
         "loss": last,
         "train_seconds": time.perf_counter() - started,
         "transitions": len(rows),
+        "demos": len({row.get("episode", 0) for row in rows}),
         "dataset": dataset,
         "input_layout": LAYOUT_VERSION,
         "chunks": len(samples),
@@ -187,7 +221,7 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
         "hyperparameters": {
             "lr": float(config.train.lr),
             "batch_size": batch_size,
-            "seed": int(config.seed),
+            "seed": int(config.train_seed),
             "grad_clip_norm": clip,
             "optimizer": optimizer_summary(optimizer),
             "policy": vars(policy.config),

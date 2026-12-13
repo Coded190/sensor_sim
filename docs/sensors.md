@@ -57,6 +57,17 @@ The event emulator and the IMU are seeded per episode too, from `SeedSequence([e
 
 The output is converted back to radiance units, so downstream tensors keep their scale. Polarization and events read their own clean renders. iToF has its own pixel model below. Fast RGB and stereo have no camera noise: they stay the ideal sensor.
 
+### Perceptual challenges
+
+`sensors.challenge` changes the scene for a whole run, and `eval.challenge` only for an eval (`scenes/challenges.py`). The physics does not change, so a seed gives the same start pose.
+
+| Challenge | Change | What the sensors keep (seen in renders of one view) |
+|---|---|---|
+| `camouflage` | The T is matte, in the counter's colour | RGB keeps only shading and shadows; iToF and events still show the T |
+| `dim` | Every light × 0.005, and the camera exposure is limited to 2000 e⁻ per radiance unit (assumed) | Physical RGB and stereo get about 3 e⁻ per film pixel and are very noisy. Events show only noise. iToF is unchanged, because it brings its own light |
+
+Below the exposure limit, analog gain makes up the difference: shot and read noise stay, and the signal is not rounded away. Polarization has no sensor noise, so its result in `dim` is too good.
+
 ## iToF pixel model (physical)
 
 `CameraNoise.itof` applies Poisson shot noise, Gaussian read noise, full-well clipping and quantization to the four taps, before they are averaged to policy pixels. Added 2026-12-12. The values are assumed, not measured on a part.

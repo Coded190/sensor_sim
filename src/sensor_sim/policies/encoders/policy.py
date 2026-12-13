@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any, cast
+
 import numpy as np
 import torch
 
@@ -94,6 +96,16 @@ class SensorPolicy(Policy):
             "n_obs_steps": self.n_obs_steps,
             "modality_dropout": float(getattr(self.config, "modality_dropout", 0.0)),
         }
+
+    def set_missing(self, sensors: tuple[str, ...]) -> None:
+        """Mask these sensors the way ``modality_dropout`` does in training."""
+        read = {*self.image_names, *(("imu",) if self.use_imu else ())}
+        absent = set(sensors) - read
+        if absent:
+            raise ValueError(
+                f"reason=sensor_not_read sensors={','.join(sorted(absent))} reads={','.join(sorted(read))}"
+            )
+        cast(Any, self).model.missing = frozenset(sensors)
 
     def reset(self, seed: int | None = None) -> None:
         del seed

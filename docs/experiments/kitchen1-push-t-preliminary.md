@@ -56,10 +56,36 @@ The grid is 3 policies × 8 conditions × 2 sensor versions = 48 cells, in kitch
 - **Versions.** Physical: Mitsuba renders at 32 spp, VisionSIM iToF, events and IMU, and a camera noise model. Fast: 1 spp renders and idealized sensors. Both feed the same policy input layout.
 - **Data.** 50 successful expert demos (seeds 0–49) and 6 held-out demos (seeds 500–505) that no policy trains on, each 125 control steps at 20 Hz. T start jitter is ±2 cm in xy and ±0.17 rad in yaw, seeded.
 - **Training.** 31 250 steps at batch 8 (40 passes over the demos). All three policies warm up and then decay the learning rate. `metrics.json` holds a hash of the demos each checkpoint saw.
-- **Eval.** 10 episodes per cell in synchronous mode. Eval seeds are offset by 10 000 from collect seeds.
+- **Eval.** 30 episodes per cell in synchronous mode. In our three 31 250-step tests, coverage differences per start pose between two policies had a standard deviation of 0.46–0.61. That gives a 95 % half-width of about 33 points with 10 episodes, 19 with 30 and 15 with 50. Eval seeds are offset by 10 000 from collect seeds.
 - **Success.** The T covers at least 80 % of the goal outline at the last step.
 - **Rendering.** Every wrist camera renders a 256 × 256 film, box-averaged to the 128 × 128 policy input. The film was 512 until 2026-12-12; it was halved to save render time.
 - **Scene.** The room is matte (bundle materials). The T is half diffuse orange, half smooth copper. Each room has a calibrated area light (`docs/sensors.md`, Lighting). Physical polarization is therefore weak in kitchen1 (`docs/sensors.md`, open issue 1).
+
+## Studies that answer the research questions
+
+The 48 cells alone cannot answer RQ1 and RQ2: they have one training seed, every sensor always present, one amount of data and one easy room. These studies run after the grid, in the same folder (`--studies cross,camouflage,drop,samples,seeds`).
+
+| Study | Question | What runs | New trainings | New evals |
+|---|---|---|---|---|
+| `cross` | RQ2: does a policy trained on fast sensors work on physical ones? | Every checkpoint on the other sensor version, against the policy trained on that version | 0 | 48 |
+| `drop` | RQ1: redundancy and sensor loss | ACT `all`, with and without modality dropout (0.3, RGB included), with each sensor missing in turn | 2 | 26 |
+| `samples` | RQ1: sample efficiency | ACT on 10 and 20 demos for `s0_rgb`, `stereo`, `itof`, `all`; 50 demos come from the grid. Same number of steps | 16 | 16 |
+| `seeds` | Is a gain larger than the training noise? | ACT, all 16 cells, training seeds 1 and 2 | 32 | 32 |
+| `camouflage` | RQ1: which sensors survive an RGB failure? | The ACT checkpoints, with the T in the counter's matte colour at eval | 0 | 16 |
+
+Two perceptual challenges need their own demos and their own run folder, because the policy must train in them:
+
+```bash
+scripts/experiments/kitchen1_grid.sh --policies act --set sensors.challenge=camouflage --run-dir <runs>/camouflage
+scripts/experiments/kitchen1_grid.sh --policies act --set sensors.challenge=dim --run-dir <runs>/dim
+```
+
+- **Dim** is refused at eval only. Images are in radiance units, so a policy trained in the lit room would get inputs 200 times smaller. That tests the scaling, not the sensor.
+- **Why ACT only, outside `cross`.** It is the cheapest policy to train. A result from these studies is about ACT until it is repeated on another policy.
+- **A gain counts as a finding** only if its sign is the same for every training seed. The interval over start poses alone is not enough.
+- **Still missing:** transparent and reflective objects, where depth sensors fail. The room is matte for now.
+
+The design follows published work: [policies lose performance when a sensor disappears unless training drops sensors too](https://proceedings.mlr.press/v270/skand25a.html); [extra sensors can hurt when there is little data](https://arxiv.org/html/2603.28422); [simulated sensor noise decides whether a depth policy transfers](https://huggingface.co/papers/2509.02530).
 
 ## How to run
 
@@ -86,6 +112,7 @@ scripts/experiments/kitchen1_grid.sh                # collect, 48 trains, 48 eva
 | Did training work? | `checkpoints/.../final/train_log.jsonl`, plotted in `report/charts/kitchen1/training/` |
 | Which model and settings? | `checkpoints/.../final/`: `model.json` (parameters per module), `architecture.txt` (every layer), `metrics.json` (optimizer, batch, seed, versions), `config.json`; git commit in `run.json` |
 | What did the arm do? | `traces/.../seed0.npz`, every step; pictures in `report/charts/kitchen1/rollouts/` |
+| How did each study do? | `report/results.md`, under "Studies"; every row is paired with its own reference |
 | How did each cell do? | `report/results.md`, `.csv`, `.json`; one `event=grid_cell` line per cell in the driver's output while the grid runs |
 
 - **Training log.** Every 100 steps: loss and its parts, gradient norm before clipping, share of clipped steps, learning rate, steps per second, GPU memory. Every 2500 steps (`train.probe_every`): action error on training and held-out demos, split into approach and push, with its signed mean; how far the action moves when one input comes from another demo; how much each image stem varies. The probe does not change the trained weights (`tests/test_run_logs.py`). SmolVLA swaps inputs only after the last step, because each swap costs a full pass.
@@ -123,7 +150,7 @@ How parallel jobs on one GPU scale:
 
 ## Time estimates
 
-These tables are for the first recipe: 20 demos, 12 500 steps, 5 eval episodes. The current recipe trains 2.5 times as many steps and evaluates twice as many episodes.
+These tables are for the first recipe: 20 demos, 12 500 steps, 5 eval episodes. The current recipe trains 2.5 times as many steps and evaluates six times as many episodes.
 
 The 5080 totals come from the per-step times above, summed over the conditions. They assume ACT and Diffusion step time grows linearly with the number of images, and SmolVLA's with the number of cameras. Diffusion at one image was not measured; it is assumed to scale like ACT.
 

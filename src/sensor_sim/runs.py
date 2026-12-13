@@ -10,6 +10,8 @@
                                train_log.jsonl, model.json, architecture.txt
     steps/                     intermediate checkpoints when training.save_every is set
   eval/<scene>/<version>/<condition>/<policy>/seed<k>.json
+                               <k> is ``config.checkpoint_key`` or ``eval_key``: the training seed,
+                               plus any study setting (``seed0-demos10``, ``seed0-on_fast``)
   traces/<scene>/<version>/<condition>/<policy>/seed<k>.npz   what the arm and the T did at every eval step
   timelines/                   per-eval sensor/policy timing intervals
   checks/<scene>/              smoke.json, sensors.json
@@ -34,13 +36,13 @@ class RunLayout:
     def heldout(self, scene: str) -> Path:
         return self.root / "episodes_heldout" / scene
 
-    def checkpoint(self, scene: str, version: str, condition: str, policy: str, seed: int) -> Path:
+    def checkpoint(self, scene: str, version: str, condition: str, policy: str, seed: int | str) -> Path:
         return self.root / "checkpoints" / scene / version / condition / policy / f"seed{seed}"
 
-    def eval_file(self, scene: str, version: str, condition: str, policy: str, seed: int) -> Path:
+    def eval_file(self, scene: str, version: str, condition: str, policy: str, seed: int | str) -> Path:
         return self.root / "eval" / scene / version / condition / policy / f"seed{seed}.json"
 
-    def trace_file(self, scene: str, version: str, condition: str, policy: str, seed: int) -> Path:
+    def trace_file(self, scene: str, version: str, condition: str, policy: str, seed: int | str) -> Path:
         return self.root / "traces" / scene / version / condition / policy / f"seed{seed}.npz"
 
     def timeline(self, scene: str, policy: str, version: str, condition: str) -> Path:

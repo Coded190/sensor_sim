@@ -117,6 +117,7 @@ class ACTNet(nn.Module):
         self.register_buffer("vae_pos", sinusoidal_table(2 + self.chunk, dim).unsqueeze(1))
 
         # Observation tokens.
+        self.missing: frozenset[str] = frozenset()
         self.stems = SensorStems({name: POLICY_CHANNELS[name] for name in self.image_names})
         self.image_proj = nn.ModuleDict({name: nn.Conv2d(TRUNK_CHANNELS, dim, 1) for name in self.image_names})
         self.modality = nn.ParameterDict({name: nn.Parameter(torch.zeros(dim)) for name in self.image_names})
@@ -163,7 +164,14 @@ class ACTNet(nn.Module):
         device = state.device
         latent, mu, log_sigma_x2 = self.latent(state, action)
         names = (*self.image_names, "imu") if self.use_imu else self.image_names
-        keep = modality_keep(batch, names, dropout if self.training else 0.0, device)
+        keep = modality_keep(
+            batch,
+            names,
+            dropout if self.training else 0.0,
+            device,
+            drop_rgb=bool(self.config.dropout_rgb),
+            missing=self.missing,
+        )
 
         tokens = [self.latent_proj(latent), self.state_proj(state)]
         padding = [torch.zeros(batch, 2, dtype=torch.bool, device=device)]

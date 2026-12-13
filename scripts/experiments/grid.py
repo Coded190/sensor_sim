@@ -24,6 +24,13 @@ every SmolVLA cell switches to a frozen SigLIP (``--freeze-vision``) and
 SmolVLA cells already trained with a trainable SigLIP are retrained, so all
 SmolVLA cells share one recipe.
 
+``--studies`` adds the follow-up experiments of docs/experiments/kitchen1-push-t-preliminary.md to
+the same run. They start after the last main train and eval job, and have their own report job:
+``cross`` evaluates every checkpoint on the other sensor version; ``camouflage`` shows the ACT
+checkpoints a T in the counter's colour; ``drop`` removes one sensor at a time from ACT ``all``,
+trained with and without modality dropout; ``samples`` trains ACT on 10 and 20 demos; ``seeds``
+repeats the ACT cells with training seeds 1 and 2.
+
 Resumable: a job is skipped when its output exists (collect_summary.json with
 every episode kept; a checkpoint's final/metrics.json with this run's step count,
 newer than the demos; an eval file newer than its checkpoint with this run's
@@ -51,6 +58,7 @@ sys.path.insert(0, str(REPO / "src"))
 from sensor_sim.config import load_config  # noqa: E402
 from sensor_sim.paths import lerobot_python, output_root  # noqa: E402
 from sensor_sim.runs import RunLayout  # noqa: E402
+from sensor_sim.sensors.measurements import condition_spec  # noqa: E402
 
 POLL_S = 5.0
 STOP_GRACE_S = 10.0
@@ -103,6 +111,13 @@ def default_gpu_mib(kind: str, condition: str) -> float:
     return float(one + extra * (IMAGES.get(condition, 6) - 1))
 
 
+STUDIES = ("cross", "camouflage", "drop", "samples", "seeds")
+STUDY_POLICY = "act"  # the cheapest to train; cross uses every policy, because it trains nothing
+DROPOUT = ("policy.options.modality_dropout=0.3", "policy.options.dropout_rgb=true")
+SAMPLE_DEMOS = (10, 20)
+SAMPLE_CONDITIONS = ("s0_rgb", "stereo", "itof", "all")
+TRAIN_SEEDS = (1, 2)
+
 # CPU slots: Isaac steps physics on the CPU and v2e runs there too.
 CPU_SLOTS = {"collect": 3, "eval": 3, "train": 2, "report": 1}
 
@@ -116,6 +131,9 @@ class Job:
     policy: str = ""
     condition: str = ""
     version: str = ""
+    checkpoint_key: str = "0"  # config.checkpoint_key and eval_key of this job's settings
+    eval_key: str = "0"
+    study: str = ""  # empty for the main grid
     # runtime
     status: str = "pending"  # pending | running | done | failed | skipped
     attempts: int = 0
@@ -232,6 +250,10 @@ class Grid:
         self.policies = [p for p in args.policies.split(",") if p]
         self.versions = [v for v in args.versions.split(",") if v]
         self.conditions = [c for c in (args.conditions or ",".join(self.config.eval.conditions)).split(",") if c]
+        self.studies = [s for s in args.studies.split(",") if s]
+        unknown = set(self.studies) - set(STUDIES)
+        if unknown:
+            raise SystemExit(f"unknown studies: {', '.join(sorted(unknown))}; known: {', '.join(STUDIES)}")
         self.smolvla_steps = int(args.smolvla_steps or self.config.train.steps)
         state = self._load(self.state_path)
         self.freeze_vision = bool(args.freeze_vision or state.get("smolvla_freeze_vision", False))
@@ -251,7 +273,7 @@ class Grid:
 
     def _sensor_sim(self, command: str, *extra: str) -> list[str]:
         exe = Path(sys.executable).with_name("sensor-sim")
-        base = [str(exe)] if exe.exists() else [sys.executable, "-m", "sensor_sim.cli"]
+        base = [str(exe)] if exe.exists() else [sys.executable, "-m", "sensor_sim"]
         argv = [*base, command, "--config", str(Path(self.args.config).resolve()), "--run-dir", str(self.run_dir)]
         for override in self.args.overrides:
             argv += ["--set", override]
@@ -295,7 +317,8 @@ class Grid:
                         argv = self._sensor_sim(
                             "train", "--set", f"policy.type={policy}", "--condition", condition, "--version", version
                         )
-                    train = Job(f"train-{cell}", kind, argv, ["collect"], policy, condition, version)
+                    key = str(self.seed)
+                    train = Job(f"train-{cell}", kind, argv, ["collect"], policy, condition, version, key, key)
                     evaluate = Job(
                         f"eval-{cell}",
                         f"eval_{policy}",
@@ -306,11 +329,19 @@ class Grid:
                         policy,
                         condition,
                         version,
+                        key,
+                        key,
                     )
                     self.jobs[train.name] = train
                     self.jobs[evaluate.name] = evaluate
         evals = [name for name in self.jobs if name.startswith("eval-")]
         self.jobs["report"] = Job("report", "report", self._sensor_sim("report"), evals)
+        for study in self.studies:
+            getattr(self, f"_study_{study}")()
+        if self.studies:
+            studied = [job.name for job in self.jobs.values() if job.study and job.family == "eval"]
+            report = Job("report-studies", "report", self._sensor_sim("report"), ["report", *studied], study="report")
+            self.jobs[report.name] = report
         stages = set(self.args.stages.split(","))
         for job in self.jobs.values():
             if job.family not in stages:
@@ -318,10 +349,75 @@ class Grid:
             elif self.is_done(job):
                 job.status = "done"
 
+    # ------------------------------------------------------------ studies
+
+    def _study_job(
+        self, study: str, policy: str, condition: str, version: str, training: tuple = (), showing: tuple = ()
+    ) -> None:
+        """Add one eval, and its training if no earlier job makes that checkpoint.
+
+        ``training`` and ``showing`` are the config overrides of the checkpoint and of the eval.
+        """
+        cell = (f"policy.type={policy}", f"policy.condition={condition}", f"policy.version={version}")
+        config = load_config(self.args.config, [*self.args.overrides, *cell, *training, *showing])
+        names = (f"{policy}-{condition}-{version}-{key}" for key in (config.checkpoint_key, config.eval_key))
+        train_name, eval_name = (f"{kind}-{name}" for kind, name in zip(("train", "eval"), names, strict=True))
+        if config.checkpoint_key == str(self.seed):
+            train_name = f"train-{policy}-{condition}-{version}"
+        keys = (config.checkpoint_key, config.eval_key, study)
+
+        def overrides(items: tuple) -> list[str]:
+            return [part for item in items for part in ("--set", item)]
+
+        if train_name not in self.jobs:
+            if config.checkpoint_key == str(self.seed):
+                return  # the main grid of this invocation leaves this cell out
+            argv = self._sensor_sim("train", *overrides((*cell, *training)))
+            self.jobs[train_name] = Job(
+                train_name, f"train_{policy}", argv, ["collect"], policy, condition, version, *keys
+            )
+        argv = self._sensor_sim("eval", *overrides((*cell, *training, *showing)))
+        self.jobs.setdefault(
+            eval_name, Job(eval_name, f"eval_{policy}", argv, [train_name], policy, condition, version, *keys)
+        )
+
+    def _study_cross(self) -> None:
+        for policy in self.policies:
+            for condition in self.conditions:
+                for version, other in (("fast", "physical"), ("physical", "fast")):
+                    self._study_job("cross", policy, condition, version, showing=(f"eval.version={other}",))
+
+    def _study_camouflage(self) -> None:
+        for condition in self.conditions:
+            for version in self.versions:
+                self._study_job("camouflage", STUDY_POLICY, condition, version, showing=("eval.challenge=camouflage",))
+
+    def _study_drop(self) -> None:
+        images, use_imu = condition_spec("all")
+        sensors = ("rgb", *images, *(("imu",) if use_imu else ()))
+        for version in self.versions:
+            for training in ((), DROPOUT):
+                if training:
+                    self._study_job("drop", STUDY_POLICY, "all", version, training)
+                for sensor in sensors:
+                    self._study_job("drop", STUDY_POLICY, "all", version, training, (f"eval.drop_sensors=[{sensor}]",))
+
+    def _study_samples(self) -> None:
+        for condition in SAMPLE_CONDITIONS:
+            for version in self.versions:
+                for demos in SAMPLE_DEMOS:
+                    self._study_job("samples", STUDY_POLICY, condition, version, (f"train.episodes={demos}",))
+
+    def _study_seeds(self) -> None:
+        for seed in TRAIN_SEEDS:
+            for condition in self.conditions:
+                for version in self.versions:
+                    self._study_job("seeds", STUDY_POLICY, condition, version, (f"train.seed={seed}",))
+
     # ------------------------------------------------------------ completion
 
     def checkpoint(self, job: Job) -> Path:
-        return self.run.checkpoint(self.scene, job.version, job.condition, job.policy, self.seed) / "final"
+        return self.run.checkpoint(self.scene, job.version, job.condition, job.policy, job.checkpoint_key) / "final"
 
     def is_done(self, job: Job) -> bool:
         if job.kind == "collect":
@@ -341,7 +437,7 @@ class Grid:
                 return metrics.get("vision_encoder") == wanted
             return True
         if job.family == "eval":
-            result = self.run.eval_file(self.scene, job.version, job.condition, job.policy, self.seed)
+            result = self.run.eval_file(self.scene, job.version, job.condition, job.policy, job.eval_key)
             if not mtime(result) >= mtime(self.checkpoint(job) / "metrics.json") > 0:
                 return False
             return len(self._load(result).get("episodes", [])) == int(self.config.eval.episodes)
@@ -364,8 +460,12 @@ class Grid:
 
     def ready(self) -> list[Job]:
         out = []
+        main_open = any(
+            job.status in ("pending", "running") and not job.study and job.kind != "report"
+            for job in self.jobs.values()
+        )
         for job in self.jobs.values():
-            if job.status != "pending":
+            if job.status != "pending" or (job.study and main_open):
                 continue
             if job.kind == "report":
                 if all(self.jobs[d].status in ("done", "failed", "skipped") for d in job.deps):
@@ -526,7 +626,8 @@ class Grid:
         try:
             from sensor_sim.eval.results import cell_line
 
-            print(cell_line(self.run, self.scene, job.policy, job.condition, job.version, self.seed), flush=True)
+            cell = (job.policy, job.condition, job.version, job.eval_key, job.checkpoint_key)
+            print(cell_line(self.run, self.scene, *cell), flush=True)
         except Exception as error:  # the report is extra; the jobs are the point
             print(f"event=grid_cell_failed job={job.name} error={error!r}", flush=True)
 
@@ -678,6 +779,7 @@ def main() -> int:
     parser.add_argument("--versions", default="physical,fast")
     parser.add_argument("--conditions", default=None, help="default: eval.conditions from the config")
     parser.add_argument("--stages", default="collect,train,eval,report", help="job families to run")
+    parser.add_argument("--studies", default="", help=f"follow-ups after the main grid, from {','.join(STUDIES)}")
     parser.add_argument("--smolvla-steps", type=int, default=None, help="default: train.steps from the config")
     parser.add_argument("--freeze-vision", action="store_true", help="train every SmolVLA cell with a frozen SigLIP")
     parser.add_argument("--gpu-fraction", type=float, default=0.90, help="share of each GPU's memory the grid may fill")

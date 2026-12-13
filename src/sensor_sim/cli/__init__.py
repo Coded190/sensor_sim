@@ -296,7 +296,7 @@ def main(argv: list[str] | None = None) -> int:
     command = f"{args.command} {getattr(args, 'action', '')}".strip()
     checkpoints = []
     with RunRecord(run_dir, command, to_dict(config), config.seed):
-        seed_everything(config.seed)
+        seed_everything(config.train_seed if args.command == "train" else config.seed)
         if args.command == "report":
             from sensor_sim.eval.report import write_report
 

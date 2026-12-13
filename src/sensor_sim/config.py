@@ -59,6 +59,8 @@ class SensorConfig:
     stereo_parallel: bool = False
     stereo_policy_res: bool = False
     stereo_shared_film: bool = False
+    # A perceptual challenge (scenes/challenges.py) for every render of the run; "" is the nominal scene.
+    challenge: str = ""
 
 
 @dataclass(frozen=True)
@@ -93,6 +95,9 @@ class TrainConfig:
     keep_last: int = 3  # intermediate checkpoints kept when save_every > 0
     log_every: int = 100  # steps per line of train_log.jsonl
     probe_every: int = 2500  # steps between offline checks (training/probe.py); 0 is off
+    # Study settings. Each one adds to the checkpoint's folder name (``checkpoint_key``).
+    seed: int = -1  # weights, batch order and dropout; -1 uses the experiment seed. Eval start poses do not change
+    episodes: int = 0  # train on the first N demos; 0 uses all
 
 
 @dataclass(frozen=True)
@@ -104,6 +109,10 @@ class EvalConfig:
     # physics advances, as in collect, so the emulators see every step.
     mode: str = "stream"
     conditions: tuple[str, ...] = ("s0_rgb", "stokes", "stereo", "imu", "itof", "events", "stereo_imu", "all")
+    # Study settings. Each one adds to the eval file's name (``eval_key``); the checkpoint stays the same.
+    version: str = ""  # sensors to evaluate on, when they differ from policy.version (trained on fast, run on physical)
+    drop_sensors: tuple[str, ...] = ()  # sensors that are missing during the eval
+    challenge: str = ""  # perceptual challenge shown only at eval
 
 
 @dataclass(frozen=True)
@@ -120,6 +129,33 @@ class ExperimentConfig:
     collect: CollectConfig = field(default_factory=CollectConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
+
+    @property
+    def train_seed(self) -> int:
+        return self.seed if self.train.seed < 0 else self.train.seed
+
+    @property
+    def checkpoint_key(self) -> str:
+        """``seed<key>`` is the checkpoint folder: the training seed plus every training study setting."""
+        key = str(self.train_seed)
+        if self.train.episodes:
+            key += f"-demos{self.train.episodes}"
+        if float(self.policy.options.get("modality_dropout", 0.0)) > 0.0:
+            key += f"-dropout{float(self.policy.options['modality_dropout']):g}"
+            key += "rgb" if self.policy.options.get("dropout_rgb") else ""
+        return key
+
+    @property
+    def eval_key(self) -> str:
+        """``seed<key>`` names the eval file and trace: the checkpoint plus every eval study setting."""
+        key = self.checkpoint_key
+        if self.eval.version and self.eval.version != self.policy.version:
+            key += f"-on_{self.eval.version}"
+        if self.eval.drop_sensors:
+            key += f"-without_{'+'.join(sorted(self.eval.drop_sensors))}"
+        if self.eval.challenge:
+            key += f"-in_{self.eval.challenge}"
+        return key
 
 
 def _build(cls: type, data: Any, where: str) -> Any:
@@ -243,6 +279,7 @@ def replace(config: ExperimentConfig, **changes: Any) -> ExperimentConfig:
 
 
 def _validate(config: ExperimentConfig) -> ExperimentConfig:
+    from sensor_sim.scenes.challenges import CHALLENGES, EVAL_ONLY
     from sensor_sim.sensors.base import SENSOR_NAMES
 
     for kind, names in (
@@ -261,6 +298,19 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
         raise ConfigError("seed must be nonnegative")
     if config.policy.version not in {"fast", "physical"}:
         raise ConfigError("policy.version must be fast or physical")
+    if config.eval.version not in {"", "fast", "physical"}:
+        raise ConfigError("eval.version must be empty, fast or physical")
+    unknown = set(config.eval.drop_sensors) - {"rgb", *SENSOR_NAMES}
+    if unknown:
+        raise ConfigError(f"eval.drop_sensors: unknown sensor(s) {', '.join(sorted(unknown))}")
+    for key, name, known in (
+        ("sensors.challenge", config.sensors.challenge, CHALLENGES),
+        ("eval.challenge", config.eval.challenge, EVAL_ONLY),
+    ):
+        if name and name not in known:
+            raise ConfigError(f"{key} must be empty or one of {', '.join(known)}")
+    if config.train.episodes < 0 or config.train.seed < -1:
+        raise ConfigError("training.episodes must be nonnegative and training.seed at least -1")
     if "condition" in config.policy.options:
         raise ConfigError("set policy.condition outside policy.options")
     if set(config.sensors.extra).intersection(SENSOR_NAMES):

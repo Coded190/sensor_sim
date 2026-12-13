@@ -41,6 +41,7 @@ def _args(run_dir: Path, **changes) -> argparse.Namespace:
         "versions": "physical,fast",
         "conditions": None,
         "stages": "collect,train,eval,report",
+        "studies": "",
         "smolvla_steps": None,
         "freeze_vision": False,
         "gpu_fraction": 0.9,
@@ -192,3 +193,58 @@ def test_a_crashed_job_is_retried_and_a_python_error_is_not(tmp_path, capsys):
     crashed.status, crashed.attempts = "running", grid.MAX_ATTEMPTS
     scheduler.reap([])
     assert crashed.status == "failed"
+
+
+STUDIES = "cross,camouflage,drop,samples,seeds"
+
+
+def test_studies_add_jobs_with_their_own_files(tmp_path):
+    main = grid.Grid(_args(tmp_path)).jobs
+    jobs = grid.Grid(_args(tmp_path, studies=STUDIES)).jobs
+    added = [job for name, job in jobs.items() if name not in main]
+    # cross 3 policies x 16, camouflage 16, drop 2 x (6 + 1 + 6), samples 4 x 2 x 2, seeds 2 x 16
+    assert sum(job.family == "eval" for job in added) == 48 + 16 + 26 + 16 + 32
+    assert sum(job.family == "train" for job in added) == 2 + 16 + 32
+    assert all(job.study for job in added) and not any(job.study for job in main.values())
+    scheduler = grid.Grid(_args(tmp_path, studies=STUDIES))
+    files = [
+        scheduler.run.eval_file(scheduler.scene, job.version, job.condition, job.policy, job.eval_key)
+        for job in jobs.values()
+        if job.family == "eval"
+    ]
+    assert len(set(files)) == len(files)
+    folders = [scheduler.checkpoint(job) for job in jobs.values() if job.family == "train"]
+    assert len(set(folders)) == len(folders)
+
+
+def test_the_command_of_a_study_job_writes_the_file_the_grid_waits_for(tmp_path):
+    for job in grid.Grid(_args(tmp_path, studies=STUDIES)).jobs.values():
+        if not job.study or job.kind == "report":
+            continue
+        overrides = [job.argv[i + 1] for i, part in enumerate(job.argv) if part == "--set"]
+        config = load_config(CONFIG, overrides)
+        assert (config.policy.type, config.policy.condition, config.policy.version) == (
+            job.policy,
+            job.condition,
+            job.version,
+        )
+        assert config.checkpoint_key == job.checkpoint_key
+        if job.family == "eval":
+            assert config.eval_key == job.eval_key
+
+
+def test_studies_wait_for_the_main_grid(tmp_path):
+    scheduler = grid.Grid(_args(tmp_path, studies=STUDIES))
+    main = [job for job in scheduler.jobs.values() if not job.study and job.kind != "report"]
+    for job in main:
+        job.status = "done"
+    main[-1].status = "running"
+    assert not any(job.study for job in scheduler.ready())
+    main[-1].status = "failed"  # one broken cell does not hold back the studies of the others
+    ready = scheduler.ready()
+    assert any(job.study == "cross" for job in ready) and any(job.study == "seeds" for job in ready)
+
+
+def test_unknown_studies_are_refused(tmp_path):
+    with pytest.raises(SystemExit, match="unknown studies"):
+        grid.Grid(_args(tmp_path, studies="cros"))

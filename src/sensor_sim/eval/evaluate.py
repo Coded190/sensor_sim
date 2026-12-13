@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from sensor_sim.config import ExperimentConfig
+from sensor_sim.config import ExperimentConfig, replace
 from sensor_sim.envs.closed_loop import clip_policy_action
 from sensor_sim.envs.factory import make_env, make_sensor_session, make_task
 from sensor_sim.envs.timing import (
@@ -160,17 +160,20 @@ def evaluate(config: ExperimentConfig, run: RunLayout, scene: str) -> dict:
 
     version = config.policy.version
     condition = config.policy.condition
-    checkpoint = run.checkpoint(scene, version, condition, config.policy.type, config.seed)
+    checkpoint = run.checkpoint(scene, version, condition, config.policy.type, config.checkpoint_key)
     check_layout(checkpoint, condition)
     policy = load_policy(checkpoint)
-    with closing(make_env(config, scene)) as env, closing(make_sensor_session(config, scene, run=run)) as session:
+    policy.set_missing(config.eval.drop_sensors)
+    shown = replace(config, sensors={"challenge": config.eval.challenge}) if config.eval.challenge else config
+    with closing(make_env(config, scene)) as env, closing(make_sensor_session(shown, scene, run=run)) as session:
         return _evaluate(config, run, scene, policy, env, session)
 
 
 def _evaluate(
     config: ExperimentConfig, run: RunLayout, scene: str, policy: Policy, env: PhysicsBackend, session: SensorSession
 ) -> dict:
-    version = config.policy.version
+    trained = config.policy.version
+    version = config.eval.version or trained  # the sensor stack that is measured
     condition = config.policy.condition
     kind = policy.name
     task = make_task(config)
@@ -373,17 +376,26 @@ def _evaluate(
             stream_dropped_pending=stream.dropped_pending,
         )
     set_timeline(None)
-    timeline_path = run.timeline(scene, kind, version, condition)
+    study = "" if config.eval_key == str(config.seed) else f"_seed{config.eval_key}"
+    timeline_path = run.timeline(scene, kind, trained, f"{condition}{study}")
     timeline.write(timeline_path)
     event_line("timeline_write", path=str(timeline_path), intervals=len(timeline.intervals))
-    trace_path = trace.write(run.trace_file(scene, version, condition, kind, config.seed))
+    trace_path = trace.write(run.trace_file(scene, trained, condition, kind, config.eval_key))
     event_line("trace_write", path=str(trace_path), episodes=len(trace.episodes))
     record = {
         "episodes": scores,
         "backend": config.sim.type,
-        "version": version,
+        "version": trained,
+        "sensor_version": version,
         "condition": condition,
         "policy": kind,
+        "study": {
+            "train_seed": config.train_seed,
+            "demos": config.train.episodes,
+            "modality_dropout": float(config.policy.options.get("modality_dropout", 0.0)),
+            "dropped": sorted(config.eval.drop_sensors),
+            "challenge": config.eval.challenge,
+        },
         "n_action_steps": ta,
         "control_hz": CONTROL_HZ,
         "model_call_hz": model_call_hz(kind),
@@ -396,6 +408,6 @@ def _evaluate(
         "steps": int(config.eval.steps),
         "eval_seed_offset": EVAL_SEED_OFFSET,
     }
-    destination = run.eval_file(scene, version, condition, kind, config.seed)
+    destination = run.eval_file(scene, trained, condition, kind, config.eval_key)
     write_json(destination, record)
     return record

@@ -100,6 +100,11 @@ class Policy(nn.Module):
         """Clear per-episode state. A policy that samples restarts its noise from ``seed``,
         so an episode's result does not depend on the episodes before it."""
 
+    def set_missing(self, sensors: tuple[str, ...]) -> None:
+        """Run without these sensors. Policies that cannot mask an input refuse."""
+        if sensors:
+            raise NotImplementedError(f"reason=cannot_drop_sensors policy={self.name}")
+
     @abstractmethod
     def forward(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, dict]:
         """Training loss on a batch and a dict of loggable floats."""

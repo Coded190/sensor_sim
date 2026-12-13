@@ -160,14 +160,25 @@ class ImuEncoder(nn.Module):
         return self.net(imu)
 
 
-def modality_keep(batch: int, names: tuple[str, ...], rate: float, device: torch.device) -> dict[str, torch.Tensor]:
+def modality_keep(
+    batch: int,
+    names: tuple[str, ...],
+    rate: float,
+    device: torch.device,
+    *,
+    drop_rgb: bool = False,
+    missing: frozenset[str] = frozenset(),
+) -> dict[str, torch.Tensor]:
     """Per-sample keep masks (B,) for each sensor. Each sensor is dropped with probability ``rate``.
 
-    RGB is never dropped: it is present in every condition.
+    RGB is dropped only with ``drop_rgb``. A sensor in ``missing`` is always dropped
+    (``Policy.set_missing``): an eval without that sensor.
     """
     masks = {}
     for name in names:
-        if name == "rgb" or rate <= 0.0:
+        if name in missing:
+            masks[name] = torch.zeros(batch, device=device)
+        elif (name == "rgb" and not drop_rgb) or rate <= 0.0:
             masks[name] = torch.ones(batch, device=device)
         else:
             masks[name] = (torch.rand(batch, device=device) >= rate).float()

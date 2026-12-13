@@ -236,10 +236,18 @@ class DiffusionNet(nn.Module):
         self.unet = ConditionalUnet1d(config, self.encoder.feature_dim * int(config.n_obs_steps))
         self.register_buffer("alphas_cumprod", squaredcos_alphas_cumprod(int(config.num_train_timesteps)))
         self.names = (*image_names, "imu") if use_imu else tuple(image_names)
+        self.missing: frozenset[str] = frozenset()
 
     def condition(self, inputs: dict[str, torch.Tensor], dropout: float = 0.0) -> torch.Tensor:
         batch = inputs["state"].shape[0]
-        keep = modality_keep(batch, self.names, dropout if self.training else 0.0, inputs["state"].device)
+        keep = modality_keep(
+            batch,
+            self.names,
+            dropout if self.training else 0.0,
+            inputs["state"].device,
+            drop_rgb=bool(self.config.dropout_rgb),
+            missing=self.missing,
+        )
         return self.encoder(inputs, keep)
 
     def loss(self, inputs: dict[str, torch.Tensor], target: torch.Tensor, dropout: float) -> torch.Tensor:

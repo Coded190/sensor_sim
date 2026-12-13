@@ -113,7 +113,16 @@ def flags(summary: dict, outcomes: Counter, episodes: int) -> list[str]:
     return found
 
 
-def cell_result(run: RunLayout, scene: str, policy: str, condition: str, version: str, seed: int) -> dict | None:
+def cell_result(
+    run: RunLayout,
+    scene: str,
+    policy: str,
+    condition: str,
+    version: str,
+    seed: int | str,
+    checkpoint: int | str | None = None,
+) -> dict | None:
+    """Scores of ``seed<seed>.json``. ``checkpoint`` names the checkpoint when its key differs from the eval's."""
     record = _json(run.eval_file(scene, version, condition, policy, seed))
     episodes = record.get("episodes") or []
     if not episodes:
@@ -123,7 +132,9 @@ def cell_result(run: RunLayout, scene: str, policy: str, condition: str, version
     low, high = wilson_interval(successes, len(episodes))
     cover_low, cover_high = bootstrap_interval(coverage, seed=0)
     outcomes = Counter(str(episode.get("outcome", "unknown")) for episode in episodes)
-    summary = training_summary(run.checkpoint(scene, version, condition, policy, seed) / "final")
+    summary = training_summary(
+        run.checkpoint(scene, version, condition, policy, seed if checkpoint is None else checkpoint) / "final"
+    )
     metrics = summary["metrics"]
     return {
         "policy": policy,
@@ -288,14 +299,22 @@ def markdown(scene: str, cells: list[dict], compared: dict, dataset: dict | None
     return "\n".join(lines) + "\n"
 
 
-def cell_line(run: RunLayout, scene: str, policy: str, condition: str, version: str, seed: int) -> str:
+def cell_line(
+    run: RunLayout,
+    scene: str,
+    policy: str,
+    condition: str,
+    version: str,
+    seed: int | str,
+    checkpoint: int | str | None = None,
+) -> str:
     """One ``event=grid_cell`` line for the driver's log."""
-    cell = cell_result(run, scene, policy, condition, version, seed)
+    cell = cell_result(run, scene, policy, condition, version, seed, checkpoint)
     if cell is None:
-        return f"event=grid_cell policy={policy} condition={condition} version={version} result=missing"
+        return f"event=grid_cell policy={policy} condition={condition} version={version} key={seed} result=missing"
     outcomes = ",".join(f"{name}:{count}" for name, count in sorted(cell["outcomes"].items()))
     return (
-        f"event=grid_cell policy={policy} condition={condition} version={version} "
+        f"event=grid_cell policy={policy} condition={condition} version={version} key={seed} "
         f"success={cell['successes']}/{cell['episodes']} coverage_median={cell['coverage_median']:.3f} "
         f"position_mm={cell['position_mm']:.1f} yaw_deg={cell['yaw_deg']:.1f} "
         f"heldout_xy_mm={_text(cell['heldout_xy_mm'], 2)} outcomes={outcomes} flags={','.join(cell['flags']) or 'none'}"
@@ -306,6 +325,7 @@ def write_results(config: ExperimentConfig, run: RunLayout) -> list[Path]:
     """Results of every scene that has eval files. Returns the files written."""
     from sensor_sim.eval.dataset import dataset_summary
     from sensor_sim.eval.results_charts import write_result_charts
+    from sensor_sim.eval.studies import study_markdown, study_tables
 
     run.report.mkdir(parents=True, exist_ok=True)
     written = []
@@ -328,13 +348,15 @@ def write_results(config: ExperimentConfig, run: RunLayout) -> list[Path]:
         if not cells:
             continue
         compared = comparisons(cells)
+        studies = study_tables(run, scene, cells, config.seed)
         table = run.report / f"results{suffix}.json"
         table.write_text(
-            json.dumps(finite({"scene": scene, "cells": cells, "comparisons": compared}), indent=2) + "\n",
+            json.dumps(finite({"scene": scene, "cells": cells, "comparisons": compared, "studies": studies}), indent=2)
+            + "\n",
             encoding="utf-8",
         )
         text = run.report / f"results{suffix}.md"
-        text.write_text(markdown(scene, cells, compared, dataset or None), encoding="utf-8")
+        text.write_text(markdown(scene, cells, compared, dataset or None) + study_markdown(studies), encoding="utf-8")
         sheet = run.report / f"results{suffix}.csv"
         with sheet.open("w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, CSV_FIELDS, extrasaction="ignore")

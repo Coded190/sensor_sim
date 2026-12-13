@@ -31,3 +31,4 @@ class DiffusionConfig:
     weight_decay: float = 1e-6
     warmup_steps: int = 500
     modality_dropout: float = 0.0  # chance of zeroing each non-RGB sensor's features per training sample
+    dropout_rgb: bool = False  # modality_dropout also drops RGB, for policies that must work without it

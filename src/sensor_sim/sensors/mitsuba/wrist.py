@@ -57,10 +57,13 @@ class MitsubaWrist:
         stereo_policy_res: bool = False,
         stereo_shared_film: bool = False,
         film_px: int | None = None,
+        challenge: str = "",
     ) -> None:
         from sensor_sim.scenes.bundle import bundle_dir, write_triangle_ply
+        from sensor_sim.scenes.challenges import dim_lighting, require_challenge, surface_bsdf
         from sensor_sim.scenes.goal_outline import GOAL_OUTLINE_COLOR, goal_outline
         from sensor_sim.scenes.layout import load_setup_tee, write_centered_obj
+        from sensor_sim.scenes.lighting import apply_lighting, load_lighting
         from sensor_sim.scenes.placement import placement_path
         from sensor_sim.sensors.mitsuba.backend import (
             apply_snapshot,
@@ -76,12 +79,16 @@ class MitsubaWrist:
         self.stereo_policy_res = bool(stereo_policy_res)
         self.stereo_shared_film = bool(stereo_shared_film)
         self.film_px = None if film_px is None else int(film_px)
+        require_challenge(challenge)
         bundle = bundle_dir(data_root(), scene)
         self.scene = load_kitchen_scene(bundle, bundle / "geometry", [])
         enable_distance_aov(self.scene)
         tee = load_setup_tee(data_root(), scene)
         obj = write_centered_obj(tee, cache_root() / "tee" / f"{scene}.obj")
         tee_bsdf = scene_materials(bundle)["tee"]
+        if challenge == "camouflage":
+            placement = json.loads(placement_path(scene).read_text(encoding="utf-8"))
+            tee_bsdf = surface_bsdf(self.scene, placement["support_snap"]["t_position_m"]["mesh"])
         install_tee_mesh(self.scene, obj, tee_bsdf)
         self.rgb_scene = load_kitchen_scene(bundle, bundle / "geometry", [])
         install_tee_mesh(self.rgb_scene, obj, tee_bsdf)
@@ -113,6 +120,12 @@ class MitsubaWrist:
                 }
                 for render_scene in (self.scene, self.rgb_scene, self.rgb_scene_right, self.rgb_scene_fast):
                     render_scene["goal_outline"] = marking
+        if challenge == "dim":
+            lighting = load_lighting(bundle.parent)
+            if lighting is None:
+                raise ValueError(f"reason=dim_needs_lighting scene={scene}; run `sensor-sim scenes light` first")
+            for render_scene in (self.scene, self.rgb_scene, self.rgb_scene_right, self.rgb_scene_fast):
+                apply_lighting(render_scene, dim_lighting(lighting))
         reuse = bool(self.scene.get("integrator", {}).get("reuse_graph"))
         # Each scene gets its own dicts: a loaded integrator keeps one recorded graph.
         for render_scene in (self.rgb_scene, self.rgb_scene_right):
@@ -133,7 +146,15 @@ class MitsubaWrist:
         self._last_rgb_snapshot: dict[int, object] = {}
         self._force_eye = threading.local()
         self._closed = False
-        event_line("mitsuba_wrist", scene=scene, spp=self.spp, bundle=str(bundle), urdf="panda_arm_hand", tee=str(obj))
+        event_line(
+            "mitsuba_wrist",
+            scene=scene,
+            challenge=challenge or "none",
+            spp=self.spp,
+            bundle=str(bundle),
+            urdf="panda_arm_hand",
+            tee=str(obj),
+        )
 
     def close(self) -> None:
         """Free the loaded scenes. Later sessions in this process record only their own scenes."""
@@ -233,6 +254,7 @@ class MitsubaWrist:
 def build_session(scene: str, *, spp: int, sensors, seed: int = 0, frames_dir: Path | None = None):
     """A ``SensorSession`` that renders with ``MitsubaWrist``. ``sensors`` is a ``SensorConfig``."""
     from sensor_sim.scenes.bundle import require_bundle
+    from sensor_sim.scenes.challenges import DIM_MAX_E_PER_UNIT
     from sensor_sim.sensors.mitsuba.build import require_reuse_graph
     from sensor_sim.sensors.stream import SensorSession
 
@@ -246,5 +268,9 @@ def build_session(scene: str, *, spp: int, sensors, seed: int = 0, frames_dir: P
         stereo_policy_res=sensors.stereo_policy_res,
         stereo_shared_film=sensors.stereo_shared_film,
         film_px=sensors.film_px,
+        challenge=sensors.challenge,
     )
-    return SensorSession(wrist, spp=spp, stereo_parallel=sensors.stereo_parallel)
+    session = SensorSession(wrist, spp=spp, stereo_parallel=sensors.stereo_parallel)
+    if sensors.challenge == "dim":
+        session.camera.max_e_per_unit = DIM_MAX_E_PER_UNIT
+    return session

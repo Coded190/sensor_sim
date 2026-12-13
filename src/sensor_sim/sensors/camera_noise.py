@@ -101,6 +101,11 @@ class CameraNoise:
     def __init__(self, seed: int = 0) -> None:
         self.seed = int(seed)
         self.e_per_unit: float | None = None
+        self.max_e_per_unit: float | None = None
+        """Longest exposure. A scene that needs more is underexposed, and analog gain makes up the
+        difference: the ADC then spans fewer electrons, so shot and read noise stay but the signal is
+        not rounded away. ``None`` (the lit room) never limits it."""
+        self.adc_range_e = FULL_WELL_E
 
     def begin_episode(self, seed: int) -> None:
         self.seed = int(seed)
@@ -108,9 +113,16 @@ class CameraNoise:
 
     def __call__(self, image: np.ndarray, physics_step: int, eye: str) -> np.ndarray:
         if self.e_per_unit is None:
-            self.e_per_unit = exposure_e_per_unit(image)
+            wanted = exposure_e_per_unit(image)
+            self.e_per_unit = wanted if self.max_e_per_unit is None else min(wanted, self.max_e_per_unit)
+            if self.e_per_unit < wanted:
+                # Leave room for the noise above the signal, or the gain would clip the brightest surfaces.
+                signal = FULL_WELL_E * self.e_per_unit / wanted
+                self.adc_range_e = min(FULL_WELL_E, signal + 4.0 * float(np.sqrt(signal + READ_NOISE_E**2)))
+            else:
+                self.adc_range_e = FULL_WELL_E
         sequence = np.random.SeedSequence([self.seed, int(physics_step), EYES[eye]])
-        return expose(image, self.e_per_unit, np.random.default_rng(sequence))
+        return expose(image, self.e_per_unit, np.random.default_rng(sequence), full_well_e=self.adc_range_e)
 
     def itof(self, taps: np.ndarray, physics_step: int) -> np.ndarray:
         """The four taps (4 x H x W) as the ToF pixel reads them, in the same units."""
