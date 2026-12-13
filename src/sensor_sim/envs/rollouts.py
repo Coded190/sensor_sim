@@ -15,7 +15,9 @@ from sensor_sim.envs.timing import CONTROL_TICKS, chunk_budget_s, policy_budget_
 from sensor_sim.errors import ClosedLoopError
 from sensor_sim.eval.stats import latency_summary
 from sensor_sim.runs import RunLayout
+from sensor_sim.sensors.base import STEREO_BASELINE_M
 from sensor_sim.sensors.measurements import require_policy_rgb, sensor_report
+from sensor_sim.sensors.methods import PHYSICAL
 from sensor_sim.sensors.policy_inputs import LAYOUT_VERSION
 from sensor_sim.sensors.stream import SensorSession, SensorStream
 from sensor_sim.sim.base import PhysicsBackend
@@ -283,53 +285,41 @@ def _smoke(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBac
         free_delta_max_m=max(free_deltas, default=0.0),
         free_limit_m=SMOKE_T_FREE_DELTA_M,
     )
-    ready = (
-        report["view_matched"] == 1
-        and set(report["physics_ticks"]) == {CONTROL_TICKS}
-        and report["rgb_fast_max"] > 1e-8
-        and report["rgb_physical_max"] > 1e-8
-        and report["policy_in_clock"] == 0
-        and max(report["hand_delta_m"]) <= 1.2
-        and max(report["t_delta_m"]) > 0.0
-        and report["t_settle_speed_m_s"] < SMOKE_T_SETTLE_SPEED_M_S
-        and all(
-            delta < SMOKE_T_FREE_DELTA_M
-            for delta, force in zip(report["t_delta_m"], report["hand_contact_n"], strict=True)
-            if force < SMOKE_CONTACT_N
-        )
-        and tuple(report["joint_names"])[:7]
-        == (
-            "panda_joint1",
-            "panda_joint2",
-            "panda_joint3",
-            "panda_joint4",
-            "panda_joint5",
-            "panda_joint6",
-            "panda_joint7",
-        )
-        and physical_defs["imu"] == "visionsim_emulate_imu"
-        and physical_defs["itof"] == "visionsim_simulate_measurements_noisy"
-        and physical_defs["events"] == "visionsim_generate_events"
-        and physical_defs["stereo"] == "mitsuba_stereo_pair_noisy"
-        and int(images["physical_itof"].shape[1]) == 3  # (I/A, Q/A, A) from sensors/policy_inputs.py
-        and int(images["physical_events_packet"].shape[-1]) == 4
-        and abs(float(report["stereo_baseline_m"]) - 0.065) < 1e-6
-        and report["imu_max_abs"] > 0.0
-        and stream_report["same_snapshot"] == 1
-    )
+    free_steps_rest = all(delta < SMOKE_T_FREE_DELTA_M for delta in free_deltas)
+    gates = {
+        "view_matched": report["view_matched"] == 1,
+        "physics_ticks": set(report["physics_ticks"]) == {CONTROL_TICKS},
+        "rgb_fast_lit": report["rgb_fast_max"] > 1e-8,
+        "rgb_physical_lit": report["rgb_physical_max"] > 1e-8,
+        "policy_not_in_clock": report["policy_in_clock"] == 0,
+        "hand_step": max(report["hand_delta_m"]) <= 1.2,
+        "t_moves": max(report["t_delta_m"]) > 0.0,
+        "t_settles": report["t_settle_speed_m_s"] < SMOKE_T_SETTLE_SPEED_M_S,
+        "t_rests_untouched": free_steps_rest,
+        "joint_names": tuple(report["joint_names"])[:7] == tuple(f"panda_joint{index}" for index in range(1, 8)),
+        "definitions": physical_defs == {name: PHYSICAL[name] for name in physical_defs},
+        "itof_channels": int(images["physical_itof"].shape[1]) == 3,  # sensors/policy_inputs.py
+        "event_columns": int(images["physical_events_packet"].shape[-1]) == 4,
+        "stereo_baseline": abs(float(report["stereo_baseline_m"]) - STEREO_BASELINE_M) < 1e-6,
+        "imu_nonzero": report["imu_max_abs"] > 0.0,
+        "stream_same_snapshot": stream_report["same_snapshot"] == 1,
+    }
+    failed = [name for name, passed in gates.items() if not passed]
+    ready = not failed
+    report["failed_gates"] = failed
     report["checks_passed"] = int(ready)
     destination = run.checks(scene) / "smoke.json"
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     event_line("smoke_done", path=str(destination), ready=int(ready), view_matched=report["view_matched"])
     if not ready:
-        raise CheckFailed("reason=smoke_failed")
+        raise CheckFailed(f"reason=smoke_failed gates={','.join(failed)}")
     return report
 
 
 def sensor_check(config: ExperimentConfig, run: RunLayout, scene: str) -> dict:
     """One wrist film at 1 sample per pixel from the kinematic backend; reports every sensor."""
-    from sensor_sim.sensors.methods import FAST, PHYSICAL
+    from sensor_sim.sensors.methods import FAST
 
     with (
         closing(make_env(config, scene, backend="fake")) as env,
