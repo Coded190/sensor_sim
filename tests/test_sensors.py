@@ -162,3 +162,4 @@ def test_each_centre_render_is_made_once():
     jobs = grab_jobs({"hand_pose": np.eye(4)}, spp=32, versions=("fast", "physical"))
     centre = [(name, camera, spp) for name, camera, spp, offset in jobs if offset is None]
     assert [name for name, *_ in centre] == ["polarization", "rgb", "events", "fast_rgb", "fast_events"]
+    assert {spp for _, _, spp, _ in jobs} == {32}  # fast and physical differ in the sensor model only

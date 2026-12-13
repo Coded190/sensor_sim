@@ -229,7 +229,7 @@ def main() -> None:
     horizon = int(config.chunk_size)
     episodes = _episodes(args.run_dir, args.scene)
     dataset = LOG.dataset_identity(episodes)
-    LOG.require_layout(dataset["input_layout"], LAYOUT_VERSION, CAMERAS.CONDITIONS[args.condition][0], episodes)
+    LOG.require_layout(dataset["input_layout"], LAYOUT_VERSION, episodes)
     samples = load_samples(episodes, args.version, args.condition, horizon)
     cameras, states, chunks, pads, actions, rows = samples
     transitions = len(rows)

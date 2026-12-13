@@ -17,7 +17,6 @@ from sensor_sim.errors import ClosedLoopError
 from sensor_sim.policies.base import ACTION, OBS_IMAGE
 from sensor_sim.policies.encoders.data import FRAME_INDEX, FRAMES
 from sensor_sim.runs import RunLayout
-from sensor_sim.sensors.measurements import condition_spec
 from sensor_sim.sensors.policy_inputs import LAYOUT_VERSION
 from sensor_sim.training.log import (
     LOG_NAME,
@@ -99,8 +98,7 @@ def _probes(config: ExperimentConfig, run: RunLayout, scene: str, policy, data: 
     if not (folder / "transitions.json").is_file():
         event_line("heldout_missing", path=str(folder))
         return probes
-    sensors, _ = condition_spec(config.policy.condition)
-    require_layout(dataset_identity(folder)["input_layout"], LAYOUT_VERSION, sensors, folder)
+    require_layout(dataset_identity(folder)["input_layout"], LAYOUT_VERSION, folder)
     held_rows, observations = _load_folder(folder, scene)
     with observations:
         held = policy.episode_dataset(observations, _samples(policy, held_rows), version=config.policy.version)
@@ -126,8 +124,7 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     if config.train.episodes:
         rows, observations = first_episodes(rows, observations, int(config.train.episodes))
     dataset = dataset_identity(run.episodes(scene))
-    sensors, _ = condition_spec(config.policy.condition)
-    require_layout(dataset["input_layout"], LAYOUT_VERSION, sensors, run.episodes(scene))
+    require_layout(dataset["input_layout"], LAYOUT_VERSION, run.episodes(scene))
     policy = make_policy(config.policy.type, condition=config.policy.condition, **config.policy.options)
     samples = _samples(policy, rows)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

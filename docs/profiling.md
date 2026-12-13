@@ -84,7 +84,7 @@ pass/fail criteria, and they were measured on other hardware.
 - ACT predicts 8 actions with one forward pass. It does not use temporal ensembling.
 - Diffusion encodes the observation once per chunk, then runs 8 denoising passes of its noise head. It is a small in-repo model, not the paper's U-Net.
 - SmolVLA (`lerobot/smolvla_base`, about 450M parameters) predicts its native 50 actions. The first 8 are executed. It sees only the wrist RGB image (the plain render) and state, so it is the RGB-only baseline. It runs in a LeRobot subprocess, and the time spent passing data over IPC is reported separately.
-- Physical sensors render at 32 spp and fast sensors at 1 spp, on a 512×512 film (kitchen1's wrist camera).
+- Both stacks render at 32 spp (until 2026-12-13 the fast one rendered at 1 spp), on a 512×512 film (kitchen1's wrist camera).
 - Under Isaac, Mitsuba is the patched build with `reuse_graph`. Each spp and film size keeps its own recorded graph. `profile_summary.json` records the interpreter and whether graph reuse was active.
 
 ## Passes and tools

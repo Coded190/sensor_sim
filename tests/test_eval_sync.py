@@ -128,7 +128,5 @@ def test_a_sensor_fault_stops_the_eval_instead_of_scoring_a_failure(tmp_path, mo
 
 def test_a_checkpoint_from_another_input_layout_is_refused(tmp_path):
     (tmp_path / "metrics.json").write_text("{}")  # written before the layout was recorded
-    evaluate.check_layout(tmp_path, "s0_rgb")
-    evaluate.check_layout(tmp_path, "imu")
     with pytest.raises(ValueError, match="input_layout"):
-        evaluate.check_layout(tmp_path, "stereo")
+        evaluate.check_layout(tmp_path)

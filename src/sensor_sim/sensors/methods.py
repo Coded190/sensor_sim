@@ -25,9 +25,9 @@ PHYSICAL = {
 
 
 FAST = {
-    "rgb": "spp1_path_rgb",
+    "rgb": "path_rgb",
     "polarization": "fresnel_diffuse_from_normals",
-    "stereo": "spp1_stereo_pair",
+    "stereo": "path_stereo_pair",
     "itof": "idealized_depth",
     "events": "ideal_log_contrast",
     "imu": "ideal_kinematics_quantized",

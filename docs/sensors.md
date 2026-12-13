@@ -3,7 +3,7 @@
 Each sensor has two versions, and both measure the same Isaac snapshot from the same wrist view:
 
 - **Physical** aims to be physically grounded. It uses 32 spp Mitsuba renders and the VisionSIM sensor emulators.
-- **Fast** is a cheaper approximation of the same measurement. It uses 1 spp renders and simple sensor models.
+- **Fast** is a cheaper approximation of the same measurement. It uses the same 32 spp renders and simple sensor models, so the two versions differ in the sensor model and not in render noise. Until 2026-12-13 the fast renders had 1 spp.
 
 The code is in `sensors/measurements.py` (which sensor reads which render), `sensors/methods.py`, `sensors/emulated.py` and `sensors/polarization.py`.
 
@@ -17,9 +17,9 @@ Each render runs once per snapshot. `grab_jobs` lists them.
 | `rgb` | path scene (path + depth + albedo AOVs), centre view | 32 | physical RGB, physical iToF (depth, albedo) |
 | `stereo_left`, `stereo_right` | path scene, view shifted 35 mm forward (hand −X) and ±9 mm along hand Y, the image's horizontal axis | 32 | physical stereo |
 | `events` | path scene, centre view, fixed seed | 32 | physical events |
-| `fast_rgb` | path scene + shading-normal AOV, centre view | 1 | fast RGB, fast polarization (normals), fast iToF (depth) |
-| `fast_stereo_left`, `fast_stereo_right` | as physical stereo | 1 | fast stereo |
-| `fast_events` | centre view, fixed seed | 1 | fast events |
+| `fast_rgb` | path scene + shading-normal AOV, centre view | 32 | fast RGB, fast polarization (normals), fast iToF (depth) |
+| `fast_stereo_left`, `fast_stereo_right` | as physical stereo | 32 | fast stereo |
+| `fast_events` | centre view, fixed seed | 32 | fast events |
 
 The event renders keep a fixed seed. Fresh Monte Carlo noise in every frame looks like brightness change and fires events: at 1 spp, 59% of the pixels of a static frame fired.
 
@@ -28,11 +28,11 @@ The event renders keep a fixed seed. Fresh Monte Carlo noise in every frame look
 | Sensor | Version | Method (`definition`) | What it computes | Reference | Status |
 |---|---|---|---|---|---|
 | RGB | physical | `mitsuba_path_rgb_noisy` | 32 spp path-traced radiance, linear, no denoise, read through the camera model below | Poisson–Gaussian sensor model (EMVA 1288) | Changed 2026-12-11. Before, RGB was the RGB channels of the denoised Stokes render, so it was charged that whole render. Camera noise added 2026-12-11; the old name `mitsuba_path_rgb` is the clean render |
-| RGB | fast | `spp1_path_rgb` | 1 spp path-traced radiance | — | Correct as a cheap approximation |
+| RGB | fast | `path_rgb` | The same 32 spp path-traced radiance, without the camera model | — | Correct as a noise-free camera |
 | Polarization | physical | `mitsuba_stokes` | Spectral polarized path tracing; S0–S3 from the Stokes integrator; OptiX denoises RGB and S0 | Mitsuba 3 polarized rendering | Method correct; see the open issues on materials and S3 |
 | Polarization | fast | `fresnel_diffuse_from_normals` | S0 = mean RGB. DoLP from the diffuse Fresnel model at the view angle (index 1.5). AoLP = the normal projected onto the image. S3 = 0 | Atkinson & Hancock 2006 | Fixed 2026-12-11. Before, S1 and S2 were horizontal and vertical luma gradients, an edge image with no polarization physics |
 | Stereo | physical | `mitsuba_stereo_pair_noisy` | Two 32 spp renders with an 18 mm baseline and separate seeds, each eye read through the camera model below | Poisson–Gaussian sensor model (EMVA 1288) | Correct (raw stereo images, no matching). Camera noise added 2026-12-11; the old name `mitsuba_stereo_pair` is the clean pair |
-| Stereo | fast | `spp1_stereo_pair` | The same pair at 1 spp | — | Correct |
+| Stereo | fast | `path_stereo_pair` | The same pair without the camera model | — | Correct |
 | iToF | physical | `visionsim_simulate_measurements_noisy` | Depth and albedo from the `rgb` render go into VisionSIM: a 20 MHz continuous-wave sinusoid, 4 taps at 0°/90°/180°/270°, 1/d² falloff, ambient 0.05. The phase is decoded by least squares (`decode_sinusoid`) | Gupta et al. 2018; standard 4-phase CW-ToF | Fixed 2026-12-11. The old codes (constant modulation, one-hot references) gave 4 identical taps, so the decoded phase was 0 at every pixel. Decoded depth now matches the render within 0.035 mm median (measured, kitchen1) |
 | iToF | fast | `idealized_depth` | Rendered depth; phase = 2fd/c mod 1 | — | Correct as an ideal (noise-free, no multipath) sensor |
 | Events | physical | `visionsim_generate_events` | VisionSIM v2e on the linear intensity frame ×255, one frame per snapshot, emulator state kept per episode | Hu, Liu & Delbruck 2021 (v2e) | Fixed 2026-12-11. v2e expects 0–255 input; we passed radiance 0–1, which falls in v2e's linear segment. A +50% brightness step then fired 0.24 events per pixel, the same as the shot noise. With ×255 it fires 2.0. Event binning is now vectorized |
@@ -86,9 +86,9 @@ Below the exposure limit, analog gain makes up the difference: shot and read noi
 
 | Modality | Channels | Physical source | Fast source |
 |---|---|---|---|
-| RGB | linear R, G, B | camera-model film | 1 spp film |
+| RGB | linear R, G, B | camera-model film | clean film |
 | Polarization | DoLP, S1/S0, S2/S0 | Mitsuba Stokes, averaged per policy pixel before the ratios | Fresnel diffuse Stokes |
-| Stereo | left R, G, B and right R, G, B | camera-model films | 1 spp films |
+| Stereo | left R, G, B and right R, G, B | camera-model films | clean films |
 | iToF | I/A, Q/A, log amplitude in [0, 1] | first-harmonic fit of the 4 taps | ideal phase, constant 1 |
 | Events | log(1 + positive count), log(1 + negative count) | v2e packet binned on the event grid | thresholded frame difference |
 | IMU | 6-vector | VisionSIM emulation | finite differences, quantized |

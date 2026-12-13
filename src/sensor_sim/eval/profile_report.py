@@ -381,9 +381,7 @@ def chart_sensor_gap(sensors: dict, out: Path, spp: int) -> Path:
     axis.set_yscale("log")
     axis.set_xticks(x, [SENSOR_LABEL[name] for name in names])
     axis.set_ylabel("seconds to produce one measurement (median, whisker = p95)")
-    axis.set_title(
-        f"Measurement generation time per sensor, kitchen1 (physical at {spp} spp, fast at 1 spp)", loc="left", pad=24
-    )
+    axis.set_title(f"Measurement generation time per sensor, kitchen1 ({spp} spp)", loc="left", pad=24)
     _budget_lines(
         axis,
         [
@@ -398,7 +396,7 @@ def chart_sensor_gap(sensors: dict, out: Path, spp: int) -> Path:
         figure,
         "Isolated phase: each stage runs alone with CUDA synchronized. Sensor time = its Mitsuba renders "
         "+ its encode (VisionSIM or analytic) + any render it reads (iToF reads the RGB render; fast polarization too). "
-        "RGB = plain centre render (fast 1 spp, physical 32 spp) + resize. IMU has no render.",
+        "RGB = plain centre render + resize. IMU has no render.",
     )
     figure.tight_layout(rect=(0, 0.05, 0.93, 1))
     path = out / "sensor_gap.png"

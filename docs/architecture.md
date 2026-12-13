@@ -46,13 +46,13 @@ a new source never touches backends or renderers.
    each camera of that snapshot as a separate call (`grab_jobs`): the Stokes film,
    a plain RGB render of the centre view (its depth and albedo also feed iToF),
    the stereo pair, and an intensity frame for events. The fast stack renders the
-   centre view once at 1 spp for RGB, polarization and iToF. Each render is made
+   centre view once for RGB, polarization and iToF. Each render is made
    once; [sensors.md](sensors.md) lists which sensor reads which render.
    `stream.pump()` renders one camera per control step, so sensing runs
    concurrently with control.
 3. `finalize_pair` turns the films into measurements for both stacks
    (`sensors/measurements.py`): physical (VisionSIM iToF taps, v2e events,
-   emulated IMU, full Stokes) and fast (1-spp renders with ideal, noise-free
+   emulated IMU, full Stokes) and fast (the same renders with ideal, noise-free
    sensor models).
 4. When the action queue is empty, the policy reads the newest complete snapshot
    (both stacks share its `snapshot_id` and wrist view) and predicts a chunk of

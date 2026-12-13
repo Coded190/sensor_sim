@@ -83,8 +83,8 @@ def release_sensors(measurements: dict, *, t_start: float, t_end: float) -> dict
 def require_policy_rgb(rgb: np.ndarray, *, allow_dark: bool = False) -> None:
     """A control step stops when the image is missing or non-finite.
 
-    A physical film that is all zeros is a failed render. A fast spp-1 beauty
-    can be numerically zero when one sample misses the lights; that measurement
+    A physical film that is all zeros is a failed render. A fast render
+    at 1 spp (smoke) can be zero when its one sample misses the lights; that measurement
     is kept and logged.
     """
     array = np.asarray(rgb)
@@ -375,7 +375,7 @@ def require_same_view(fast: dict, physical: dict) -> None:
 
 
 def fast_from_products(packet: dict, products: dict, luma_history: list, clock: dict | None = None) -> dict:
-    """Cheaper simulator of each sensor. One 1-spp centre render serves RGB, polarization, and iToF."""
+    """Cheaper simulator of each sensor. One centre render serves RGB, polarization, and iToF."""
     del luma_history
     from sensor_sim.sensors.methods import FAST, homodyne_phase, quantize
     from sensor_sim.sensors.polarization import fresnel_diffuse_stokes
@@ -577,6 +577,9 @@ def freeze_packet(packet: dict) -> dict:
 def grab_jobs(packet: dict, *, spp: int, versions: tuple[str, ...]) -> list[tuple[str, str, int, np.ndarray | None]]:
     """Ordered Mitsuba grabs for one frozen snapshot. Physical then fast.
 
+    Both versions render at ``spp``, so they differ in the sensor model and not in render noise.
+    Until 2026-12-13 the fast renders had 1 spp.
+
     Fast cameras carry a ``fast_`` prefix so the renderer uses its fast scene
     (with the normals AOV) by name: choosing by spp sent fast renders to the
     physical scene whenever the physical spp was 1, as in the smoke config.
@@ -601,10 +604,10 @@ def grab_jobs(packet: dict, *, spp: int, versions: tuple[str, ...]) -> list[tupl
     if "fast" in versions:
         jobs.extend(
             [
-                ("fast_rgb", "fast_rgb", 1, None),
-                ("fast_stereo_left", "fast_rgb", 1, left),
-                ("fast_stereo_right", "fast_rgb", 1, right),
-                ("fast_events", "fast_intensity", 1, None),
+                ("fast_rgb", "fast_rgb", int(spp), None),
+                ("fast_stereo_left", "fast_rgb", int(spp), left),
+                ("fast_stereo_right", "fast_rgb", int(spp), right),
+                ("fast_events", "fast_intensity", int(spp), None),
             ]
         )
     return jobs

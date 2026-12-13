@@ -36,7 +36,7 @@ from sensor_sim.envs.timing import (
 from sensor_sim.errors import ClosedLoopError
 from sensor_sim.eval.trace import EvalTrace
 from sensor_sim.runs import RunLayout
-from sensor_sim.sensors.measurements import condition_spec, release_sensors
+from sensor_sim.sensors.measurements import release_sensors
 from sensor_sim.sensors.policy_inputs import LAYOUT_VERSION
 from sensor_sim.sensors.stream import ObsPacket, SensorSession, SensorStream
 from sensor_sim.sim.base import PhysicsBackend
@@ -145,12 +145,12 @@ def sensor_latency_map(sensor_seconds: dict) -> dict[str, dict[str, float]]:
     }
 
 
-def check_layout(checkpoint: Path, condition: str) -> None:
+def check_layout(checkpoint: Path) -> None:
     """Refuse a checkpoint trained on sensor tensors that mean something else than the live ones."""
     for metrics in (checkpoint / "metrics.json", checkpoint / "final" / "metrics.json"):
         if metrics.is_file():
             trained = int(json.loads(metrics.read_text(encoding="utf-8")).get("input_layout", 1))
-            require_layout(trained, LAYOUT_VERSION, condition_spec(condition)[0], metrics)
+            require_layout(trained, LAYOUT_VERSION, metrics)
             return
 
 
@@ -161,7 +161,7 @@ def evaluate(config: ExperimentConfig, run: RunLayout, scene: str) -> dict:
     version = config.policy.version
     condition = config.policy.condition
     checkpoint = run.checkpoint(scene, version, condition, config.policy.type, config.checkpoint_key)
-    check_layout(checkpoint, condition)
+    check_layout(checkpoint)
     policy = load_policy(checkpoint)
     policy.set_missing(config.eval.drop_sensors)
     shown = replace(config, sensors={"challenge": config.eval.challenge}) if config.eval.challenge else config

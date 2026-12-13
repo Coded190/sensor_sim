@@ -123,9 +123,9 @@ def dataset_identity(folder: Path) -> dict:
     return {"sha256": digest.hexdigest(), "input_layout": layout}
 
 
-def require_layout(found: int, wanted: int, sensors, source) -> None:
-    """Stop when stored sensor tensors mean something else than the live ones. RGB and the IMU never changed."""
-    if sensors and int(found) != int(wanted):
+def require_layout(found: int, wanted: int, source) -> None:
+    """Stop when stored sensor tensors mean something else than the live ones."""
+    if int(found) != int(wanted):
         raise ValueError(f"reason=input_layout found={found} wanted={wanted} path={source}; collect or train again")
 
 

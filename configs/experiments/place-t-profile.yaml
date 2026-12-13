@@ -15,7 +15,7 @@ task:
   type: place_t
 sensors:
   renderer: mitsuba
-  spp: 32              # physical renders; fast renders are always 1 spp
+  spp: 32              # fast and physical renders
 
 policy:
   type: act            # train once per policy with --set policy.type=<act|diffusion>
