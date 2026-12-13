@@ -330,3 +330,55 @@ def test_the_grid_waits_while_other_programs_fill_the_card(tmp_path, capsys):
     assert scheduler.place(job, [{**busy[0], "used": 200.0}]) == 0
     scheduler.gpu_mib[scheduler.key(job)] = 20000.0  # more than the card has: waiting would never end
     assert scheduler.place_alone(job, busy) == 0
+
+
+def test_a_new_driver_takes_over_a_job_that_still_runs(tmp_path):
+    first = grid.Grid(_args(tmp_path))
+    name = "train-act-imu-fast"
+    metrics = first.checkpoint(first.jobs[name]) / "metrics.json"
+    # Like an installed command: the process shows its interpreter before the job's own arguments.
+    argv = [str(tmp_path / "job.py"), "--run-dir", str(tmp_path)]
+    Path(argv[0]).write_text("import sys\nsys.stdin.read()\n")
+    env = {**os.environ, "CUDA_VISIBLE_DEVICES": "1"}
+    process = subprocess.Popen([sys.executable, *argv], env=env, stdin=subprocess.PIPE, start_new_session=True)
+    try:
+        deadline = time.time() + 10
+        while not any(p[0] == process.pid and p[1][1:] == argv for p in grid.job_processes()):
+            assert time.time() < deadline
+            time.sleep(0.05)
+        second = grid.Grid(_args(tmp_path, max_jobs_per_gpu=1))
+        job = second.jobs[name]
+        job.argv = argv
+        second.adopt()
+        assert [j.name for j in second.running()] == [name]
+        assert job.gpu == 1 and job.process.pid == process.pid and job.process.poll() is None
+        assert abs(time.time() - job.started) < 30
+        # The job counts towards its card's limit, so the next one goes to the other card.
+        cards = [{"index": i, "total": 97_887.0, "used": 0.0, "name": "test"} for i in (0, 1)]
+        other = second.jobs["train-act-imu-physical"]
+        assert second.place(other, cards[1:]) is None
+        assert second.place(other, cards) == 0
+
+        steps = load_config(CONFIG).train.steps
+        metrics.parent.mkdir(parents=True)
+        metrics.write_text(json.dumps({"steps": steps}))
+        process.stdin.close()
+        process.wait()
+        second.reap(cards)
+        assert job.status == "done"
+    finally:
+        process.kill()
+        process.wait()
+
+
+def test_a_taken_over_job_that_ends_without_output_is_retried(tmp_path):
+    scheduler = grid.Grid(_args(tmp_path, stages="train"))
+    job = scheduler.jobs["train-act-imu-fast"]
+    process = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    job.process = grid.AdoptedProcess(process.pid, lambda: scheduler.is_done(job))
+    job.status, job.gpu, job.attempts = "running", 0, 1
+    assert job.process.poll() is None
+    process.kill()
+    process.wait()
+    scheduler.reap([{"index": 0, "total": 97_887.0, "name": "test"}])
+    assert job.status == "pending"
