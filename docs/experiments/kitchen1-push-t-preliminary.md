@@ -40,6 +40,7 @@ All of them were fixed before the grid. The recipe tests above used only RGB, so
 |---|---|---|
 | The stereo eyes were offset along the image's vertical axis | The gripper blocked most of the right eye's view | Horizontal 18 mm baseline, 35 mm in front of the hand |
 | iToF amplitude was divided by the frame's brightest pixel | 99 % of the scene was below 0.00075, so the channel was blank | Log amplitude with a fixed reference |
+| Physical iToF had no noise | Its depth matched the ideal sensor to 0.1 mm, so fast and physical iToF tested almost nothing | Shot and read noise on the taps, with assumed values |
 | SmolVLA trained at a constant learning rate | Its own preset warms up and decays to 2.5e-6, with AdamW betas (0.9, 0.95) | The trainer uses LeRobot's preset |
 | SmolVLA's sampling noise had no seed | The same checkpoint and start poses gave different results in two runs | Diffusion and SmolVLA noise is seeded per episode |
 | `collect_summary.json` was written before the demos | After a crash while saving, the grid would have counted the demos as complete | The summary is written last, and files replace the old ones only when complete |

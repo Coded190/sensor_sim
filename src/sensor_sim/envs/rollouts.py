@@ -308,7 +308,7 @@ def _smoke(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBac
             "panda_joint7",
         )
         and physical_defs["imu"] == "visionsim_emulate_imu"
-        and physical_defs["itof"] == "visionsim_simulate_measurements"
+        and physical_defs["itof"] == "visionsim_simulate_measurements_noisy"
         and physical_defs["events"] == "visionsim_generate_events"
         and physical_defs["stereo"] == "mitsuba_stereo_pair_noisy"
         and int(images["physical_itof"].shape[1]) == 3  # (I/A, Q/A, A) from sensors/policy_inputs.py

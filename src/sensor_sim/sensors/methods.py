@@ -18,7 +18,7 @@ PHYSICAL = {
     "rgb": "mitsuba_path_rgb_noisy",
     "polarization": "mitsuba_stokes",
     "stereo": "mitsuba_stereo_pair_noisy",
-    "itof": "visionsim_simulate_measurements",
+    "itof": "visionsim_simulate_measurements_noisy",
     "events": "visionsim_generate_events",
     "imu": "visionsim_emulate_imu",
 }

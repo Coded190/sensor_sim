@@ -5,10 +5,14 @@ from sensor_sim.sensors.camera_noise import (
     ADC_BITS,
     EXPOSURE_FILL,
     FULL_WELL_E,
+    ITOF_ADC_BITS,
+    ITOF_FULL_WELL_E,
+    ITOF_READ_NOISE_E,
     READ_NOISE_E,
     CameraNoise,
     expose,
     exposure_e_per_unit,
+    itof_e_per_unit,
 )
 
 
@@ -85,3 +89,42 @@ def test_policy_resize_box_averages_integer_multiples():
     assert float(_fit_map(taps)[2, 0, 0]) == pytest.approx(float(taps[2, :2, :2].mean()), rel=1e-5)
     odd = _fit_chw(np.random.default_rng(5).uniform(size=(100, 100, 3)))
     assert odd.shape == (3, 128, 128)
+
+
+def _taps(distance: np.ndarray, albedo: float = 0.3) -> np.ndarray:
+    phase = 2 * np.pi * distance / 7.4948
+    angles = 2 * np.pi * np.arange(4) / 4
+    return np.stack([albedo / distance**2 * (0.5 + 0.25 * np.cos(angle - phase)) for angle in angles])
+
+
+def test_itof_phase_noise_matches_the_four_tap_prediction():
+    from sensor_sim.sensors.policy_inputs import itof_iq
+
+    taps = _taps(np.full((300, 300), 0.2))
+    i, q = itof_iq(CameraNoise(3).itof(taps, 25))
+    clean_i, clean_q = itof_iq(taps)
+    phase = np.arctan2(q, i) - np.arctan2(clean_q, clean_i)
+    electrons = taps[:, 0, 0] * itof_e_per_unit(taps)
+    quant_e = ITOF_FULL_WELL_E / (2**ITOF_ADC_BITS - 1)
+    # phase = atan2(t1 - t3, t0 - t2), so each tap's variance enters weighted by sin2 or cos2 of the phase.
+    variance = electrons + ITOF_READ_NOISE_E**2 + quant_e**2 / 12.0
+    angle = np.arctan2(clean_q, clean_i)[0, 0]
+    noise = (variance[0] + variance[2]) * np.sin(angle) ** 2 + (variance[1] + variance[3]) * np.cos(angle) ** 2
+    amplitude = np.hypot(clean_i, clean_q)[0, 0] * itof_e_per_unit(taps)
+    assert float(np.std(phase)) == pytest.approx(np.sqrt(noise) / (2 * amplitude), rel=0.05)
+
+
+def test_itof_exposure_follows_the_frame_and_near_pixels_saturate():
+    from sensor_sim.sensors.policy_inputs import itof_input_from_taps
+
+    distance = np.full((40, 40), 0.2)
+    distance[:4] = 0.00033  # the hand at the top edge of the view
+    camera = CameraNoise(0)
+    far, near = camera.itof(_taps(distance), 25), camera.itof(_taps(distance / 4), 25)
+    policy = itof_input_from_taps(far)
+    np.testing.assert_allclose(policy[:, :4], 0.0, atol=1e-4)  # saturated: no phase, no amplitude
+    np.testing.assert_allclose(np.hypot(policy[0, 4:], policy[1, 4:]), 1.0, atol=1e-5)
+    # Four times closer is 16 times brighter, and the workspace still does not saturate.
+    assert itof_input_from_taps(near)[2, 4:].mean() - policy[2, 4:].mean() == pytest.approx(np.log10(16) / 8, abs=1e-3)
+    assert np.array_equal(far, camera.itof(_taps(distance), 25))
+    assert not np.array_equal(far, camera.itof(_taps(distance), 50))

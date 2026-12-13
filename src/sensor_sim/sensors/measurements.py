@@ -261,7 +261,7 @@ def measurements_from_products(
     _t_start, t_end, common = _interval(packet)
     if itof is None or events is None or imu_emulate is None:
         raise ClosedLoopError("reason=visionsim_missing")
-    rgb_definition, stereo_definition = PHYSICAL["rgb"], PHYSICAL["stereo"]
+    rgb_definition, stereo_definition, itof_definition = PHYSICAL["rgb"], PHYSICAL["stereo"], PHYSICAL["itof"]
     if camera is not None:
         with _stage(clock, "physical", "camera_noise"):
             step = int(packet["physics_step"])
@@ -271,11 +271,14 @@ def measurements_from_products(
     else:
         rgb_definition = rgb_definition.removesuffix("_noisy")
         stereo_definition = stereo_definition.removesuffix("_noisy")
+        itof_definition = itof_definition.removesuffix("_noisy")
     with _stage(clock, "physical", "polarization"):
         stokes = stokes_from_film(film, CHANNEL_NAMES)
         dolp, aolp = linear_polarization(stokes)
     with _stage(clock, "physical", "itof"):
         taps = itof(depth, albedo)
+        if camera is not None:
+            taps = camera.itof(taps, int(packet["physics_step"]))
     with _stage(clock, "physical", "events"):
         # v2e reads intensity on a 0-255 scale; see EVENT_DN_PER_RADIANCE.
         packet_rows = event_records([np.asarray(frame) * EVENT_DN_PER_RADIANCE], [t_end], events)
@@ -307,7 +310,7 @@ def measurements_from_products(
                 "depth_m": depth,
                 "phase": phase,
                 "decoded_depth_m": phase * ITOF_RANGE_M,
-                "definition": PHYSICAL["itof"],
+                "definition": itof_definition,
             }
         ),
         "events": item(

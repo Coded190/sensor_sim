@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import numpy as np
 
-LAYOUT_VERSION = 2
+LAYOUT_VERSION = 3
 """Raise this when a stored sensor tensor changes meaning. Training refuses demos, and eval
 refuses checkpoints, made with another layout. 1: iToF A/max(A) and a vertical stereo
-baseline. 2 (2026-12-12): iToF log amplitude and the horizontal 18 mm stereo rig."""
+baseline. 2 (2026-12-12): iToF log amplitude and the horizontal 18 mm stereo rig.
+3 (2026-12-12): shot and read noise on the physical iToF taps."""
 
 S0_FLOOR = 1e-4
 AMPLITUDE_FLOOR = 1e-9

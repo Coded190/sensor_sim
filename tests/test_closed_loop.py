@@ -184,9 +184,11 @@ def test_physical_rgb_and_stereo_read_through_the_camera_model():
     assert measured["stereo"]["definition"] == "mitsuba_stereo_pair_noisy"
     assert camera.e_per_unit is not None
     assert not np.array_equal(measured["stereo"]["left_rgb"], products["stereo_left"])
-    # iToF keeps reading the clean depth and albedo.
+    # iToF reads the clean depth and albedo; its own shot and read noise go on the taps.
     clean = _products(packet, distance=np.ones((4, 4)))
-    assert np.array_equal(measured["itof"]["taps"], clean["itof"]["taps"])
+    assert measured["itof"]["definition"] == "visionsim_simulate_measurements_noisy"
+    assert np.array_equal(measured["itof"]["depth_m"], clean["itof"]["depth_m"])
+    assert not np.array_equal(measured["itof"]["taps"], clean["itof"]["taps"])
     assert measured["events"]["packet"].shape[1] == 4
     assert np.linalg.norm(measured["stereo"]["right_origin"] - measured["stereo"]["left_origin"]) == pytest.approx(
         0.018
