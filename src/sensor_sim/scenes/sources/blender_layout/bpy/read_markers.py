@@ -5,7 +5,8 @@ Run with Blender:
     blender --background SETUP.blend --python read_markers.py -- OUT.json
 
 Writes ``OUT.json`` (location, yaw and scale of each marker) and ``OUT.npz``
-(world-space vertices of the ``place_t_base`` arm mesh, used to fit the joints).
+(world-space vertices of the ``place_t_base`` arm mesh, used to fit the joints). The marker is the arm
+mesh itself, or an empty with the arm mesh as its child, as ``place_setup.py`` builds it.
 """
 
 import json
@@ -34,9 +35,15 @@ def main() -> None:
         }
     destination = Path(sys.argv[sys.argv.index("--") + 1])
     arm = bpy.data.objects["place_t_base"]
-    counted = arm.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh()
-    vertices = np.array([arm.matrix_world @ vertex.co for vertex in counted.vertices], dtype=np.float64)
-    arm.to_mesh_clear()
+    parts = [obj for obj in (arm, *arm.children_recursive) if obj.type == "MESH"]
+    if not parts:
+        raise SystemExit("reason=arm_mesh_missing marker=place_t_base")
+    clouds = []
+    for part in parts:
+        evaluated = part.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        clouds.append([part.matrix_world @ vertex.co for vertex in evaluated.to_mesh().vertices])
+        evaluated.to_mesh_clear()
+    vertices = np.array([point for cloud in clouds for point in cloud], dtype=np.float64)
     np.savez_compressed(destination.with_suffix(".npz"), vertices=vertices)
     destination.write_text(json.dumps(out), encoding="utf-8")
     print("event=place_setup_read", flush=True)

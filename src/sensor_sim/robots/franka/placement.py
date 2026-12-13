@@ -483,11 +483,24 @@ def _limits(model: RobotModel) -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(lower), np.asarray(upper)
 
 
-def fit_arm_to_cloud(model: RobotModel, cloud: np.ndarray, base: np.ndarray, *, seed: int = 0) -> dict:
+NATURAL_POSES = (
+    (0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785),
+    (0.0, -0.785, 0.0, -1.7, 0.0, 1.571, -0.785),
+    (0.0, -0.785, 0.0, -1.5, 0.0, 0.8, 0.0),
+)
+"""Untwisted arm poses with the hand down, at two wrist turns, and with the hand forward."""
+
+
+def fit_arm_to_cloud(
+    model: RobotModel, cloud: np.ndarray, base: np.ndarray, *, seed: int = 0, initial: np.ndarray | None = None
+) -> dict:
     """Joints whose visual mesh matches ``cloud``. The base transform is not fitted.
 
     ``solve_hand`` aims the hand at the goal. This fit does not. The returned
     gripper opening is meters, the same unit as the URDF finger joint.
+
+    The global search can settle on a twisted arm with nearly the same surface, so the fit is also
+    refined from ``NATURAL_POSES`` and from ``initial`` (joints that matched before). The best one wins.
     """
     from scipy.optimize import differential_evolution
     from scipy.spatial import cKDTree
@@ -551,23 +564,33 @@ def fit_arm_to_cloud(model: RobotModel, cloud: np.ndarray, base: np.ndarray, *, 
         workers=1,
         updating="immediate",
     )
-    best = np.asarray(result.x, dtype=np.float64)
-    best_forward, best_back, best_gripper = scores(best)
-    step = 0.05
-    for _round in range(12):
-        improved = False
-        for index in range(8):
-            for sign in (-1.0, 1.0):
-                trial = best.copy()
-                trial[index] = float(np.clip(trial[index] + sign * step, lower8[index], upper8[index]))
-                forward, backward, gripper = scores(trial)
-                if forward + backward + gripper + 1e-9 < best_forward + best_back + best_gripper:
-                    best, best_forward, best_back, best_gripper = trial, forward, backward, gripper
-                    improved = True
-        if not improved:
-            step *= 0.5
-        if step < 0.002:
-            break
+
+    def refined(best: np.ndarray) -> tuple[np.ndarray, float, float, float]:
+        best_forward, best_back, best_gripper = scores(best)
+        step = 0.2
+        for _round in range(40):
+            improved = False
+            for index in range(8):
+                for sign in (-1.0, 1.0):
+                    trial = best.copy()
+                    trial[index] = float(np.clip(trial[index] + sign * step, lower8[index], upper8[index]))
+                    forward, backward, gripper = scores(trial)
+                    if forward + backward + gripper + 1e-9 < best_forward + best_back + best_gripper:
+                        best, best_forward, best_back, best_gripper = trial, forward, backward, gripper
+                        improved = True
+            if not improved:
+                step *= 0.5
+            if step < 0.002:
+                break
+        return best, best_forward, best_back, best_gripper
+
+    # Each start is refined before they are compared: a rough natural pose scores worse than a twisted
+    # one that the search has already polished.
+    starts = [np.asarray(result.x, dtype=np.float64), *(np.append(pose, 0.04) for pose in NATURAL_POSES)]
+    if initial is not None:
+        starts.extend(np.append(np.asarray(initial, dtype=np.float64)[:7], finger) for finger in (0.0, 0.04))
+    fits = [refined(np.clip(start, lower8, upper8)) for start in starts]
+    best, best_forward, best_back, best_gripper = min(fits, key=lambda fit: sum(fit[1:]))
     event_line(
         "arm_fit",
         forward_m=best_forward,

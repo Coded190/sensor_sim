@@ -24,6 +24,9 @@ SURFACE_GAP_M = 0.002
 PATH_CLEARANCE_M = 0.15
 BASE_CLEARANCE_M = 1.0
 BASE_RADIUS_M = 0.10
+# The Panda hand is 204 mm wide across the push. Its body stays more than 90 mm above the support.
+HAND_HALF_WIDTH_M = 0.12
+HAND_CLEARANCE_M = (0.09, 0.60)
 T_SIZE_M = np.array([0.012, 0.050, 0.052])
 
 
@@ -32,11 +35,13 @@ def _angle_deg(first: np.ndarray, second: np.ndarray) -> float:
     return float(np.degrees(np.arctan2(cross, float(first @ second))))
 
 
-def _obstacles(raycaster: RoomRaycaster, points: np.ndarray, floor_z: float, ceiling_m: float, support: str) -> set:
+def _obstacles(raycaster: RoomRaycaster, points: np.ndarray, floor_z: float, low_m: float, high_m: float) -> set:
+    """Meshes with a surface between two heights over the support. The support's own mesh counts:
+    the export joins small objects, so a table and the things on it can be one mesh."""
     found = set()
     for x, y in points:
         for hit in raycaster.hits(float(x), float(y)):
-            if floor_z + 0.001 < hit.z < floor_z + ceiling_m and hit.mesh_id != support:
+            if floor_z + low_m < hit.z < floor_z + high_m:
                 found.add(hit.mesh_id)
     return found
 
@@ -94,9 +99,16 @@ def check_scene(record: dict, tee: dict, raycaster: RoomRaycaster) -> dict:
         corridor = np.array(
             [position[:2] + s * (goal[:2] - position[:2]) + o * lateral for s in steps for o in offsets]
         )
-        blocked = _obstacles(raycaster, corridor, support["surface_z_m"], PATH_CLEARANCE_M, support["mesh"])
+        blocked = _obstacles(raycaster, corridor, support["surface_z_m"], 0.001, PATH_CLEARANCE_M)
         if blocked:
             warnings.append("mesh_in_push_path_or_goal meshes=" + ",".join(sorted(blocked)))
+        # The hand starts behind the T and is wider than the T.
+        along = np.arange(-0.15, push_length + 0.05, 0.01)
+        across = np.arange(-HAND_HALF_WIDTH_M, HAND_HALF_WIDTH_M + 1e-9, 0.01)
+        swept = np.array([position[:2] + a * push + o * lateral for a in along for o in across])
+        blocked = _obstacles(raycaster, swept, support["surface_z_m"], *HAND_CLEARANCE_M)
+        if blocked:
+            warnings.append("mesh_in_hand_path meshes=" + ",".join(sorted(blocked)))
     base_surface = surfaces.get("base")
     if base_surface is not None:
         angles = np.linspace(0.0, 2.0 * np.pi, 12, endpoint=False)
@@ -105,9 +117,7 @@ def check_scene(record: dict, tee: dict, raycaster: RoomRaycaster) -> dict:
             for r in (0.0, BASE_RADIUS_M / 2, BASE_RADIUS_M)
             for a in angles
         ]
-        inside = _obstacles(
-            raycaster, np.array(ring), base_surface["surface_z_m"], BASE_CLEARANCE_M, base_surface["mesh"]
-        )
+        inside = _obstacles(raycaster, np.array(ring), base_surface["surface_z_m"], 0.001, BASE_CLEARANCE_M)
         if inside:
             warnings.append("mesh_inside_robot_base meshes=" + ",".join(sorted(inside)))
 

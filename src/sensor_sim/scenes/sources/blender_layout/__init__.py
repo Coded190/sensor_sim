@@ -17,6 +17,7 @@ Blender runs as a subprocess on the scripts in ``bpy/``.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from functools import cache
 from pathlib import Path
@@ -42,7 +43,8 @@ def _check_blender(binary: Path) -> None:
 def _blender(*args: str) -> None:
     binary = blender_bin()
     _check_blender(binary)
-    subprocess.run([str(binary), "--background", *args], check=True)
+    # Without the exit code a failed script looks like success, and the caller reads an older run's files.
+    subprocess.run([str(binary), "--background", "--python-exit-code", "1", *args], check=True)
 
 
 def build_setup(scene: str) -> Path:
@@ -65,14 +67,14 @@ def build_setup(scene: str) -> Path:
     base = base_matrix(record["base_position_m"], record["base_yaw_rad"])
     joints = np.asarray(record["joints_rad"], dtype=np.float64)
     goal = np.asarray(record["goal_position_m"], dtype=np.float64)
+    # The T starts at the goal yaw. A new room has no T position yet, so its T starts above the goal.
+    start = np.asarray(record.get("t_position_m", goal + np.array([0.0, 0.0, 0.01])), dtype=np.float64)
     arm = mesh_dir / "arm.obj"
     tee = mesh_dir / "tee.obj"
     write_obj(arm, arm_triangles(model, joints, base, 0.04, scale=float(record.get("arm_scale", 1.0))))
     write_obj(
         tee,
-        t_triangles(
-            goal + np.array([0.0, 0.0, 0.01]), float(record["goal_yaw_rad"]), scale=float(record.get("t_scale", 1.0))
-        ),
+        t_triangles(start, float(record["goal_yaw_rad"]), scale=float(record.get("t_scale", 1.0))),
     )
     out = folder / "setup.blend"
     manifest = {
@@ -80,7 +82,7 @@ def build_setup(scene: str) -> Path:
         "base_yaw": record["base_yaw_rad"],
         "goal": record["goal_position_m"],
         "goal_yaw": record["goal_yaw_rad"],
-        "tee": (goal + np.array([0.0, 0.0, 0.01])).tolist(),
+        "tee": start.tolist(),
         "arm_scale": float(record.get("arm_scale", 1.0)),
         "t_scale": float(record.get("t_scale", 1.0)),
         "arm_obj": arm.name,  # paths are relative to the manifest, so it works in any checkout
@@ -170,7 +172,7 @@ def _apply(record: dict, empties: dict, model, cloud: np.ndarray, base_matrix, f
     distance = float(np.linalg.norm(np.asarray(goal["location"][:2]) - np.asarray(base["location"][:2])))
     record["distance_m"] = distance
     pose = base_matrix(base["location"], float(base["yaw"]))
-    fitted = fit_arm_to_cloud(model, cloud, pose)
+    fitted = fit_arm_to_cloud(model, cloud, pose, initial=record.get("joints_rad"))
     record["joints_rad"] = fitted["joints"].tolist()
     record["gripper_m"] = fitted["finger_m"]
     record["joints_source"] = "fit_place_t_base"
@@ -192,6 +194,8 @@ def export_bundle(scene: str) -> Path:
     """Write ``<data>/scenes/<scene>/bundle`` from ``setup.blend``, or from ``room.blend`` without one."""
     from sensor_sim.errors import ClosedLoopError
     from sensor_sim.scenes.bundle import require_bundle, write_bundle
+    from sensor_sim.scenes.placement import load_placement, placement_path, write_placement
+    from sensor_sim.scenes.support import snap_placement
     from sensor_sim.sensors.mitsuba.build import require_reuse_graph
 
     blend = scene_root(scene) / "setup.blend"
@@ -201,7 +205,8 @@ def export_bundle(scene: str) -> Path:
         event_line("scene_bundle_missing", scene=scene, path=str(blend))
         raise FileNotFoundError(f"reason=scene_bundle_missing path={blend}")
     extracted = cache_root() / "blender_extract" / scene
-    extracted.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(extracted, ignore_errors=True)
+    extracted.mkdir(parents=True)
     _blender("--python", str(BPY / "export_bundle.py"), "--", str(blend), str(extracted))
     if not (extracted / "extracted.json").is_file():
         event_line("scene_bundle_missing", scene=scene, path=str(extracted), detail="blend_extract_failed")
@@ -221,6 +226,9 @@ def export_bundle(scene: str) -> Path:
     path = write_bundle(data_root(), scene, meshes, normals)
     require_bundle(data_root(), scene)
     event_line("bundle_ready", scene=scene, path=str(path), meshes=len(meshes))
+    if placement_path(scene).is_file():
+        # Mesh ids change with the geometry, and the placement names the mesh under the T.
+        write_placement(scene, snap_placement(scene, load_placement(scene)))
     return path.parent
 
 

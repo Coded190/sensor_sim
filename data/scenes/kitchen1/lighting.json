@@ -1,6 +1,6 @@
 {
   "_doc": "Written by `sensor-sim scenes light`; see src/sensor_sim/scenes/lighting.py.",
-  "environment_radiance": 0.754366,
+  "environment_radiance": 0.754264,
   "panels": [
     {
       "center_m": [
@@ -12,7 +12,7 @@
         1.0,
         1.0
       ],
-      "radiance": 3.854589
+      "radiance": 3.84617
     }
   ],
   "ceiling_z_m": 1.681628,
@@ -28,27 +28,27 @@
         "before": {
           "mean": 0.1193,
           "p50": 0.1125,
-          "p99": 0.2142,
+          "p99": 0.2143,
           "above_1_frac": 0.0
         },
         "after": {
           "mean": 0.3,
-          "p50": 0.3318,
-          "p99": 0.3671,
+          "p50": 0.3317,
+          "p99": 0.3672,
           "above_1_frac": 0.0
         }
       },
       "over": {
         "before": {
-          "mean": 0.1477,
-          "p50": 0.1337,
-          "p99": 0.3206,
+          "mean": 0.1634,
+          "p50": 0.1453,
+          "p99": 0.321,
           "above_1_frac": 0.0021
         },
         "after": {
-          "mean": 0.1975,
-          "p50": 0.1882,
-          "p99": 0.3547,
+          "mean": 0.212,
+          "p50": 0.207,
+          "p99": 0.3551,
           "above_1_frac": 0.0
         }
       }

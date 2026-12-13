@@ -46,8 +46,7 @@ def test_kitchen1_keeps_the_room_matte_and_blends_copper_into_the_t():
     assert materials["tee"]["type"] == "blendbsdf"
     assert materials["tee"]["bsdf_1"] == {"type": "conductor", "material": "Cu"}
     assert materials["shapes"] == {}
-    # The bundle's vertex normals are wrong: they blacken the ceiling that the copper T mirrors.
-    assert materials["room_face_normals"] is True
+    assert materials["room_face_normals"] is False  # the bundle has true normals
 
 
 def test_overrides_keep_the_reflectance_and_flat_shade_the_room():
@@ -141,4 +140,6 @@ def test_kitchen1_room_lights_the_top_of_the_t():
     assert np.isfinite(image).all()
     stokes = stokes_from_film(image, CHANNEL_NAMES)
     mean = {name: float(value.mean()) for name, value in stokes.items()}
-    assert np.hypot(mean["s1"], mean["s2"]) / mean["s0"] > 0.01  # 0.021 measured; exactly 0 with the bundle normals
+    assert (
+        np.hypot(mean["s1"], mean["s2"]) / mean["s0"] > 0.01
+    )  # 0.021 measured; exactly 0 with the placeholder normals of old bundles

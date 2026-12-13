@@ -43,13 +43,13 @@
   "support_snap": {
     "t_position_m": {
       "surface_z_m": 0.002289,
-      "mesh": "mesh_27",
-      "moved_m": -0.01797582398964219
+      "mesh": "mesh_28",
+      "moved_m": 0.0
     },
     "goal_position_m": {
       "surface_z_m": 0.002289,
-      "mesh": "mesh_27",
-      "moved_m": 0.0011835377304429545
+      "mesh": "mesh_28",
+      "moved_m": 0.0
     }
   }
 }

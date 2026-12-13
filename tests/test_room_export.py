@@ -8,10 +8,19 @@ import subprocess
 import numpy as np
 import pytest
 
+from sensor_sim.errors import ClosedLoopError
 from sensor_sim.paths import blender_bin, data_root
+from sensor_sim.robots.franka.control import hand_pose, panda_model
+from sensor_sim.robots.franka.placement import base_matrix
 from sensor_sim.scenes.bundle import bundle_dir, write_bundle, write_triangle_ply
-from sensor_sim.scenes.sources.blender_layout import BPY
+from sensor_sim.scenes.check import check_room, check_scene
+from sensor_sim.scenes.placement import load_placement
+from sensor_sim.scenes.sources.blender_layout import BPY, _blender
+from sensor_sim.scenes.support import RoomRaycaster
 from sensor_sim.sensors.mitsuba.scene_dict import bsdf_dict
+from sensor_sim.sim.start_pose import VIEW_ABOVE_M, VIEW_BEHIND_M, solve_hand, view_joints
+from sensor_sim.tasks.place_t.expert import pinch_world
+from sensor_sim.tasks.place_t.geometry import stem_axis_world
 
 
 def _read_ply(path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -64,8 +73,12 @@ def test_a_bundle_keeps_given_normals_is_two_sided_and_removes_old_meshes(tmp_pa
     assert bsdf_dict({**material, "two_sided": False}, manifest.parent)["type"] == "diffuse"
 
 
-@pytest.mark.parametrize("scene", ["diningroom", "ultramodern"])
-def test_the_tracked_rooms_have_true_normals(scene):
+@pytest.mark.parametrize("scene", ["kitchen1", "diningroom", "ultramodern"])
+def test_the_tracked_rooms_have_true_normals_and_a_clear_layout(scene):
+    report = check_room(scene)
+    assert report["passed"] and not report["warnings"], report
+    support = load_placement(scene)["support_snap"]["t_position_m"]["mesh"]
+    assert support == report["measured"]["surfaces"]["t"]["mesh"]  # mesh ids change at every export
     meshes = sorted((bundle_dir(data_root(), scene) / "geometry").glob("*.ply"))
     assert meshes
     for path in meshes:
@@ -92,7 +105,9 @@ def cube(name, x, scale=(1, 1, 1)):
 for i in range(45):
     cube(f"small_{i}", 2 * i)
 cube("mirrored", -2, (-1, 1, 1))
-cube("place_t_base", -4)
+base = cube("place_t_base", -4)
+preview = cube("arm", -4)  # scenes build parents the previews to the markers
+preview.parent = base
 cube("hidden_cube", -6).hide_set(True)
 bpy.ops.mesh.primitive_uv_sphere_add(segments=160, ring_count=80, location=(-10, 0, 0))
 bpy.context.object.name = "detailed"
@@ -114,3 +129,67 @@ bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
         assert _wrong_share(vertices, normals, triangles) == 0.0
         faces += len(triangles)
     assert 46 * 12 + 2500 < faces <= 46 * 12 + 5000  # the sphere was simplified from 25 280 triangles
+
+
+@pytest.mark.blender
+def test_a_failed_blender_script_is_an_error(tmp_path):
+    script = tmp_path / "fail.py"
+    script.write_text("raise RuntimeError('broken')\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        _blender("--python", str(script))
+
+
+def _box(center, size) -> dict:
+    low, high = np.asarray(center) - np.asarray(size) / 2, np.asarray(center) + np.asarray(size) / 2
+    corners = np.array(
+        [[(low, high)[i][0], (low, high)[j][1], (low, high)[k][2]] for i in (0, 1) for j in (0, 1) for k in (0, 1)]
+    )
+    quads = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    return {"vertices": corners, "faces": [[a, b, c] for a, b, c, _ in quads] + [[a, c, d] for a, _, c, d in quads]}
+
+
+@pytest.mark.parametrize(
+    ("side_m", "height_m", "blocked"), [(0.10, 0.16, True), (0.30, 0.16, False), (0.10, 0.05, False)]
+)
+def test_the_check_finds_what_the_hand_would_hit_even_in_the_table_mesh(side_m, height_m, blocked):
+    table = _box([0.5, 0.0, -0.05], [2.0, 2.0, 0.1])
+    item = _box([0.5, side_m, height_m / 2], [0.06, 0.06, height_m])
+    joined = {
+        "id": "joined",
+        "vertices": np.concatenate([table["vertices"], item["vertices"]]),
+        "faces": table["faces"] + [[index + 8 for index in face] for face in item["faces"]],
+    }
+    record = {
+        "base_position_m": [0.0, 0.0, 0.0],
+        "base_yaw_rad": 0.0,
+        "t_position_m": [0.45, 0.0, 0.006],
+        "goal_position_m": [0.65, 0.0, 0.006],
+        "goal_yaw_rad": 0.0,
+        "goal_outline_surface_z_m": 0.0,
+    }
+    tee = {"vertices": [[0.0, 0.0, -0.006], [0.0, 0.0, 0.006]], "yaw": 0.0}
+    warnings = check_scene(record, tee, RoomRaycaster([joined]))["warnings"]
+    assert ("mesh_in_hand_path meshes=joined" in warnings) == blocked
+
+
+def _room_start(scene):
+    record = load_placement(scene)
+    base = base_matrix(record["base_position_m"], record["base_yaw_rad"])
+    return record, base, (np.array(record["t_position_m"]), float(record["goal_yaw_rad"]))
+
+
+@pytest.mark.parametrize("scene", ["kitchen1", "diningroom", "ultramodern"])
+def test_every_room_has_a_start_pose_behind_the_t(scene):
+    record, base, tee = _room_start(scene)
+    view_joints(panda_model(), np.array(record["joints_rad"]), base, *tee)
+
+
+def test_a_twisted_arm_falls_back_to_a_natural_pose():
+    record, base, (position, yaw) = _room_start("diningroom")
+    pinch = position - np.append(stem_axis_world(yaw) * VIEW_BEHIND_M, -VIEW_ABOVE_M)
+    twisted = np.array([-0.0437, -0.7010, -0.0879, -1.4172, 1.7841, 0.3962, 2.2010])  # fitted to the blend's arm
+    with pytest.raises(ClosedLoopError):
+        solve_hand(panda_model(), twisted, base, pinch, yaw)
+    solved = view_joints(panda_model(), twisted, base, position, yaw)
+    assert abs(solved[4]) < 0.5
+    assert np.linalg.norm(pinch_world(hand_pose(panda_model(), solved, base)) - pinch) < 1e-3

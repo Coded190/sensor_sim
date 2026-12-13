@@ -4442,7 +4442,7 @@
           1.0
         ]
       ],
-      "visible": true,
+      "visible": false,
       "dynamic_role": "t"
     },
     {
@@ -4502,7 +4502,7 @@
           1.0
         ]
       ],
-      "visible": true,
+      "visible": false,
       "dynamic_role": "panda_hand"
     }
   ],

@@ -59,7 +59,7 @@ The grid is 3 policies × 8 conditions × 2 sensor versions = 48 cells, in kitch
 - **Eval.** 30 episodes per cell in synchronous mode. In our three 31 250-step tests, coverage differences per start pose between two policies had a standard deviation of 0.46–0.61. That gives a 95 % half-width of about 33 points with 10 episodes, 19 with 30 and 15 with 50. Eval seeds are offset by 10 000 from collect seeds.
 - **Success.** The T covers at least 80 % of the goal outline at the last step.
 - **Rendering.** Every wrist camera renders a 256 × 256 film, box-averaged to the 128 × 128 policy input. The film was 512 until 2026-12-12; it was halved to save render time.
-- **Scene.** The room is matte (bundle materials). The T is half diffuse orange, half smooth copper. Each room has a calibrated area light (`docs/sensors.md`, Lighting). The preliminary grid was rendered with wrong room normals: the ceiling was black, and physical polarization reached only the T's front face. The scene was fixed afterwards (`docs/sensors.md`, open issue 1), so results from the fixed scene must not be mixed with this grid.
+- **Scene.** The room is matte (bundle materials). The T is half diffuse orange, half smooth copper. Each room has a calibrated area light (`docs/sensors.md`, Lighting). Grids before commit b6fea36 (2026-12-12) were rendered with wrong room normals: the ceiling was black, and physical polarization reached only the T's front face (`docs/sensors.md`, open issue 1). They were stopped, and their results must not be mixed with later ones.
 
 ## Studies that answer the research questions
 

@@ -27,6 +27,15 @@ MAX_WRONG_NORMALS = 0.02
 MAX_MESHES = 39
 
 
+def _is_marker(obj) -> bool:
+    """A ``place_t_`` marker or anything parented to one, such as the arm and T previews."""
+    while obj is not None:
+        if obj.name.startswith(MARKER_PREFIX):
+            return True
+        obj = obj.parent
+    return False
+
+
 def _world_mesh(obj) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
     """World-space vertices, normals and triangles. Corners that share a position and a normal share a vertex."""
     evaluated = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
@@ -112,8 +121,9 @@ def main() -> None:
     for obj in list(bpy.data.objects):
         if obj.type not in SURFACES:
             continue
-        if obj.name.startswith(MARKER_PREFIX) or obj.hide_render or not obj.visible_get():
-            print(f"event=object_omitted name={obj.name!r} hidden={int(not obj.visible_get())}", flush=True)
+        marker, hidden = _is_marker(obj), obj.hide_render or not obj.visible_get()
+        if marker or hidden:
+            print(f"event=object_omitted name={obj.name!r} marker={int(marker)} hidden={int(hidden)}", flush=True)
             continue
         item = _world_mesh(obj)
         if item is None:
@@ -125,6 +135,15 @@ def main() -> None:
         meshes.append(
             {"name": obj.name, "vertices": vertices, "normals": normals, "faces": faces, "source_faces": source_faces}
         )
+    if not meshes:
+        raise SystemExit(f"reason=no_visible_meshes blend={blend}")
+    # A curve's own mesh counts as an instance of itself, and it is exported above.
+    instances = sum(
+        item.is_instance and item.parent.name != item.object.name
+        for item in bpy.context.evaluated_depsgraph_get().object_instances
+    )
+    if instances:
+        print(f"event=instances_not_exported count={instances}", flush=True)
     meshes.sort(key=lambda item: -item["source_faces"])
     if len(meshes) > MAX_MESHES:
         meshes = [*meshes[:MAX_MESHES], _joined(meshes[MAX_MESHES:])]

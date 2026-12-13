@@ -11,6 +11,7 @@ from __future__ import annotations
 import numpy as np
 
 from sensor_sim.errors import ClosedLoopError
+from sensor_sim.utils.events import event_line
 
 # Pinch point relative to the T's origin: behind it along the stem axis, and
 # above it. Projected through the wrist camera in kitchen1, every T start within
@@ -50,13 +51,29 @@ def solve_hand(model, joints: np.ndarray, base: np.ndarray, pinch: np.ndarray, y
 
 
 def view_joints(model, joints: np.ndarray, base: np.ndarray, t_position: np.ndarray, t_yaw: float) -> np.ndarray:
-    """The view pose for a T at ``t_position`` with yaw ``t_yaw``, solved from ``joints``."""
+    """The view pose for a T at ``t_position`` with yaw ``t_yaw``, solved from ``joints``.
+
+    A Blender arm can be matched with a twisted wrist, and the solver then stops at a joint limit.
+    It falls back to ``NATURAL_POSES``, so the recorded pose only has to be close in the usual case.
+    """
+    from sensor_sim.robots.franka.placement import NATURAL_POSES
     from sensor_sim.tasks.place_t.geometry import stem_axis_world
 
     pinch = np.asarray(t_position, dtype=np.float64).reshape(3).copy()
     pinch[:2] -= np.asarray(stem_axis_world(float(t_yaw)), dtype=np.float64) * VIEW_BEHIND_M
     pinch[2] += VIEW_ABOVE_M
-    return solve_hand(model, joints, base, pinch, float(t_yaw))
+    try:
+        return solve_hand(model, joints, base, pinch, float(t_yaw))
+    except ClosedLoopError as error:
+        recorded_error = error
+    for index, pose in enumerate(NATURAL_POSES):
+        try:
+            solved = solve_hand(model, np.asarray(pose), base, pinch, float(t_yaw))
+        except ClosedLoopError:
+            continue
+        event_line("start_pose_from_natural", pose=index)
+        return solved
+    raise recorded_error
 
 
 def jittered_joints(model, joints: np.ndarray, base: np.ndarray, seed: int, xyz_m: float, yaw_rad: float) -> np.ndarray:

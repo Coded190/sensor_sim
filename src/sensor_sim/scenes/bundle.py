@@ -123,7 +123,7 @@ def write_bundle(
                 "parent_path": "/World",
                 "local_transform": _eye(),
                 "world_transform": _eye(),
-                "visible": True,
+                "visible": role == "room",  # the arm and T entries are stubs; the loop renders its own
                 "dynamic_role": role,
             }
         )

@@ -1,6 +1,6 @@
 # Scene setup for place_t
 
-kitchen1 was placed by hand in its setup blend and is the template for the other rooms. `sensor-sim scenes check` measures a room against it and writes `scene_checks/scenes.json` under the output root. `sensor-sim scenes snap` rests the T and the goal on the room surface under them; `scenes read` does the same after it reads the blend markers.
+kitchen1 was placed by hand in its setup blend and is the template for the other rooms. `sensor-sim scenes check` measures a room against it and writes `scene_checks/scenes.json` under the output root. `sensor-sim scenes snap` rests the T and the goal on the room surface under them; `scenes read` does the same after it reads the blend markers, and `scenes export` after it writes the bundle.
 
 ## Template: kitchen1
 
@@ -8,7 +8,7 @@ These values were measured from `data/scenes/kitchen1/placement.json` and the bu
 
 | Quantity | Value |
 |---|---|
-| Robot base | On the counter top (mesh_27, z = 2.3 mm); robot forward is world +y |
+| Robot base | On the counter top (mesh_28, z = 2.3 mm); robot forward is world +y |
 | T start | 0.512 m in front of the base and 5.1 cm to its left |
 | Goal | 0.175 m beyond the T; the push runs 8.6° off the robot's forward axis |
 | T orientation | The crossbar faces the robot and the stem points at the goal, 3.2° off the push line |
@@ -28,35 +28,32 @@ It warns on everything else. A warning does not fail the check, but it means the
 
 - The base, T or goal is more than 2 mm off the surface under it, or there is no surface under it.
 - A room mesh is in the robot base (0.10 m radius, up to 1 m high), in the push corridor (±30 mm, up to 0.15 m high) or on the goal.
+- A room mesh is in the hand's path (`mesh_in_hand_path`): ±0.12 m around the push line, 0.09 to 0.60 m above the support, from 0.15 m behind the T to 0.05 m past the goal. The hand is about 0.2 m wide.
 - A mesh has the size of the T: a T was baked into the room.
 - A box mesh (24 vertices or fewer) encloses the base, T and goal.
 - The room has no `goal_outline_surface_z_m`, so no outline is drawn.
 
+The obstacle checks also look inside the mesh that holds the support surface, because the export joins small objects into one mesh.
+
 ## Room export
 
-`sensor-sim scenes export --scenes <room>` writes the bundle from `setup.blend`, or from `room.blend` without one. Then run `scenes snap`, `scenes light` and `scenes check` for the room.
+`sensor-sim scenes export --scenes <room>` writes the bundle from `setup.blend`, or from `room.blend` without one, and rests the T and goal on the new meshes. Then run `scenes light` and `scenes check` for the room. Mesh ids can change with every export, so check the ids in `materials.json`.
 
-The exporter was rewritten on 2026-12-12. Every room exported before that has these faults:
+The exporter was rewritten on 2026-12-12. Every room exported before that had these faults:
 
 - Every vertex normal was a placeholder, straight up. Ceilings rendered black, and walls were shaded like floors.
 - Only the 40 objects with the most triangles were kept, so the diningroom lost its walls and its table top.
 - Large objects kept 2000 triangles and lost the others, which left holes.
 - Hidden objects were exported, such as the 2 m default cube in the ultramodern room.
 
-The exporter now writes Blender's own shading normals, skips hidden objects and `place_t_` markers, joins small objects into one mesh, and simplifies large ones only as far as their surface area (3 %) and normals survive. Room surfaces are two-sided. `tests/test_room_export.py` checks this.
+The exporter now writes Blender's own shading normals, skips hidden objects, the `place_t_` markers and the arm and T previews under them, joins small objects into one mesh, and simplifies large ones only as far as their surface area (3 %) and normals survive. Room surfaces are two-sided. All room surfaces still get one gray matte material; Blender's colors are not exported. `tests/test_room_export.py` checks the exporter and the three tracked rooms.
 
-kitchen1 still has the old bundle, because a grid was running on it. `room_face_normals` in its `materials.json` corrects the normals. In the robot camera's view, the old bundle and a complete export differ by a tenth of the render noise (21 poses). Export it again after that grid, and then set `room_face_normals` to false.
+## Rooms
 
-## Other rooms
+All three rooms were exported with the new exporter, snapped and lit by 2026-12-13, and pass `scenes check` without warnings. In each one the scripted expert pushed the T to the goal in Isaac Sim from two seeded starts (2 of 2 each, coverage 0.905 to 0.912 at the end).
 
-Both rooms were exported again, snapped and lit on 2026-12-12. Their surfaces, T height, goal outline and lights are now right. Neither room has run in Isaac since.
+- **kitchen1.** The placement did not change. The old bundle with `room_face_normals` and the new one give the same RGB within a tenth of the render noise (21 poses), and the two Isaac episodes end with the same coverage and length. `room_face_normals` is off now, because the normals are right.
+- **diningroom.** The T and the goal were turned by 67.3°, so the crossbar faces the robot. The arm in the blend has a twisted wrist that cannot reach the start pose, so the start pose is solved from an untwisted arm (`sim/start_pose.py`).
+- **ultramodern.** The T and the goal were turned by 171.8°. The ball (0.53 m) and the dragon (0.17 m) were moved along the table, out of the hand's path. The T starts only 0.41 m from the base, so the start pose has joint 4 at its limit. The room is nearly closed, so little of the environment light enters and renders are noisier than in the other rooms.
 
-### diningroom
-
-- **Open: the T is rotated 67°** from the template, so `scenes check` fails. The robot would not push the back of the crossbar.
-
-### ultramodern
-
-- **Open: the T is turned 172°**, so `scenes check` fails. The robot would push the tip of the stem.
-- **Open: the ball and the dragon on the table stand next to the push path.** The nearest is 30 mm from the push line, and the hand is about 200 mm wide, so it would pass through them.
-- The room is nearly closed, so little of the environment light enters and renders are noisier than in the other rooms.
+The changes to the diningroom and ultramodern rooms are in their `setup.blend`. The `.blend` files are not in git.
