@@ -14,15 +14,16 @@ VENV="${SENSOR_SIM_ISAAC_VENV:-$ROOT/.venv-isaac}"
 PYTHON="$VENV/bin/python"
 CONSTRAINTS="$ROOT/scripts/setup/isaac-constraints.txt"
 export OMNI_KIT_ACCEPT_EULA="${OMNI_KIT_ACCEPT_EULA:-YES}"
+# A Python that uv downloaded names clang as its compiler; packages built from source would use it.
+export CC="${CC:-gcc}" CXX="${CXX:-g++}"
 
 [[ -x "$PYTHON" ]] || uv venv --python 3.11 "$VENV"
-# Isaac Lab 2.3 expects torch 2.7 built for CUDA 12.8 (which also covers Blackwell, sm_120).
-uv pip install --python "$PYTHON" -c "$CONSTRAINTS" \
-  --index-url https://download.pytorch.org/whl/cu128 'torch==2.7.0' 'torchvision==0.22.0'
-uv pip install --python "$PYTHON" -c "$CONSTRAINTS" --index-strategy unsafe-best-match \
-  --extra-index-url https://pypi.nvidia.com --extra-index-url https://download.pytorch.org/whl/cu128 \
-  'isaacsim[all]==5.1.0' 'isaaclab==2.3.0' 'mitsuba==3.9.1' 'drjit==1.5.0' pyyaml
-uv pip install --python "$PYTHON" -c "$CONSTRAINTS" -e "$ROOT/third_party/visionsim"
+# Install the lab venv's exact package list without resolving it: Isaac's metadata pins other versions of
+# some packages (typing-extensions, websockets) than the venv that worked, so no resolver accepts the list.
+# It has torch 2.7 for CUDA 12.8, which Isaac Lab 2.3 expects and which also covers Blackwell (sm_120).
+uv pip install --python "$PYTHON" --no-deps -r "$CONSTRAINTS" -e "$ROOT/third_party/visionsim" \
+  --build-constraints "$ROOT/scripts/setup/isaac-build-constraints.txt" --index-strategy unsafe-best-match \
+  --extra-index-url https://pypi.nvidia.com --extra-index-url https://download.pytorch.org/whl/cu128
 
 SENSOR_SIM_ISAAC_VENV="$VENV" bash "$ROOT/scripts/setup/build_mitsuba_py311.sh"
 SENSOR_SIM_ISAAC_VENV="$VENV" "$ROOT/scripts/with_isaac.sh" -c \

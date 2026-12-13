@@ -22,6 +22,8 @@ if ! grep -q "m_reuse_graph" "$SRC/include/mitsuba/render/integrator.h"; then
   exit 1
 fi
 mkdir -p "$WHEELS"
+# A Python that uv downloaded names clang as its compiler, and scikit-build-core would use it.
+export CC="${CC:-gcc}" CXX="${CXX:-g++}"
 # Reuses $SRC/build/cp311-cp311-linux_x86_64, so a rebuild is incremental.
 uv build --wheel --python "$PYTHON" -o "$WHEELS" "$SRC"
 WHEEL="$(ls -t "$WHEELS"/mitsuba-*-cp311-*.whl | head -1)"

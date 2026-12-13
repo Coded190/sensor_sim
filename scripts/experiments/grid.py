@@ -40,7 +40,10 @@ are. ``grid/driver.lock`` stops a second driver, also one on another machine, fr
 Resumable: a job is skipped when its output exists (collect_summary.json with
 every episode kept; a checkpoint's final/metrics.json with this run's step count,
 newer than the demos; an eval file newer than its checkpoint with this run's
-episode count). Rerun the same command after an interruption. Logs:
+episode count). Rerun the same command after an interruption. Ctrl-C or SIGTERM
+stops the jobs with the driver. To change the driver's limits without losing
+work, stop only the driver with SIGKILL and start it again: the new one takes
+over the jobs that still run. Logs:
 ``<run>/grid/logs/<job>.log``. State and timings: ``<run>/grid/state.json``.
 """
 
@@ -57,6 +60,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from itertools import product
 from pathlib import Path
@@ -155,7 +159,7 @@ class Job:
     status: str = "pending"  # pending | running | done | failed | skipped
     attempts: int = 0
     gpu: int | None = None
-    process: subprocess.Popen | None = None
+    process: subprocess.Popen | AdoptedProcess | None = None
     started: float = 0.0
     peak_gpu_mib: float = 0.0
     peak_ram_mib: float = 0.0
@@ -241,6 +245,61 @@ def available_ram_mib() -> float:
         if line.startswith("MemAvailable:"):
             return float(line.split()[1]) / 1024
     return float("inf")
+
+
+class AdoptedProcess:
+    """A job that an earlier driver started. Offers the part of ``subprocess.Popen`` the driver uses.
+
+    Only a parent can read an exit code, so the job's output decides: 0 if ``finished()``, else a
+    signal, which makes the driver retry the job.
+    """
+
+    def __init__(self, pid: int, finished: Callable[[], bool]) -> None:
+        self.pid = pid
+        self.returncode: int | None = None
+        self.finished = finished
+        self.start = process_start(pid)
+
+    def poll(self) -> int | None:
+        # A new process may reuse the id, but not with the same start time.
+        if self.returncode is None and (self.start is None or process_start(self.pid) != self.start):
+            self.returncode = 0 if self.finished() else -signal.SIGKILL
+        return self.returncode
+
+    def wait(self) -> int:
+        while self.poll() is None:
+            time.sleep(0.2)
+        assert self.returncode is not None
+        return self.returncode
+
+
+def process_start(pid: int) -> float | None:
+    """Start of a live process in seconds after boot; None if it ended."""
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    except OSError:
+        return None
+    return None if fields[0] in "ZX" else int(fields[19]) / os.sysconf("SC_CLK_TCK")
+
+
+def job_processes() -> list[tuple[int, list[str], int]]:
+    """(pid, command line, GPU index) of this user's process group leaders that see exactly one GPU."""
+    out = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        try:
+            if entry.stat().st_uid != os.getuid() or os.getpgid(pid) != pid:
+                continue
+            argv = (entry / "cmdline").read_bytes().decode(errors="replace").split("\0")[:-1]
+            env = (entry / "environ").read_bytes().decode(errors="replace").split("\0")
+        except OSError:
+            continue
+        gpu = next((item.split("=", 1)[1] for item in env if item.startswith("CUDA_VISIBLE_DEVICES=")), "")
+        if gpu.isdigit():
+            out.append((pid, argv, int(gpu)))
+    return out
 
 
 # ---------------------------------------------------------------- the job list
@@ -628,6 +687,27 @@ class Grid:
         )
         self.save()
 
+    def adopt(self) -> None:
+        """Take over jobs of this run folder that outlived the driver that started them."""
+        processes = job_processes()
+        for job in self.jobs.values():
+            if job.status != "pending":
+                continue
+            # Compare the arguments, not the program: collect and eval replace themselves with Isaac's Python.
+            arguments = job.argv[1:]
+            found = next((p for p in processes if p[1][-len(arguments) :] == arguments), None)
+            if found is None:
+                if self.is_done(job):  # it ended after the job list was made
+                    job.status = "done"
+                continue
+            pid, _, gpu = found
+            job.process = AdoptedProcess(pid, lambda job=job: self.is_done(job))
+            uptime = float(Path("/proc/uptime").read_text().split()[0])
+            job.started = time.time() - uptime + (job.process.start or uptime)
+            job.status, job.gpu, job.attempts, job.peers_at_start = "running", gpu, 1, 1
+            job.reserved_gpu_mib = self.need_gpu(job)
+            print(f"event=grid_adopt job={job.name} pid={pid} gpu={gpu}", flush=True)
+
     def sample(self) -> None:
         usage = gpu_process_mib()
         for job in self.running():
@@ -829,6 +909,7 @@ class Grid:
         self.lock()
         signal.signal(signal.SIGINT, self.stop_all)
         signal.signal(signal.SIGTERM, self.stop_all)
+        self.adopt()
         counts = {s: sum(j.status == s for j in self.jobs.values()) for s in ("pending", "done", "skipped")}
         print(
             f"event=grid_plan run_dir={self.run_dir} jobs={len(self.jobs)} {counts} freeze_vision={int(self.freeze_vision)}"
@@ -872,7 +953,7 @@ class Grid:
         return 0
 
 
-def terminate(processes: list[subprocess.Popen], grace_s: float = STOP_GRACE_S) -> None:
+def terminate(processes: Sequence[subprocess.Popen | AdoptedProcess], grace_s: float = STOP_GRACE_S) -> None:
     """Stop each job's process group: SIGTERM, then SIGKILL for what is left after ``grace_s``.
 
     Isaac ignores SIGTERM. A collect that outlived the driver would write into

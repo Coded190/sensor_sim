@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import shutil
 import time
 from contextlib import closing
+from hashlib import sha256
+from pathlib import Path
 
 import numpy as np
 
-from sensor_sim.config import ExperimentConfig
+from sensor_sim.config import ExperimentConfig, to_dict
 from sensor_sim.envs.closed_loop import collect_episode
 from sensor_sim.envs.factory import make_env, make_sensor_session, make_task
 from sensor_sim.envs.timing import CONTROL_TICKS, chunk_budget_s, policy_budget_s, realtime_chunk_ok, realtime_replan_ok
@@ -82,6 +85,47 @@ def completion_step(rows: list[dict], task, pose: dict) -> int | None:
     return None
 
 
+class PartialDemos:
+    """Finished attempts of a collect that has not ended, so a renderer crash costs one episode and not all of them.
+
+    An episode depends only on its seed and the config: seeds 5 and 12 gave the same completion step and
+    coverage in a fresh process as in a long collect. The folder name holds a hash of the settings, so
+    attempts made with other settings are never reused.
+    """
+
+    def __init__(self, config: ExperimentConfig, folder: Path) -> None:
+        settings = to_dict(config)
+        for key in ("name", "train", "eval"):
+            settings.pop(key, None)
+        for key in ("episodes", "max_attempts"):
+            settings["collect"].pop(key)
+        text = json.dumps([LAYOUT_VERSION, settings], sort_keys=True, default=str)
+        self.folder = folder / sha256(text.encode()).hexdigest()[:16]
+
+    def load(self, attempt: int) -> tuple[dict, list[dict], dict | None] | None:
+        """The summary entry, rows and images (``None`` for a dropped episode), or ``None`` if not finished."""
+        record = self.folder / f"{attempt:04d}.json"
+        if not record.is_file():
+            return None
+        saved = json.loads(record.read_text(encoding="utf-8"))
+        if saved["entry"]["episode"] is None:
+            return saved["entry"], [], None
+        with np.load(record.with_suffix(".npz")) as arrays:
+            return saved["entry"], saved["rows"], {key: arrays[key] for key in arrays.files}
+
+    def save(self, attempt: int, entry: dict, rows: list[dict], images: dict) -> None:
+        record = self.folder / f"{attempt:04d}.json"
+        kept = entry["episode"] is not None
+        if kept:
+            with atomic_path(record.with_suffix(".npz")) as partial:
+                np.savez(partial, **images)
+        # Written last: the record marks the attempt as complete.
+        write_json(record, {"entry": entry, "rows": rows if kept else []})
+
+    def clear(self) -> None:
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+
 def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBackend, session: SensorSession) -> None:
     """Collect until ``collect.episodes`` episodes are kept; with ``require_success`` failures are dropped."""
     folder = run.heldout(scene) if config.collect.split == "heldout" else run.episodes(scene)
@@ -91,6 +135,7 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
     wanted = int(config.collect.episodes)
     require = bool(config.collect.require_success)
     attempts = int(config.collect.max_attempts) or 3 * wanted
+    partial_demos = PartialDemos(config, run.root / "collect_partial" / folder.parent.name / scene)
     all_rows: list[dict] = []
     kept_images: list[dict] = []
     summary = []
@@ -98,6 +143,15 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
         if len(kept_images) == wanted:
             break
         seed = config.seed + attempt
+        saved = partial_demos.load(attempt)
+        if saved is not None:
+            entry, rows, images = saved
+            summary.append(entry)
+            if images is not None:
+                all_rows.extend(dict(row, episode=entry["episode"], seed=seed) for row in rows)
+                kept_images.append(images)
+            event_line("collect_resumed", scene=scene, attempt=attempt, seed=seed, kept=int(images is not None))
+            continue
         session.begin_episode(seed)
         rows, images = collect_episode(
             env,
@@ -143,6 +197,7 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
         if keep:
             all_rows.extend(dict(row, episode=episode, seed=seed) for row in rows)
             kept_images.append(images)
+        partial_demos.save(attempt, summary[-1], rows, images)
     successes = sum(item["success"] for item in summary)
     completions = [item["completion_step"] for item in summary if item["completion_step"] is not None]
     report = {
@@ -176,6 +231,7 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
     with atomic_path(arrays) as partial:
         np.savez_compressed(partial, **stored)
     write_json(summary_file, report, indent=2)
+    partial_demos.clear()
     event_line(
         "collect_done",
         path=str(destination),

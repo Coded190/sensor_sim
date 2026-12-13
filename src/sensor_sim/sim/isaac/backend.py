@@ -57,6 +57,24 @@ def process_usd_dir() -> Path:
     return folder
 
 
+def _kit_args(gpu_count: int | None = None) -> str:
+    """Isaac Sim arguments that keep its own renderer off; Mitsuba renders every image.
+
+    Isaac Sim 5.1 segfaults in librtx.scenedb on a machine with two RTX PRO 6000 and driver 595
+    when its renderer opens a card. It skips a card that ``CUDA_VISIBLE_DEVICES`` hides, so on a
+    machine with several cards the renderer is pointed at a hidden one. Cards are in PCI order.
+    """
+    args = "--/renderer/multiGpu/enabled=false"
+    if gpu_count is None:
+        gpu_count = len(list(Path("/proc/driver/nvidia/gpus").glob("*")))
+    visible = [part.strip() for part in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if part.strip()]
+    if visible and all(part.isdigit() for part in visible):
+        hidden = [index for index in range(gpu_count) if str(index) not in visible]
+        if hidden:
+            args += f" --/renderer/activeGpu={hidden[0]}"
+    return args
+
+
 T_PRIM = "/World/PolicyT"
 
 
@@ -180,7 +198,7 @@ class IsaacFrankaEnv:
         sys.argv = [sys.argv[0], "--headless", "--enable_cameras"]
         from isaaclab.app import AppLauncher
 
-        self._app = AppLauncher(headless=True, enable_cameras=True).app
+        self._app = AppLauncher(headless=True, enable_cameras=True, kit_args=_kit_args()).app
         import isaaclab.sim as sim_utils
         import omni.kit.app
         import omni.kit.commands
