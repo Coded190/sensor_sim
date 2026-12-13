@@ -51,19 +51,19 @@ All of them were fixed before the grid. The recipe tests above used only RGB, so
 
 The grid is 3 policies × 8 conditions × 2 sensor versions = 48 cells, in kitchen1, with one training seed (0).
 
-- **Policies.** ACT and Diffusion Policy are faithful ports with a ResNet-18 stem per sensor, trained from scratch. SmolVLA gets one camera per image sensor. Its SigLIP encoder is frozen for every condition, because training it with six cameras needs more than 16 GB.
+- **Policies.** ACT and Diffusion Policy are faithful ports with a ResNet-18 stem per sensor. Each stem starts from ImageNet weights with frozen BatchNorm (`pretrained_stems`) and learns at a tenth of the rate of the rest. SmolVLA gets one camera per image sensor. Its SigLIP encoder is frozen for every condition, because training it with six cameras needs more than 16 GB.
 - **Conditions.** `s0_rgb`, `stokes`, `stereo`, `imu`, `itof`, `events`, `stereo_imu`, `all`.
-- **Versions.** Physical: Mitsuba renders at 32 spp, VisionSIM iToF, events and IMU, and a camera noise model. Fast: 1 spp renders and idealized sensors. Both feed the same policy input layout.
+- **Versions.** Physical: Mitsuba renders at 32 spp, VisionSIM iToF, events and IMU, and a camera noise model. Fast: the same renders (1 spp in every run before 2026-12-13) and idealized sensors. Both feed the same policy input layout.
 - **Data.** 50 successful expert demos (seeds 0–49) and 6 held-out demos (seeds 500–505) that no policy trains on, each 125 control steps at 20 Hz. T start jitter is ±2 cm in xy and ±0.17 rad in yaw, seeded.
 - **Training.** 31 250 steps at batch 8 (40 passes over the demos). All three policies warm up and then decay the learning rate. `metrics.json` holds a hash of the demos each checkpoint saw.
 - **Eval.** 30 episodes per cell in synchronous mode. In our three 31 250-step tests, coverage differences per start pose between two policies had a standard deviation of 0.46–0.61. That gives a 95 % half-width of about 33 points with 10 episodes, 19 with 30 and 15 with 50. Eval seeds are offset by 10 000 from collect seeds.
 - **Success.** The T covers at least 80 % of the goal outline at the last step.
 - **Rendering.** Every wrist camera renders a 256 × 256 film, box-averaged to the 128 × 128 policy input. The film was 512 until 2026-12-12; it was halved to save render time.
-- **Scene.** The room is matte (bundle materials). The T is half diffuse orange, half smooth copper. Each room has a calibrated area light (`docs/sensors.md`, Lighting). Grids before commit b6fea36 (2026-12-12) were rendered with wrong room normals: the ceiling was black, and physical polarization reached only the T's front face (`docs/sensors.md`, open issue 1). They were stopped, and their results must not be mixed with later ones.
+- **Scene.** The room has its Blender colors and see-through glass; every other room surface is matte (`docs/scene-setup.md`, Room colors). The T is half diffuse orange, half smooth copper. Each room has a calibrated area light (`docs/sensors.md`, Lighting). Grids before commit b6fea36 (2026-12-12) were rendered with wrong room normals: the ceiling was black, and physical polarization reached only the T's front face (`docs/sensors.md`, open issue 1). They were stopped, and their results must not be mixed with later ones.
 
 ## Studies that answer the research questions
 
-The 48 cells alone cannot answer RQ1 and RQ2: they have one training seed, every sensor always present, one amount of data and one easy room. `kitchen1_grid.sh` runs these studies after the grid, in the same folder (`--studies all`).
+The 48 cells alone cannot answer RQ1 and RQ2: they have one training seed, every sensor always present, one amount of data and one easy room. `kitchen1_grid.sh` runs these studies after the grid, in the same folder, except `seeds`: every cell gets one training seed for now. Until `seeds` has run, no gain counts as a finding.
 
 | Study | Question | What runs | New trainings | New evals |
 |---|---|---|---|---|
