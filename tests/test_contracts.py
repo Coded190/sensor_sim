@@ -223,3 +223,18 @@ def test_fake_backend_restores_state_and_replays_action():
     finally:
         env.close()
         env.close()
+
+
+def test_jobs_that_run_at_the_same_time_write_frames_to_their_own_folders(tmp_path, monkeypatch):
+    from sensor_sim.config import load_config
+    from sensor_sim.envs import factory
+    from sensor_sim.runs import RunLayout
+    from sensor_sim.sensors import base
+
+    folders = []
+    monkeypatch.setattr(
+        base, "SENSOR_BACKENDS", {"mitsuba": lambda _scene, **options: folders.append(options["frames_dir"])}
+    )
+    for job in ("collect-train", "collect-heldout"):
+        factory.make_sensor_session(load_config(None), "kitchen1", run=RunLayout(tmp_path), job=job)
+    assert folders == [tmp_path / "frames" / "kitchen1" / name for name in ("collect-train", "collect-heldout")]

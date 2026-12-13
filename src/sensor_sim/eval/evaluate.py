@@ -174,7 +174,11 @@ def evaluate(config: ExperimentConfig, run: RunLayout, scene: str) -> dict:
     policy = load_policy(checkpoint)
     policy.set_missing(config.eval.drop_sensors)
     shown = replace(config, sensors={"challenge": config.eval.challenge}) if config.eval.challenge else config
-    with closing(make_env(config, scene)) as env, closing(make_sensor_session(shown, scene, run=run)) as session:
+    job = f"eval-{config.policy.type}-{condition}-{version}-seed{config.eval_key}"
+    with (
+        closing(make_env(config, scene)) as env,
+        closing(make_sensor_session(shown, scene, run=run, job=job)) as session,
+    ):
         return _evaluate(config, run, scene, policy, env, session)
 
 

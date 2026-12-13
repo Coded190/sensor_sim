@@ -53,8 +53,9 @@ class RunLayout:
     def checks(self, scene: str) -> Path:
         return self.root / "checks" / scene
 
-    def frames(self, scene: str) -> Path:
-        return self.root / "frames" / scene
+    def frames(self, scene: str, job: str = "") -> Path:
+        # One folder per job: frame names repeat, and several jobs of a run render at the same time.
+        return self.root / "frames" / scene / job
 
     @property
     def report(self) -> Path:

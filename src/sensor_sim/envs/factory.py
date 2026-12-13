@@ -39,8 +39,10 @@ def make_task(config: ExperimentConfig) -> Task:
     return get_task(config.task.type)
 
 
-def make_sensor_session(config: ExperimentConfig, scene: str, *, spp: int | None = None, run: RunLayout | None = None):
-    """The sensor backend for ``scene``; ``spp`` overrides ``config.sensors.spp``."""
+def make_sensor_session(
+    config: ExperimentConfig, scene: str, *, spp: int | None = None, run: RunLayout | None = None, job: str = ""
+):
+    """The sensor backend for ``scene``; ``spp`` overrides ``config.sensors.spp``. ``job`` names its frame folder."""
     from sensor_sim.sensors.base import SENSOR_BACKENDS, SENSORS
 
     build = SENSOR_BACKENDS.get(config.sensors.renderer)
@@ -49,7 +51,7 @@ def make_sensor_session(config: ExperimentConfig, scene: str, *, spp: int | None
         spp=int(spp if spp is not None else config.sensors.spp),
         sensors=config.sensors,
         seed=config.seed,
-        frames_dir=None if run is None else run.frames(scene),
+        frames_dir=None if run is None else run.frames(scene, job),
     )
     if config.sensors.extra:
         session.extra_sensors = {name: SENSORS.get(name)() for name in config.sensors.extra}

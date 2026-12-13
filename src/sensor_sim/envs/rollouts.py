@@ -58,7 +58,10 @@ def timing_actor(config: ExperimentConfig):
 
 def collect(config: ExperimentConfig, run: RunLayout, scene: str) -> None:
     """Record expert-labelled episodes with both sensor stacks measured at every step."""
-    with closing(make_env(config, scene)) as env, closing(make_sensor_session(config, scene, run=run)) as session:
+    with (
+        closing(make_env(config, scene)) as env,
+        closing(make_sensor_session(config, scene, run=run, job=f"collect-{config.collect.split}")) as session,
+    ):
         _collect(config, run, scene, env, session)
 
 
