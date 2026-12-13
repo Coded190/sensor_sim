@@ -108,7 +108,8 @@ GPU_MIB_FIT = {  # kind: (MiB with one image, MiB per extra image)
     "eval_smolvla": (4300, 300),
     "report": (0, 0),
 }
-RAM_MIB = {"collect": 16000, "train": 10000, "eval": 8000, "report": 2000}
+# Collect holds every frame until it saves: 36 989 MiB measured for 50 demos.
+RAM_MIB = {"collect": 38000, "train": 10000, "eval": 8000, "report": 2000}
 
 
 def memory_key(kind: str, condition: str) -> str:

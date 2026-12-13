@@ -103,7 +103,7 @@ def storage_checks() -> None:
     check("output dir free space", free >= MIN_FREE_GB, f"{free:.0f} GB free (want >= {MIN_FREE_GB})", required=False)
     check("cache dir", True, str(cache_root()))
     ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
-    check("host RAM", ram >= 32, f"{ram:.0f} GiB (collect holds ~10 GB of frames)", required=False)
+    check("host RAM", ram >= 60, f"{ram:.0f} GiB (collecting 50 demos needs 37 GB)", required=False)
     check("CPU cores", True, f"{os.cpu_count()} logical (each parallel eval wants ~3)")
 
 
