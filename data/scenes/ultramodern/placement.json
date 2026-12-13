@@ -4,7 +4,7 @@
   "goal_position_m": [
     0.016155049204826355,
     -0.702344536781311,
-    0.29336148500442505
+    0.2927595590318578
   ],
   "goal_yaw_rad": 3.1414549350738525,
   "base_position_m": [
@@ -15,7 +15,7 @@
   "base_yaw_rad": -1.5707963705062866,
   "distance_m": 0.6226780689031691,
   "floor_z_m": 0.004421028606112644,
-  "support_z_m": 0.7679765590318578,
+  "support_z_m": 0.28676,
   "support_area_m2": 0.6463641129017861,
   "joints_rad": [
     -0.014227814375112426,
@@ -33,10 +33,23 @@
   "t_position_m": [
     -0.01336311548948288,
     -0.4980117976665497,
-    0.2944141626358032
+    0.2927595590318578
   ],
   "gripper_m": 0.0,
   "joints_source": "fit_place_t_base",
   "arm_fit_median_m": 0.008005457618152703,
-  "gripper_fit_m": 0.00965922914692332
+  "gripper_fit_m": 0.00965922914692332,
+  "goal_outline_surface_z_m": 0.28676,
+  "support_snap": {
+    "t_position_m": {
+      "surface_z_m": 0.28676,
+      "mesh": "mesh_28",
+      "moved_m": 0.0
+    },
+    "goal_position_m": {
+      "surface_z_m": 0.28676,
+      "mesh": "mesh_28",
+      "moved_m": 0.0
+    }
+  }
 }

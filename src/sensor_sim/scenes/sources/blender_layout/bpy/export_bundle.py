@@ -1,8 +1,13 @@
-"""Extract meshes from one edited place_t blend.
+"""Extract the visible room meshes, with their shading normals, from one place_t blend.
 
 Run with Blender:
 
     blender --background --python export_bundle.py -- SCENE.blend OUT_DIR
+
+Every object that Blender would render is exported. Objects above ``TARGET_FACES`` triangles are simplified
+with the Decimate modifier. It can fold thin parts over, so an object keeps more triangles until its
+surface area and its normals survive. The ``MAX_MESHES`` most detailed objects stay
+separate and all smaller ones are joined into one last mesh, so nothing is left out.
 """
 
 from __future__ import annotations
@@ -14,28 +19,88 @@ from pathlib import Path
 import bpy
 import numpy as np
 
-MARKERS = {"place_t_base", "place_t_t", "place_t_goal", "place_t_goal_pose", "place_t_goal_outline"}
+MARKER_PREFIX = "place_t_"
+SURFACES = {"MESH", "CURVE", "SURFACE", "FONT", "META"}
+TARGET_FACES = 5000
+MAX_AREA_CHANGE = 0.03
+MAX_WRONG_NORMALS = 0.02
+MAX_MESHES = 39
 
 
-def _role(name: str) -> str:
-    if name in MARKERS:
-        return "marker"
-    lowered = name.lower()
-    if "tee" in lowered or lowered in {"t", "policy_t", "pusht"}:
-        return "t"
-    if "panda" in lowered or "franka" in lowered or "arm" in lowered:
-        return "panda_hand"
-    return "room"
+def _world_mesh(obj) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """World-space vertices, normals and triangles. Corners that share a position and a normal share a vertex."""
+    evaluated = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    mesh = evaluated.to_mesh()
+    if mesh is None or not mesh.polygons:
+        evaluated.to_mesh_clear()
+        return None
+    mesh.calc_loop_triangles()
+    count = len(mesh.loop_triangles)
+    points = np.empty(len(mesh.vertices) * 3)
+    mesh.vertices.foreach_get("co", points)
+    loops = np.empty(count * 3, dtype=np.int32)
+    mesh.loop_triangles.foreach_get("loops", loops)
+    corners = np.empty(count * 3, dtype=np.int32)
+    mesh.loop_triangles.foreach_get("vertices", corners)
+    loop_normals = np.empty(len(mesh.loops) * 3, dtype=np.float32)
+    mesh.corner_normals.foreach_get("vector", loop_normals)
+    matrix = np.array(obj.matrix_world, dtype=np.float64)
+    evaluated.to_mesh_clear()
+
+    linear = matrix[:3, :3]
+    points = points.reshape(-1, 3) @ linear.T + matrix[:3, 3]
+    normals = loop_normals.reshape(-1, 3)[loops] @ np.linalg.inv(linear)
+    normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
+    keys = np.column_stack([corners, np.round(normals * 1000.0).astype(np.int64)])
+    _, first, index = np.unique(keys, axis=0, return_index=True, return_inverse=True)
+    faces = index.reshape(-1, 3).astype(np.int32)
+    if np.linalg.det(linear) < 0.0:  # a mirrored object winds its faces inward
+        faces = faces[:, ::-1]
+    return points[corners[first]], normals[first], faces
 
 
-def _sample(vertices: np.ndarray, faces: np.ndarray, limit: int = 4000) -> tuple[np.ndarray, np.ndarray]:
-    if len(faces) <= limit:
-        return vertices, faces
-    choice = np.linspace(0, len(faces) - 1, limit).astype(np.int64)
-    chosen = faces[choice]
-    used = np.unique(chosen.reshape(-1))
-    remap = {int(old): index for index, old in enumerate(used)}
-    return vertices[used], np.array([[remap[int(index)] for index in face] for face in chosen], dtype=np.int32)
+def _area_and_wrong_normals(vertices: np.ndarray, normals: np.ndarray, faces: np.ndarray) -> tuple[float, float]:
+    """Surface area, and the share of it whose shading normal is more than 60 degrees off the face."""
+    corners = vertices[faces]
+    cross = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    double = np.linalg.norm(cross, axis=1)
+    cosine = np.einsum("ik,ijk->ij", cross, normals[faces]).mean(axis=1) / np.maximum(double, 1e-30)
+    return float(double.sum() / 2.0), float(double[cosine < 0.5].sum() / max(double.sum(), 1e-30))
+
+
+def _simplified_mesh(obj, full: tuple) -> tuple:
+    """The object with the fewest triangles, from ``TARGET_FACES`` up in doublings, that keeps its surface."""
+    graph = bpy.context.evaluated_depsgraph_get()
+    data = bpy.data.meshes.new_from_object(obj.evaluated_get(graph), depsgraph=graph)
+    copy = bpy.data.objects.new(f"{obj.name}_simplified", data)
+    copy.matrix_world = obj.matrix_world
+    bpy.context.scene.collection.objects.link(copy)
+    modifier = copy.modifiers.new("decimate", "DECIMATE")
+    area, wrong = _area_and_wrong_normals(*full)
+    target, best = TARGET_FACES, full
+    while target < len(full[2]):
+        modifier.ratio = target / len(full[2])
+        bpy.context.view_layer.update()
+        item = _world_mesh(copy)
+        if item is not None:
+            new_area, new_wrong = _area_and_wrong_normals(*item)
+            if abs(new_area / area - 1.0) <= MAX_AREA_CHANGE and new_wrong <= wrong + MAX_WRONG_NORMALS:
+                best = item
+                break
+        target *= 2
+    print(f"event=object_simplified name={obj.name!r} faces={len(full[2])} kept={len(best[2])}", flush=True)
+    bpy.data.objects.remove(copy)
+    return best
+
+
+def _joined(meshes: list[dict]) -> dict:
+    offsets = np.cumsum([0] + [len(item["vertices"]) for item in meshes[:-1]])
+    return {
+        "name": "joined:" + ",".join(item["name"] for item in meshes),
+        "vertices": np.concatenate([item["vertices"] for item in meshes]),
+        "normals": np.concatenate([item["normals"] for item in meshes]),
+        "faces": np.concatenate([item["faces"] + offset for item, offset in zip(meshes, offsets, strict=True)]),
+    }
 
 
 def main() -> None:
@@ -44,58 +109,38 @@ def main() -> None:
     out = Path(destination)
     out.mkdir(parents=True, exist_ok=True)
     meshes = []
-    for obj in bpy.data.objects:
-        if obj.type != "MESH":
+    for obj in list(bpy.data.objects):
+        if obj.type not in SURFACES:
             continue
-        role = _role(obj.name)
-        if role == "marker":
-            print(f"event=marker_omitted name={obj.name}", flush=True)
+        if obj.name.startswith(MARKER_PREFIX) or obj.hide_render or not obj.visible_get():
+            print(f"event=object_omitted name={obj.name!r} hidden={int(not obj.visible_get())}", flush=True)
             continue
-        counted = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh()
-        vertices = np.array([obj.matrix_world @ vertex.co for vertex in counted.vertices], dtype=np.float64)
-        faces = []
-        for polygon in counted.polygons:
-            if len(polygon.vertices) == 3:
-                faces.append(list(polygon.vertices))
-            elif len(polygon.vertices) > 3:
-                anchor = polygon.vertices[0]
-                for index in range(1, len(polygon.vertices) - 1):
-                    faces.append([anchor, polygon.vertices[index], polygon.vertices[index + 1]])
-        obj.to_mesh_clear()
-        if len(vertices) == 0 or not faces:
+        item = _world_mesh(obj)
+        if item is None:
             continue
-        vertices, faces = _sample(vertices, np.asarray(faces, dtype=np.int32), limit=2000)
+        source_faces = len(item[2])
+        if source_faces > TARGET_FACES:
+            item = _simplified_mesh(obj, item)
+        vertices, normals, faces = item
         meshes.append(
-            {"name": obj.name, "role": role, "vertices": vertices, "faces": faces, "faces_n": int(len(faces))}
+            {"name": obj.name, "vertices": vertices, "normals": normals, "faces": faces, "source_faces": source_faces}
         )
-    ranked = sorted(meshes, key=lambda item: (item["role"] == "room", -item["faces_n"]))
-    kept = [item for item in ranked if item["role"] != "room"]
-    kept.extend(item for item in ranked if item["role"] == "room")
-    meshes = kept[:40]
-    if not any(item["role"] == "t" for item in meshes):
-        meshes.append(
-            {
-                "name": "policy_t",
-                "role": "t",
-                "vertices": np.array([[-0.02, -0.04, 0.0], [0.02, -0.04, 0.0], [0.0, 0.04, 0.0]], dtype=np.float64),
-                "faces": np.array([[0, 1, 2]], dtype=np.int32),
-            }
-        )
-    if not any(item["role"].startswith("panda") for item in meshes):
-        meshes.append(
-            {
-                "name": "panda_hand",
-                "role": "panda_hand",
-                "vertices": np.array([[0.0, 0.0, 0.0], [0.02, 0.0, 0.0], [0.0, 0.02, 0.0]], dtype=np.float64),
-                "faces": np.array([[0, 1, 2]], dtype=np.int32),
-            }
-        )
+    meshes.sort(key=lambda item: -item["source_faces"])
+    if len(meshes) > MAX_MESHES:
+        meshes = [*meshes[:MAX_MESHES], _joined(meshes[MAX_MESHES:])]
     payload = []
     for index, item in enumerate(meshes):
         stem = f"mesh_{index}"
-        np.save(out / f"{stem}_vertices.npy", item["vertices"])
-        np.save(out / f"{stem}_faces.npy", item["faces"])
-        payload.append({"id": stem, "name": item["name"], "role": item["role"]})
+        for key in ("vertices", "normals", "faces"):
+            np.save(out / f"{stem}_{key}.npy", item[key])
+        payload.append({"id": stem, "name": item["name"], "role": "room"})
+    # The manifest schema needs an arm and a T. The loop renders both from their own files.
+    for name, role in (("policy_t", "t"), ("panda_hand", "panda_hand")):
+        stem = f"mesh_{len(payload)}"
+        np.save(out / f"{stem}_vertices.npy", np.array([[0.0, 0.0, 0.0], [0.02, 0.0, 0.0], [0.0, 0.02, 0.0]]))
+        np.save(out / f"{stem}_normals.npy", np.tile([0.0, 0.0, 1.0], (3, 1)))
+        np.save(out / f"{stem}_faces.npy", np.array([[0, 1, 2]], dtype=np.int32))
+        payload.append({"id": stem, "name": name, "role": role})
     (out / "extracted.json").write_text(
         json.dumps({"blend": blend, "meshes": payload}, indent=2) + "\n", encoding="utf-8"
     )

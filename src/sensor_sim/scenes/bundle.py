@@ -57,31 +57,50 @@ def _eye() -> list[list[float]]:
     return np.eye(4).tolist()
 
 
-def write_triangle_ply(path: Path, vertices: np.ndarray, faces: np.ndarray) -> None:
-    """Binary PLY with normals and a zero uv, the layout ``write_triangle_ply`` in usd_to_mitsuba uses."""
+def write_triangle_ply(path: Path, vertices: np.ndarray, faces: np.ndarray, normals: np.ndarray | None = None) -> None:
+    """Binary PLY with one normal per vertex and a zero uv.
+
+    Without ``normals`` every face gets its own three vertices and its true direction, so it is flat-shaded.
+    The renderers shade with these normals: until 2026-12-12 they were all +z, which turned ceilings black.
+    """
     from sensor_sim.sensors.mitsuba.scene_dict import write_triangle_ply as _write
 
     vertices = np.asarray(vertices, dtype=np.float64)
     faces = np.asarray(faces, dtype=np.int32)
-    normals = np.zeros_like(vertices)
-    normals[:, 2] = 1.0
-    uvs = np.zeros((len(vertices), 2), dtype=np.float64)
-    _write(path, vertices, faces, uvs, normals)
+    if normals is None:
+        corners = vertices[faces]
+        normals = np.repeat(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), 3, axis=0)
+        vertices = corners.reshape(-1, 3)
+        faces = np.arange(len(vertices), dtype=np.int32).reshape(-1, 3)
+    normals = np.asarray(normals, dtype=np.float64)
+    if normals.shape != vertices.shape:
+        raise ValueError(f"reason=normals_shape vertices={vertices.shape} normals={normals.shape}")
+    normals = normals / np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
+    _write(path, vertices, faces, np.zeros((len(vertices), 2)), normals)
 
 
-def write_bundle(root: Path, scene: str, meshes: dict[str, tuple[np.ndarray, np.ndarray, str]]) -> Path:
+def write_bundle(
+    root: Path,
+    scene: str,
+    meshes: dict[str, tuple[np.ndarray, np.ndarray, str]],
+    normals: dict[str, np.ndarray] | None = None,
+) -> Path:
     """Write a schema-valid bundle. ``meshes`` maps an id to vertices, faces, and a dynamic role.
+
+    ``normals`` maps an id to one shading normal per vertex. A mesh without them is flat-shaded.
 
     ``dynamic_role`` is ``panda_hand``, another ``panda_*`` name, or ``t``.
     """
     folder = bundle_dir(root, scene)
     geometry = folder / "geometry"
     geometry.mkdir(parents=True, exist_ok=True)
+    for stale in geometry.glob("proto_*.ply"):  # an earlier export may have had more meshes
+        stale.unlink()
     (folder / "scene.usdc").write_text("#usda 1.0\n", encoding="utf-8")
     prototypes = []
     instances = []
     for mesh_id, (vertices, faces, role) in meshes.items():
-        write_triangle_ply(geometry / f"proto_{mesh_id}.ply", vertices, faces)
+        write_triangle_ply(geometry / f"proto_{mesh_id}.ply", vertices, faces, (normals or {}).get(mesh_id))
         points = np.asarray(vertices, dtype=np.float64)
         prototypes.append(
             {
@@ -119,6 +138,8 @@ def write_bundle(root: Path, scene: str, meshes: dict[str, tuple[np.ndarray, np.
             {
                 "id": "room",
                 "polarization_class": "diffuse",
+                # Room meshes are often open or wound inward; a one-sided surface is black from behind.
+                "two_sided": True,
                 "albedo": [0.6, 0.6, 0.6],
                 "roughness": 0.5,
                 "metallic": 0.0,

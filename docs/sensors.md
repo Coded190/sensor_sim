@@ -115,10 +115,10 @@ The scene bundles carry no lights, only a constant white environment of radiance
 | Room | Environment radiance | Panel radiance | Panel height | Wrist-view mean luminance, before → after | Pixels above 1, before → after |
 |---|---|---|---|---|---|
 | kitchen1 | 0.75 | 3.85 | 1.61 m (ceiling 1.68 m) | 0.12 → 0.30 | 0 → 0 |
-| diningroom | 0.06 | 13.8 | 2.38 m (no ceiling) | 0.88 → 0.17 | 34 % → 0 |
-| ultramodern | 1.92 | 1.09 | 0.95 m (top of the 2 m cube) | 0.05 → 0.30 | 0 → 0 |
+| diningroom | 0.21 | 3.73 | 2.38 m | 0.43 → 0.30 | 0 → 0 |
+| ultramodern | 9.78 | 3.78 | 1.89 m | 0.01 → 0.30 | 0 → 0 |
 
-The diningroom and ultramodern setups are still unfixed: the diningroom has no surface under the setup, and a cube encloses the ultramodern setup (see `docs/scene-setup.md`). Recalibrate those rooms after fixing them. In the diningroom the 0.9 cap on the 99th percentile binds, so the mean stays below the 0.30 target.
+The diningroom and ultramodern rooms were exported again and recalibrated on 2026-12-12. Their T still points the wrong way (see `docs/scene-setup.md`).
 
 ## Open issues (not changed)
 
@@ -132,7 +132,7 @@ These limit how far the physical results can be trusted. Each one changes what t
    - **Non-finite pixels.** The wrong normals also caused the non-finite Stokes pixels that polarizing plastic on the T gave: 60 % of pixels with them, 0 % with flat shading.
    - **Glossy surfaces tried, then reverted on request.** A glossy counter, cabinet fronts and floor (`pplastic`) gave DoLP > 0.05 on 10–27 % of pixels. They cost 1 s more per physical stack at 32 spp on a 512 film. `data/scenes/kitchen1/materials.json` keeps those settings under `_glossy_option`.
    - **The fast stack still differs.** It computes polarization from Fresnel and surface normals on every surface, as if all of them were plastic. On the T's front face its angle is about 90° from the physical one, which fits diffuse light against a mirror reflection.
-   - **Other rooms.** The diningroom and ultramodern normals were not checked.
+   - **Other rooms.** The room exporter wrote these normals in all three rooms. It is fixed, and the diningroom and ultramodern rooms were exported again (`docs/scene-setup.md`).
 2. **Physical polarization reports S3.** Division-of-focal-plane polarization cameras such as the Sony IMX250MZR have only linear analyzers (0°, 45°, 90°, 135°) and cannot measure S3. Fix: emulate the four analyzer images (`I_θ = ½(S0 + S1 cos 2θ + S2 sin 2θ)`), their mosaic and their noise, then recover S0–S2 and set S3 to 0.
 3. **The camera model has no sRGB tone curve, demosaicing or lens effects.** Physical RGB and stereo now carry shot noise, read noise, saturation and 10-bit quantization (see Camera model). The policy still reads linear radiance, and the Monte Carlo noise of the 32 spp render sits under the sensor noise. The polarization camera has no sensor noise yet.
 4. **v2e gets one frame per snapshot.** v2e expects frames about 1 ms apart, or interpolated frames; its 30 Hz photoreceptor filter warns when the gap is 50–200 ms. Event timestamps within a snapshot are therefore coarse, and the 5 Hz default shot noise adds about 0.25 events per pixel per 50 ms. Fix: interpolate sub-frames in log intensity between renders. This costs more time per snapshot.

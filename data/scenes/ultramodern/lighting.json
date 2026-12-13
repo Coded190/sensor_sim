@@ -1,22 +1,22 @@
 {
   "_doc": "Written by `sensor-sim scenes light`; see src/sensor_sim/scenes/lighting.py.",
-  "environment_radiance": 1.918385,
+  "environment_radiance": 9.781531,
   "panels": [
     {
       "center_m": [
         -0.03627770890792211,
         -0.4310915768146515,
-        0.95
+        1.892759559031858
       ],
       "size_m": [
         1.0,
         1.0
       ],
-      "radiance": 1.089746
+      "radiance": 3.780694
     }
   ],
-  "ceiling_z_m": 1.0,
-  "surface_z_m": 0.2944141626358032,
+  "ceiling_z_m": 2.710619,
+  "surface_z_m": 0.2927595590318578,
   "calibration": {
     "target_mean": 0.3,
     "ambient_share": 0.3,
@@ -26,30 +26,30 @@
     "views": {
       "wrist": {
         "before": {
-          "mean": 0.0469,
-          "p50": 0.0,
-          "p99": 0.2801,
+          "mean": 0.0092,
+          "p50": 0.0089,
+          "p99": 0.0196,
           "above_1_frac": 0.0
         },
         "after": {
           "mean": 0.3,
-          "p50": 0.256,
-          "p99": 0.6873,
+          "p50": 0.3156,
+          "p99": 0.4325,
           "above_1_frac": 0.0
         }
       },
       "over": {
         "before": {
-          "mean": 0.5331,
-          "p50": 0.4972,
-          "p99": 1.0038,
-          "above_1_frac": 0.0452
+          "mean": 0.0178,
+          "p50": 0.0114,
+          "p99": 0.1135,
+          "above_1_frac": 0.0
         },
         "after": {
-          "mean": 1.0228,
-          "p50": 0.9538,
-          "p99": 1.9256,
-          "above_1_frac": 0.2002
+          "mean": 0.279,
+          "p50": 0.2433,
+          "p99": 1.1212,
+          "above_1_frac": 0.0154
         }
       }
     }

@@ -189,12 +189,14 @@ def _apply(record: dict, empties: dict, model, cloud: np.ndarray, base_matrix, f
 
 
 def export_bundle(scene: str) -> Path:
-    """Write ``<data>/scenes/<scene>/bundle`` from ``setup.blend``."""
+    """Write ``<data>/scenes/<scene>/bundle`` from ``setup.blend``, or from ``room.blend`` without one."""
     from sensor_sim.errors import ClosedLoopError
     from sensor_sim.scenes.bundle import require_bundle, write_bundle
     from sensor_sim.sensors.mitsuba.build import require_reuse_graph
 
     blend = scene_root(scene) / "setup.blend"
+    if not blend.is_file():  # the markers that setup.blend adds are not exported anyway
+        blend = scene_root(scene) / "room.blend"
     if not blend.is_file():
         event_line("scene_bundle_missing", scene=scene, path=str(blend))
         raise FileNotFoundError(f"reason=scene_bundle_missing path={blend}")
@@ -205,8 +207,9 @@ def export_bundle(scene: str) -> Path:
         event_line("scene_bundle_missing", scene=scene, path=str(extracted), detail="blend_extract_failed")
         raise FileNotFoundError(f"reason=scene_bundle_missing path={extracted}")
     payload = json.loads((extracted / "extracted.json").read_text(encoding="utf-8"))
-    meshes = {}
+    meshes, normals = {}, {}
     for item in payload["meshes"]:
+        normals[item["id"]] = np.load(extracted / f"{item['id']}_normals.npy")
         vertices = np.load(extracted / f"{item['id']}_vertices.npy")
         faces = np.load(extracted / f"{item['id']}_faces.npy")
         meshes[item["id"]] = (vertices, faces, item["role"])
@@ -215,7 +218,7 @@ def export_bundle(scene: str) -> Path:
     except ClosedLoopError as exc:
         event_line("reuse_graph_unavailable", scene=scene, detail=str(exc))
         raise
-    path = write_bundle(data_root(), scene, meshes)
+    path = write_bundle(data_root(), scene, meshes, normals)
     require_bundle(data_root(), scene)
     event_line("bundle_ready", scene=scene, path=str(path), meshes=len(meshes))
     return path.parent

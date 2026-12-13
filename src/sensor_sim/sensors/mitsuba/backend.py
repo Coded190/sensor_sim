@@ -130,7 +130,7 @@ def scene_materials(bundle: Path) -> dict:
 def override_bsdf(current: dict, override: dict) -> dict:
     """The override BSDF, keeping the current diffuse reflectance as the plastic's diffuse layer."""
     kind = override["bsdf"]
-    if current.get("type") == "normalmap":
+    if current.get("type") in ("normalmap", "twosided"):
         return {**current, "bsdf": override_bsdf(current["bsdf"], override)}
     reflectance = current.get("reflectance") or current.get("diffuse_reflectance") or {"type": "rgb", "value": 0.5}
     alpha = max(float(override.get("roughness", 0.3)), 1e-3) ** 2

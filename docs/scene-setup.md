@@ -32,21 +32,31 @@ It warns on everything else. A warning does not fail the check, but it means the
 - A box mesh (24 vertices or fewer) encloses the base, T and goal.
 - The room has no `goal_outline_surface_z_m`, so no outline is drawn.
 
-## Fixes needed (not yet made)
+## Room export
 
-Measured on 2026-12-11. Both rooms need their markers moved in the setup blend, then `scenes read` and `scenes export`.
+`sensor-sim scenes export --scenes <room>` writes the bundle from `setup.blend`, or from `room.blend` without one. Then run `scenes snap`, `scenes light` and `scenes check` for the room.
+
+The exporter was rewritten on 2026-12-12. Every room exported before that has these faults:
+
+- Every vertex normal was a placeholder, straight up. Ceilings rendered black, and walls were shaded like floors.
+- Only the 40 objects with the most triangles were kept, so the diningroom lost its walls and its table top.
+- Large objects kept 2000 triangles and lost the others, which left holes.
+- Hidden objects were exported, such as the 2 m default cube in the ultramodern room.
+
+The exporter now writes Blender's own shading normals, skips hidden objects and `place_t_` markers, joins small objects into one mesh, and simplifies large ones only as far as their surface area (3 %) and normals survive. Room surfaces are two-sided. `tests/test_room_export.py` checks this.
+
+kitchen1 still has the old bundle, because a grid was running on it. `room_face_normals` in its `materials.json` corrects the normals. In the robot camera's view, the old bundle and a complete export differ by a tenth of the render noise (21 poses). Export it again after that grid, and then set `room_face_normals` to false.
+
+## Other rooms
+
+Both rooms were exported again, snapped and lit on 2026-12-12. Their surfaces, T height, goal outline and lights are now right. Neither room has run in Isaac since.
 
 ### diningroom
 
-- **No surface under the base, the T or the goal.** No ray hits any room mesh there, so the whole setup floats. The objects on the table (place settings at z ≈ 0.78 m) lie at y = −0.9 to −0.1, but the setup is at y ≈ −1.14, past the table edge.
-- **The base is inside a 1.07 m-tall object** (mesh_27, x −0.81 to −0.44, y −1.27 to −1.01).
-- **The T is rotated 67°** from the template, so the robot would not push the back of the crossbar.
-- No goal outline.
+- **Open: the T is rotated 67°** from the template, so `scenes check` fails. The robot would not push the back of the crossbar.
 
 ### ultramodern
 
-- **A 2 m default cube** (mesh_35, centred at the origin) encloses the setup and the robot base.
-- **T copies are baked into the room** at the start (mesh_34) and at the goal (mesh_33). They render as static Ts, and the snap would rest the T on top of them.
-- **An object 12 × 12 × 16.5 cm stands on the goal** (mesh_30).
-- **The T is turned 172°**, so the robot would push the tip of the stem.
-- No goal outline, and no `setup.blend` in `data/scenes/ultramodern/`.
+- **Open: the T is turned 172°**, so `scenes check` fails. The robot would push the tip of the stem.
+- **Open: the ball and the dragon on the table stand next to the push path.** The nearest is 30 mm from the push line, and the hand is about 200 mm wide, so it would pass through them.
+- The room is nearly closed, so little of the environment light enters and renders are noisier than in the other rooms.

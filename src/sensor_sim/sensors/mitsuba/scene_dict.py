@@ -176,6 +176,8 @@ def bsdf_dict(material: dict, bundle: Path) -> dict:
             "normalmap": {"type": "bitmap", "filename": str((bundle / normal).resolve()), "raw": True},
             "bsdf": bsdf,
         }
+    if material.get("two_sided"):
+        bsdf = {"type": "twosided", "bsdf": bsdf}
     return bsdf
 
 

@@ -111,7 +111,7 @@ class MitsubaWrist:
                 if not ply.is_file():
                     with TemporaryDirectory(dir=ply.parent) as directory:
                         temporary = Path(directory) / ply.name
-                        write_triangle_ply(temporary, points, faces)
+                        write_triangle_ply(temporary, points, faces, np.tile([0.0, 0.0, 1.0], (len(points), 1)))
                         temporary.replace(ply)
                 marking = {
                     "type": "ply",
