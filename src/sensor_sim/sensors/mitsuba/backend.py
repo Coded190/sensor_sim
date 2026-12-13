@@ -99,9 +99,8 @@ def enable_reuse_graph(scene: dict, module_file: str) -> bool:
 
 
 MATERIALS_FILE = "materials.json"
-# Half diffuse orange, half smooth copper. Pure smooth copper is a mirror and
-# rendered black under the room's area light (it reflects the dim ceiling);
-# rough copper and polarizing plastic made Stokes pixels non-finite.
+# Half diffuse orange, half smooth copper. The copper mirrors the room, so the T
+# polarizes only where the surfaces it reflects are lit (``room_face_normals``).
 TEE_BSDF = {
     "type": "blendbsdf",
     "weight": 0.5,
@@ -152,11 +151,10 @@ def override_bsdf(current: dict, override: dict) -> dict:
 def apply_material_overrides(scene: dict, shapes: dict, *, room_face_normals: bool = False) -> list[str]:
     """Replace the BSDF of each named instance's shape group (or plain shape). Returns the ids changed.
 
-    ``room_face_normals`` flat-shades every room mesh. Smooth vertex normals on
-    curved room objects (kitchen1 ``mesh_1``) scatter paths into configurations
-    where the polarized microfacet BSDFs (``pplastic``, ``roughconductor``)
-    return NaN; ``diffuse`` masks them. With pplastic surfaces in kitchen1 that
-    was NaN radiance on 5-8 % of pixels; flat shading removes it.
+    ``room_face_normals`` flat-shades every room mesh, because the vertex normals
+    in the kitchen1 bundle are wrong: many are more than 60 degrees off their
+    face. With them the ceiling renders black, and polarized BSDFs
+    (``pplastic``, ``roughconductor``) give NaN pixels; ``diffuse`` masks those.
     """
 
     def mesh_of(shape_id: str) -> dict:

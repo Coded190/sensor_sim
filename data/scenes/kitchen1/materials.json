@@ -1,6 +1,6 @@
 {
-  "_doc": "BSDF overrides applied by sensors/mitsuba/backend.py scene_materials. The room keeps the bundle's matte (diffuse) materials for now. The T is half diffuse orange, half smooth copper (blendbsdf weight 0.5 on the conductor): pure smooth copper is a mirror that rendered black under the area light, because it reflects the dim ceiling, and rough copper or polarizing plastic on the T made 44 % of Stokes pixels non-finite in this build. To make room surfaces glossy again, copy the entries of _glossy_option into shapes and set room_face_normals to true: smooth normals on curved objects made the polarized microfacet BSDFs return NaN, and flat shading removes it. That option costs about 1 s more per physical stack at 32 spp on a 512 film.",
-  "room_face_normals": false,
+  "_doc": "BSDF overrides applied by sensors/mitsuba/backend.py scene_materials. The room keeps the bundle's matte (diffuse) materials. room_face_normals flat-shades the room, because the bundle's vertex normals are wrong (on the cabinet fronts, mesh_28, they are more than 60 degrees off for 87 % of the area): with them the ceiling rendered black, the cabinets nearly black, and the T's copper mirrored that darkness, so only the T's front face polarized. The T is half diffuse orange, half smooth copper (blendbsdf weight 0.5 on the conductor). To make room surfaces glossy, copy the entries of _glossy_option into shapes. That option costs about 1 s more per physical stack at 32 spp on a 512 film.",
+  "room_face_normals": true,
   "tee": {
     "type": "blendbsdf",
     "weight": 0.5,

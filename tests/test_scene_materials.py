@@ -46,7 +46,8 @@ def test_kitchen1_keeps_the_room_matte_and_blends_copper_into_the_t():
     assert materials["tee"]["type"] == "blendbsdf"
     assert materials["tee"]["bsdf_1"] == {"type": "conductor", "material": "Cu"}
     assert materials["shapes"] == {}
-    assert materials["room_face_normals"] is False
+    # The bundle's vertex normals are wrong: they blacken the ceiling that the copper T mirrors.
+    assert materials["room_face_normals"] is True
 
 
 def test_overrides_keep_the_reflectance_and_flat_shade_the_room():
@@ -107,3 +108,37 @@ def test_kitchen1_polarization_is_finite_and_the_t_polarizes():
     dolp = np.hypot(stokes["s1"], stokes["s2"])[centre, centre] / np.maximum(s0, 1e-9)
     assert float(np.median(s0)) > 1e-4  # the T is lit, not black
     assert float(dolp.max()) > 0.05  # the copper T covers a few centre pixels; diffuse room is 0
+
+
+@pytest.mark.gpu
+def test_kitchen1_room_lights_the_top_of_the_t():
+    """Seen from 45 degrees, the T's copper mirrors the ceiling, so a black ceiling leaves its top unpolarized."""
+    import mitsuba as mi
+
+    from sensor_sim.scenes.placement import load_placement
+    from sensor_sim.sensors.measurements import CHANNEL_NAMES
+    from sensor_sim.sensors.mitsuba.wrist import MitsubaWrist
+    from sensor_sim.sensors.polarization import stokes_from_film
+
+    centre = np.asarray(load_placement("kitchen1")["t_position_m"], dtype=float)
+    wrist = MitsubaWrist("kitchen1", 64, film_px=128, seed=0)
+    try:
+        scene = dict(wrist.scene)
+        scene["dyn_t_stem"] = {**scene["dyn_t_stem"], "to_world": mi.ScalarTransform4f().translate(centre.tolist())}
+        scene["sensor"] = {
+            "type": "perspective",
+            "fov": 4.0,
+            "to_world": mi.ScalarTransform4f().look_at(
+                origin=(centre + [0.0, -0.15, 0.15]).tolist(),
+                target=(centre + [0.0, 0.0, 0.006]).tolist(),
+                up=[0, 0, 1],
+            ),
+            "film": {"type": "hdrfilm", "width": 32, "height": 32, "pixel_format": "rgb", "rfilter": {"type": "box"}},
+        }
+        image = np.array(mi.render(mi.load_dict(scene), spp=64))[..., : len(CHANNEL_NAMES)]
+    finally:
+        wrist.close()
+    assert np.isfinite(image).all()
+    stokes = stokes_from_film(image, CHANNEL_NAMES)
+    mean = {name: float(value.mean()) for name, value in stokes.items()}
+    assert np.hypot(mean["s1"], mean["s2"]) / mean["s0"] > 0.01  # 0.021 measured; exactly 0 with the bundle normals

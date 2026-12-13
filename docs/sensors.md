@@ -114,7 +114,7 @@ The scene bundles carry no lights, only a constant white environment of radiance
 
 | Room | Environment radiance | Panel radiance | Panel height | Wrist-view mean luminance, before → after | Pixels above 1, before → after |
 |---|---|---|---|---|---|
-| kitchen1 | 1.82 | 4.12 | 1.61 m (ceiling 1.68 m) | 0.05 → 0.30 | 0 → 0 |
+| kitchen1 | 0.75 | 3.85 | 1.61 m (ceiling 1.68 m) | 0.12 → 0.30 | 0 → 0 |
 | diningroom | 0.06 | 13.8 | 2.38 m (no ceiling) | 0.88 → 0.17 | 34 % → 0 |
 | ultramodern | 1.92 | 1.09 | 0.95 m (top of the 2 m cube) | 0.05 → 0.30 | 0 → 0 |
 
@@ -124,10 +124,15 @@ The diningroom and ultramodern setups are still unfixed: the diningroom has no s
 
 These limit how far the physical results can be trusted. Each one changes what the policy sees, so each needs its own decision.
 
-1. **Physical polarization is weak in kitchen1 (open since 2026-12-12).** It was exactly 0 at every pixel until 2026-12-11. There were two causes. First, the bundle tags the whole room `diffuse`, which is Mitsuba's depolarizing BSDF. Second, the T mesh was wound inward, so Mitsuba's one-sided copper returned no radiance and the T rendered black. `scenes/layout.py` now writes the Mitsuba T outward.
-   - **Glossy surfaces tried, then reverted on request.** A glossy counter, cabinet fronts and floor (`pplastic`) gave DoLP > 0.05 on 10–27 % of pixels. They cost 1 s more per physical stack at 32 spp on a 512 film. Since 2026-12-12 the room is matte again. `data/scenes/kitchen1/materials.json` keeps those settings under `_glossy_option`.
-   - **The T is half diffuse orange, half smooth copper.** Pure smooth copper is a mirror: under the new area light (see Lighting) it reflects the dim ceiling and renders black. Rough copper and polarizing plastic on the T made 44 % of Stokes pixels non-finite in this build. That is the same polarized-microfacet NaN that flat shading fixed on the room meshes; its cause is not known.
-   - **What remains.** Measured on three pilot snapshots at 32 spp on a 256 film: DoLP > 0.05 on 0.01 % of pixels, maximum 0.26 at the T's edges. The wrist camera sees the T's flat top nearly head-on, where reflection barely polarizes. The fast stack's polarization, computed from Fresnel and surface normals, is nonzero on every surface. So physical and fast polarization now differ far more than any other modality.
+1. **Physical polarization covers only the T in kitchen1 (the T was fixed on 2026-12-12).** The room is matte, and Mitsuba's `diffuse` BSDF depolarizes, so the counter and the arm read exactly 0.
+   - **The T is half diffuse orange, half smooth copper.** The copper mirrors the ceiling and the cabinets, and that reflection carries the polarization.
+   - **Cause of the missing T.** Until 2026-12-12 only the T's front face polarized. The room bundle's vertex normals are wrong: on the cabinet fronts (`mesh_28`) they are more than 60° off the face for 87 % of the area. The ceiling rendered black and the cabinets nearly black, so the T's top mirrored darkness. `room_face_normals` in `data/scenes/kitchen1/materials.json` now flat-shades the room, and the lights were recalibrated.
+   - **Measured after the fix.** 78 frames of six held-out demos, 32 spp on a 256 film, read at 128 × 128: 95 % of the T's pixels have DoLP > 0.005 (worst frame 90 %). Over the whole image, 4.1 % of pixels have DoLP > 0.02, against 0.8 % before. No frame is blank and no pixel is non-finite. The T's top is weak, about 0.02, because the camera sees it nearly head-on.
+   - **Runs before the fix are not comparable.** The fix also changes RGB, stereo and events, because the room reflects more light. Demos, checkpoints and evals made with the old scene must not be mixed with new ones. Nothing in the code refuses such a mix.
+   - **Non-finite pixels.** The wrong normals also caused the non-finite Stokes pixels that polarizing plastic on the T gave: 60 % of pixels with them, 0 % with flat shading.
+   - **Glossy surfaces tried, then reverted on request.** A glossy counter, cabinet fronts and floor (`pplastic`) gave DoLP > 0.05 on 10–27 % of pixels. They cost 1 s more per physical stack at 32 spp on a 512 film. `data/scenes/kitchen1/materials.json` keeps those settings under `_glossy_option`.
+   - **The fast stack still differs.** It computes polarization from Fresnel and surface normals on every surface, as if all of them were plastic. On the T's front face its angle is about 90° from the physical one, which fits diffuse light against a mirror reflection.
+   - **Other rooms.** The diningroom and ultramodern normals were not checked.
 2. **Physical polarization reports S3.** Division-of-focal-plane polarization cameras such as the Sony IMX250MZR have only linear analyzers (0°, 45°, 90°, 135°) and cannot measure S3. Fix: emulate the four analyzer images (`I_θ = ½(S0 + S1 cos 2θ + S2 sin 2θ)`), their mosaic and their noise, then recover S0–S2 and set S3 to 0.
 3. **The camera model has no sRGB tone curve, demosaicing or lens effects.** Physical RGB and stereo now carry shot noise, read noise, saturation and 10-bit quantization (see Camera model). The policy still reads linear radiance, and the Monte Carlo noise of the 32 spp render sits under the sensor noise. The polarization camera has no sensor noise yet.
 4. **v2e gets one frame per snapshot.** v2e expects frames about 1 ms apart, or interpolated frames; its 30 Hz photoreceptor filter warns when the gap is 50–200 ms. Event timestamps within a snapshot are therefore coarse, and the 5 Hz default shot noise adds about 0.25 events per pixel per 50 ms. Fix: interpolate sub-frames in log intensity between renders. This costs more time per snapshot.
