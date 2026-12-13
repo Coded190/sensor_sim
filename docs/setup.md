@@ -67,8 +67,8 @@ These steps take a fresh Linux machine with an NVIDIA GPU to a running grid. Eve
    - disk, RAM and CPU.
 7. **Run.**
    ```bash
-   scripts/experiments/kitchen1_grid.sh --dry-run
-   scripts/experiments/kitchen1_grid.sh
+   scripts/experiments/kitchen1_grid.sh --share 1 --dry-run
+   scripts/experiments/kitchen1_grid.sh --share 1        # or --share 2 on a second machine
    ```
    See [`docs/experiments/kitchen1-push-t-preliminary.md`](experiments/kitchen1-push-t-preliminary.md) for what it runs, how long it takes, and how it uses the GPU.
 
@@ -158,6 +158,7 @@ if a tracked file does. The common variables:
 | `SENSOR_SIM_MITSUBA_SRC` | `third_party/mitsuba3` | Mitsuba source tree for the patch check |
 | `SENSOR_SIM_MITSUBA_PY311` | `~/.cache/sensor_sim/mitsuba-reuse-graph-cp311` | patched Mitsuba for Isaac's Python 3.11 |
 | `SENSOR_SIM_LEROBOT_PYTHON` | `.venv-lerobot/bin/python` | LeRobot interpreter for the SmolVLA worker |
+| `SENSOR_SIM_GRID_CPU_SLOTS` / `SENSOR_SIM_GRID_JOBS_PER_GPU` / `SENSOR_SIM_GRID_GPU_FRACTION` | logical CPUs / 12 / 0.90 | how many grid jobs run at once; they change the speed, never the results |
 
 ## Lab machines (CIRP lab NAS)
 

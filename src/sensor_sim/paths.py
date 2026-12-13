@@ -20,6 +20,7 @@ ignores ``.env``). A variable set in the shell wins over ``.env``.
 | ``SENSOR_SIM_MITSUBA_SRC``       | ``<repo>/third_party/mitsuba3``          | patched Mitsuba source tree |
 | ``SENSOR_SIM_MITSUBA_PY311``     | ``<cache>/mitsuba-reuse-graph-cp311``    | patched Mitsuba installed for Isaac's Python 3.11 (``scripts/setup/build_mitsuba_py311.sh``) |
 | ``SENSOR_SIM_LEROBOT_PYTHON``    | ``<repo>/.venv-lerobot/bin/python``      | LeRobot interpreter for the SmolVLA worker and fine-tune (``scripts/setup/install_lerobot.sh``) |
+| ``SENSOR_SIM_GRID_CPU_SLOTS``, ``_JOBS_PER_GPU``, ``_GPU_FRACTION`` | logical CPUs, 12, 0.90 | parallel jobs of ``scripts/experiments/grid.py`` |
 
 Set by the launcher, not by users:
 

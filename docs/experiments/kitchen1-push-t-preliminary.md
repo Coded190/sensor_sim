@@ -3,7 +3,7 @@
 Config: [`configs/experiments/push-t-kitchen1-prelim.yaml`](../../configs/experiments/push-t-kitchen1-prelim.yaml).
 Driver: [`scripts/experiments/kitchen1_grid.sh`](../../scripts/experiments/kitchen1_grid.sh), which calls [`grid.py`](../../scripts/experiments/grid.py).
 
-**Status (2026-12-12): recipe fixed on `s0_rgb`; the full grid has not finished.** The first grid reached 1 success in 190 eval episodes (38 of 48 cells). Its scores say nothing about the sensors, for the reason below. With new demos, 50 of them, and longer training, ACT and Diffusion each reach 5 of 10.
+**Status (2026-12-13): both machines restart on new demos; there are no results yet.** The two earlier grids are superseded: their image encoders could collapse, the room was gray and the fast sensors used 1 spp. The new code refuses their demos. The sections below say what they taught.
 
 ## Why the first grid failed
 
@@ -32,6 +32,38 @@ Physical `s0_rgb`, the same 10 eval start poses in every row, one training seed.
 - **ACT's image stem collapsed** at a constant learning rate of 1e-4: its features stopped varying with the image, and swapping the image changed the action by 0.0 mm. With warmup, decay and clipping the swap changes it by 4.9 mm.
 - **Diffusion repeated one noise sample** at every replan. With seed 0 that added 1.9 mrad of yaw per step on held-out demos, and the T ended 10–16° turned in 9 of 10 episodes.
 
+### Ignored sensors (2026-12-13)
+
+With several sensors, ACT often ignored one or more of them. An image encoder trained from scratch returned the same features for every image. The table gives how far the action moves, in mm, when one sensor's input is swapped for that of another demo. ACT, one training seed, old gray demos.
+
+| Cell | Encoder | Steps | RGB | Polarization | Stereo | iToF | Held-out error |
+|---|---|---|---|---|---|---|---|
+| `stokes` fast | scratch, sensor dropout 0.3 | 10 000 | 0.05 | 1.82 | – | – | 4.40 |
+| `stokes` fast | ImageNet | 10 000 | 2.59 | 2.59 | – | – | 3.21 |
+| `stokes` physical | ImageNet | 10 000 | 2.99 | 2.67 | – | – | 2.87 |
+| `all` fast | ImageNet | 10 000 | 0.23 | 1.61 | 2.48 | 0.60 | 2.54 |
+| `all` physical | ImageNet | 10 000 | 0.80 | 1.37 | 3.01 | 0.12 | 2.74 |
+
+- Sensor dropout alone did not help. Starting every encoder from ImageNet weights did (`pretrained_stems`).
+- In `all`, a small response can also mean that another sensor carries the same information.
+
+### One training seed is noisy (2026-12-13)
+
+Two machines ran the same config with the same seeds. Both demo sets had 50 of 50 successes, but their files differ, and so did the results (ACT, scratch encoders, successes of 30):
+
+| Cell | RTX 5080 | RTX PRO 6000 |
+|---|---|---|
+| `imu` fast | 18 | 5 |
+| `events` fast | 9 | 18 |
+| `all` fast | 11 | 18 |
+| `itof` fast | 4 | 11 |
+| `stereo` fast | 13 | 8 |
+| `s0_rgb` fast | 7 | 7 |
+| `s0_rgb` physical | 6 | 13 |
+| `itof` physical | 6 | 10 |
+
+The differences imply a standard deviation of about 17 points between two runs of one cell. At that spread two cells must differ by about 48 points with one seed, or 28 with three, before the difference exceeds its 95 % interval. More eval episodes do not help, because most of the spread comes from the training.
+
 ### Faults found in the code audit (2026-12-12)
 
 All of them were fixed before the grid. The recipe tests above used only RGB, so the two sensor faults did not affect them.
@@ -49,7 +81,7 @@ All of them were fixed before the grid. The recipe tests above used only RGB, so
 
 ## Design
 
-The grid is 3 policies × 8 conditions × 2 sensor versions = 48 cells, in kitchen1, with one training seed (0).
+The main grid is 40 cells in kitchen1 with one training seed (0): ACT on 8 conditions × 2 sensor versions, Diffusion and SmolVLA on 6 × 2. Those two skip `imu` and `stereo_imu`: the policy already reads the arm's state, so we expect the IMU to add least. ACT tests it.
 
 - **Policies.** ACT and Diffusion Policy are faithful ports with a ResNet-18 stem per sensor. Each stem starts from ImageNet weights with frozen BatchNorm (`pretrained_stems`) and learns at a tenth of the rate of the rest. SmolVLA gets one camera per image sensor. Its SigLIP encoder is frozen for every condition, because training it with six cameras needs more than 16 GB.
 - **Conditions.** `s0_rgb`, `stokes`, `stereo`, `imu`, `itof`, `events`, `stereo_imu`, `all`.
@@ -63,11 +95,11 @@ The grid is 3 policies × 8 conditions × 2 sensor versions = 48 cells, in kitch
 
 ## Studies that answer the research questions
 
-The 48 cells alone cannot answer RQ1 and RQ2: they have one training seed, every sensor always present, one amount of data and one easy room. `kitchen1_grid.sh` runs these studies after the grid, in the same folder, except `seeds`: every cell gets one training seed for now. Until `seeds` has run, no gain counts as a finding.
+The main grid alone cannot answer RQ1 and RQ2: it has one training seed, every sensor always present, one amount of data and one easy room. These studies add the rest. They are part of the two shares below.
 
 | Study | Question | What runs | New trainings | New evals |
 |---|---|---|---|---|
-| `cross` | RQ2: does a policy trained on fast sensors work on physical ones? | Every checkpoint on the other sensor version, against the policy trained on that version | 0 | 48 |
+| `cross` | RQ2: does a policy trained on fast sensors work on physical ones? | ACT checkpoints on the other sensor version, against the policy trained on that version | 0 | 16 |
 | `drop` | RQ1: redundancy and sensor loss | ACT `all`, with and without modality dropout (0.3, RGB included), with each sensor missing in turn | 2 | 26 |
 | `samples` | RQ1: sample efficiency | ACT on 10 and 20 demos for `s0_rgb`, `stereo`, `itof`, `all`; 50 demos come from the grid. Same number of steps | 16 | 16 |
 | `seeds` | Is a gain larger than the training noise? | ACT, all 16 cells, training seeds 1 and 2 | 32 | 32 |
@@ -75,28 +107,46 @@ The 48 cells alone cannot answer RQ1 and RQ2: they have one training seed, every
 | `challenges` | RQ1: which sensors help when the policy can train in the hard condition? | ACT, all 16 cells, in two scenes: the T in the counter's colour, and dim light. Each has its own demos in `<run>/challenges/<name>/` | 32 | 32 |
 
 - **Dim** is refused at eval only. Images are in radiance units, so a policy trained in the lit room would get inputs 200 times smaller. That tests the scaling, not the sensor.
-- **Why ACT only, outside `cross`.** It is the cheapest policy to train. A result from these studies is about ACT until it is repeated on another policy: `--studies seeds --study-policies diffusion` repeats the seed study on Diffusion.
+- **Why ACT only.** It is the cheapest policy to train. A result from these studies is about ACT until it is repeated on another policy.
 - **A gain counts as a finding** only if its sign is the same for every training seed. The interval over start poses alone is not enough.
-- **Still missing:** transparent and reflective objects, where depth sensors fail. The room is matte for now.
+- **Still missing:** transparent and reflective objects, occlusion, held-out objects and materials, sensor saturation and motion artifacts. The rooms now have real colors and see-through glass, but the T and the counter are opaque.
 
 The design follows published work: [policies lose performance when a sensor disappears unless training drops sensors too](https://proceedings.mlr.press/v270/skand25a.html); [extra sensors can hurt when there is little data](https://arxiv.org/html/2603.28422); [simulated sensor noise decides whether a depth policy transfers](https://huggingface.co/papers/2509.02530).
 
 ## How to run
 
+Every machine runs the same commit, config and demos. Each one runs its own share of the jobs, so no training or eval is repeated. A comparison never mixes machines: a policy, a study or a training seed stays in one share. `SHARES` in `grid.py` defines them, and `tests/test_grid.py` checks that they do not overlap.
+
+| Order | `--share 1` | `--share 2` |
+|---|---|---|
+| 1 | Demos, then ACT: 16 cells | Diffusion: 12 cells |
+| 2 | ACT studies: `cross`, `camouflage`, `drop`, `samples` | `challenges` (ACT): camouflage, then dim |
+| 3 | SmolVLA: 12 cells | ACT training seed 2: 16 cells |
+| 4 | ACT training seed 1: 16 cells | |
+| **Trainings / evals** | **62 / 118** | **60 / 60** |
+
 On a prepared machine (see [`docs/setup.md`](../setup.md), "New machine"):
 
 ```bash
-uv run python scripts/setup/check_machine.py        # every line ok
-make smoke                                          # 80 scripted steps under Isaac
-scripts/experiments/kitchen1_grid.sh --dry-run      # list the jobs
-scripts/experiments/kitchen1_grid.sh                # demos, the 48 cells, report, then the studies
+uv run python scripts/setup/check_machine.py                 # every line ok
+make smoke                                                   # 80 scripted steps under Isaac
+scripts/experiments/kitchen1_grid.sh --share 1 --dry-run     # list the jobs
+scripts/experiments/kitchen1_grid.sh --share 1               # first machine
+
+# Second machine, after share 1 has its demos. RUN1 and RUN2 are the two run folders.
+rsync -a "$RUN1"/episodes "$RUN1"/episodes_heldout "$RUN2"/
+scripts/experiments/kitchen1_grid.sh --share 2 --run-dir "$RUN2" --same-as "$RUN1"/grid/fingerprint.json
 ```
 
+Without options the script runs both shares on one machine.
+
+- **What must match.** Each driver writes `grid/fingerprint.json`: hashes of the code, the config and the demos, the pretrained weights, and package versions. `--same-as` refuses to start if one of them differs. GPU, driver and host may differ. The driver also refuses uncommitted changes.
 - **Where output goes.** The run lives in `$SENSOR_SIM_OUTPUT_DIR/push-t-kitchen1-prelim/grid/`. Rerun the same command to resume. Logs are in `grid/logs/<job>.log`. Status, wall time and peak memory per job are in `grid/state.json`.
 - **GPU use.** The driver uses every visible GPU and fills up to 90 % of each card's memory (`--gpu-fraction`).
 - **SmolVLA recipe.** The script freezes SigLIP on every machine, so a 16 GB and a 96 GB card run the same experiment. `--no-freeze-vision` trains SigLIP too. That needs more than 16 GB with six cameras, and its results must not be mixed with frozen ones.
 - **Held-out demos.** A job collects 6 demos with seeds 500–505 into `episodes_heldout/`. No policy trains on them.
-- **Two machines.** Each machine needs its own run folder. `--skip-main --studies challenges` needs nothing from the main grid, so a second machine can run it alone. A lock (`grid/driver.lock`) stops two drivers from using one folder on shared storage.
+- **Two machines.** Each machine needs its own run folder. A lock (`grid/driver.lock`) stops two drivers from using one folder on shared storage.
+- **Parallel jobs.** Set `SENSOR_SIM_GRID_CPU_SLOTS` and the two variables beside it in `.env` (`docs/setup.md`). They change the speed, never the results.
 - **Moving a run.** Stop the driver, then copy the folder with `rsync -a`. The grid compares file times to find stale results, so a copy that changes the times would repeat finished jobs.
 - **Report.** `report` writes `report/` at the end. Copy the finished run with `make publish-run RUN=<run dir>`.
 

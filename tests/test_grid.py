@@ -50,6 +50,9 @@ def _args(run_dir: Path, **changes) -> argparse.Namespace:
         "max_jobs_per_gpu": 12,
         "cpu_slots": 16,
         "stop_on_failure": False,
+        "share": None,
+        "same_as": None,
+        "allow_uncommitted": True,
         "dry_run": True,
     }
     values.update(changes)
@@ -395,3 +398,60 @@ def test_a_taken_over_job_that_ends_without_output_is_retried(tmp_path):
     process.wait()
     scheduler.reap([{"index": 0, "total": 97_887.0, "name": "test"}])
     assert job.status == "pending"
+
+
+def _work(share: str, run_dir: Path) -> dict:
+    """The trainings and evals of one share, with the command of each."""
+    jobs = grid.Grid(_args(run_dir, share=share)).jobs.values()
+    return {job.name: job.argv for job in jobs if job.family in ("train", "eval")}
+
+
+def test_the_two_shares_repeat_no_work_and_make_the_whole_experiment(tmp_path):
+    one, two, everything = (_work(share, tmp_path) for share in ("1", "2", "all"))
+    assert not set(one) & set(two)
+    assert {**one, **two} == everything
+    assert sum(name.startswith("train-") for name in everything) == 122
+    assert sum(name.startswith("eval-") for name in everything) == 178
+
+
+@pytest.mark.parametrize("share", ["1", "2", "all"])
+def test_every_study_of_a_share_finds_the_checkpoint_it_needs(tmp_path, share):
+    jobs = grid.Grid(_args(tmp_path, share=share)).jobs
+    for job in jobs.values():
+        assert all(dep in jobs for dep in job.deps), job.name
+
+
+def test_a_share_starts_its_stages_in_order(tmp_path):
+    scheduler = grid.Grid(_args(tmp_path, share="1"))
+    assert [job.name for job in scheduler.ready()] == ["collect", "collect-heldout"]
+    for name in ("collect", "collect-heldout"):
+        scheduler.jobs[name].status = "done"
+    ready = scheduler.ready()
+    ranks = [job.stage for job in ready]
+    assert ranks == sorted(ranks)
+    assert ready[0].policy == "act" and not ready[0].study
+    assert ready[-1].study == "seeds" and "train.seed=1" in " ".join(ready[-1].argv)
+
+
+def test_share_2_refuses_to_collect_its_own_demos(tmp_path):
+    with pytest.raises(SystemExit, match="Copy them first"):
+        grid.Grid(_args(tmp_path, share="2")).check_identity()
+
+
+def test_uncommitted_changes_are_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(grid, "uncommitted", lambda: " M src/sensor_sim/config.py")
+    with pytest.raises(SystemExit, match="uncommitted changes"):
+        grid.Grid(_args(tmp_path, allow_uncommitted=False)).check_identity()
+
+
+def test_a_run_must_match_the_other_machine_except_for_its_hardware(tmp_path, monkeypatch):
+    mine = {"code": "a", "demos": "d", "gpu": ["RTX 5080"], "driver": "580", "host": "one"}
+    monkeypatch.setattr(grid, "fingerprint", lambda *_: dict(mine))
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps({**mine, "gpu": ["RTX PRO 6000"], "driver": "595", "host": "two"}))
+    run = tmp_path / "run"
+    grid.Grid(_args(run, same_as=other)).check_identity()
+    assert json.loads((run / "grid" / "fingerprint.json").read_text()) == mine
+    other.write_text(json.dumps({**mine, "demos": "e"}))
+    with pytest.raises(SystemExit, match="demos: d here, e there"):
+        grid.Grid(_args(run, same_as=other)).check_identity()

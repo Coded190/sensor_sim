@@ -33,9 +33,12 @@ trained with and without modality dropout; ``samples`` trains ACT on 10 and 20 d
 repeats the ACT cells with training seeds 1 and 2; ``challenges`` collects demos in camouflage and
 in dim light and trains and evals the ACT cells on them, in ``<run>/challenges/<name>``.
 
-To split the work between machines, give each one its own run folder: ``--skip-main --studies
-challenges`` needs nothing from the main grid. Studies that use the main checkpoints run where those
-are. ``grid/driver.lock`` stops a second driver, also one on another machine, from using the same folder.
+To split the work between machines, give each one its own run folder and its own ``--share``: ``1`` and
+``2`` have no training or eval in common, and ``all`` is both on one machine (``SHARES``). Share 1 collects
+the demos; copy its ``episodes`` and ``episodes_heldout`` into the folder of share 2, which never collects
+them again. Every driver writes ``grid/fingerprint.json`` (code, config, demos, weights, versions), and
+``--same-as <the other run>/grid/fingerprint.json`` refuses to start when one that must match differs.
+``grid/driver.lock`` stops a second driver, also one on another machine, from using the same folder.
 
 Resumable: a job is skipped when its output exists (collect_summary.json with
 every episode kept; a checkpoint's final/metrics.json with this run's step count,
@@ -51,6 +54,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import hashlib
 import json
 import os
 import platform
@@ -61,7 +65,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from itertools import product
 from pathlib import Path
 
@@ -138,6 +142,45 @@ SAMPLE_DEMOS = (10, 20)
 SAMPLE_CONDITIONS = ("s0_rgb", "stereo", "itof", "all")
 TRAIN_SEEDS = (1, 2)
 
+CONDITIONS = ("s0_rgb", "stokes", "stereo", "imu", "itof", "events", "stereo_imu", "all")
+# The policy already reads the arm's state, so the IMU is expected to add least. Only ACT tests it.
+CORE_CONDITIONS = ("s0_rgb", "stokes", "stereo", "itof", "events", "all")
+
+
+@dataclass(frozen=True)
+class Share:
+    """One machine's part of the experiment. Every comparison stays inside one share.
+
+    ``order`` ranks the stages: a job starts only after every waiting job of an earlier stage that
+    fits has started. A stage is a policy of the main grid, ``studies``, a challenge, or ``seeds``.
+    """
+
+    main: dict[str, tuple[str, ...]]  # policy -> conditions
+    studies: tuple[str, ...]
+    train_seeds: tuple[int, ...]
+    order: tuple[str, ...]
+
+
+ACT_STUDIES = ("cross", "camouflage", "drop", "samples")
+SHARES = {
+    "1": Share(
+        {"act": CONDITIONS, "smolvla": CORE_CONDITIONS},
+        (*ACT_STUDIES, "seeds"),
+        (1,),
+        ("act", "studies", "smolvla", "seeds"),
+    ),
+    "2": Share({"diffusion": CORE_CONDITIONS}, ("challenges", "seeds"), (2,), ("diffusion", *CHALLENGES, "seeds")),
+}
+SHARES["all"] = Share(
+    {**SHARES["1"].main, **SHARES["2"].main},
+    (*ACT_STUDIES, "challenges", "seeds"),
+    TRAIN_SEEDS,
+    ("act", "studies", "diffusion", *CHALLENGES, "smolvla", "seeds"),
+)
+# What may differ between two machines that run one experiment.
+MACHINE_FIELDS = ("host", "gpu", "driver")
+CODE_FOLDERS = ("src", "scripts", "configs", "data", "third_party")
+
 # CPU slots: Isaac steps physics on the CPU and v2e runs there too.
 CPU_SLOTS = {"collect": 3, "eval": 3, "train": 2, "report": 1}
 
@@ -155,6 +198,7 @@ class Job:
     eval_key: str = "0"
     study: str = ""  # empty for the main grid
     root: str = ""  # folder of this job's run inside the grid's run directory
+    stage: int = 0  # rank in the share's order; 0 for every job without --share
     # runtime
     status: str = "pending"  # pending | running | done | failed | skipped
     attempts: int = 0
@@ -170,6 +214,72 @@ class Job:
     @property
     def family(self) -> str:
         return self.kind.split("_")[0]
+
+
+# ---------------------------------------------------------------- same experiment on two machines
+
+
+def _output(*argv: str) -> str | None:
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, check=True, timeout=120, cwd=REPO)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip()
+
+
+def _demos(folder: Path) -> str | None:
+    from sensor_sim.training.log import dataset_identity
+
+    return dataset_identity(folder)["sha256"] if (folder / "collect_summary.json").is_file() else None
+
+
+def fingerprint(config, run: RunLayout, scene: str, recipe: dict) -> dict:
+    """What decides the results of a run, as hashes and versions, and the machine it runs on."""
+    from sensor_sim.policies.encoders.pretrained import URL, imagenet_weights
+    from sensor_sim.utils.run_metadata import package_versions
+
+    smolvla = None
+    if Path(lerobot_python()).exists():
+        script = (
+            "import json, torch, lerobot; from huggingface_hub import snapshot_download as find; print(json.dumps("
+            "{'lerobot': lerobot.__version__, 'torch': torch.__version__, 'weights': [find(name, local_files_only=True)"
+            ".rsplit('/', 1)[-1] for name in ('lerobot/smolvla_base', 'HuggingFaceTB/SmolVLM2-500M-Video-Instruct')]}))"
+        )
+        answer = _output(str(lerobot_python()), "-c", script)
+        smolvla = json.loads(answer.splitlines()[-1]) if answer else None
+    imagenet = None
+    if config.policy.options.get("pretrained_stems"):
+        imagenet_weights()  # downloads once and checks the hash in the file name
+        imagenet = URL.rsplit("/", 1)[-1]
+    # A checkout without git (a copy) has no code hash, so it never matches.
+    trees = [_output("git", "rev-parse", f"HEAD:{folder}") for folder in CODE_FOLDERS]
+    resolved = json.dumps({"config": asdict(config), **recipe}, sort_keys=True, default=str)
+    versions = package_versions()
+    return {
+        "code": hashlib.sha256(" ".join(trees).encode()).hexdigest()[:16] if all(trees) else None,
+        "config": hashlib.sha256(resolved.encode()).hexdigest()[:16],
+        "demos": _demos(run.episodes(scene)),
+        "heldout": _demos(run.heldout(scene)),
+        "imagenet": imagenet,
+        "smolvla": smolvla,
+        "packages": {name: versions[name] for name in ("torch", "numpy", "mitsuba")},
+        "host": platform.node(),
+        "gpu": sorted({device["name"] for device in gpus()}),
+        "driver": (_output("nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader") or "").split("\n")[0],
+    }
+
+
+def differences(mine: dict, other: dict) -> list[str]:
+    """The fields that must match and do not."""
+    names = [name for name in {**mine, **other} if name not in MACHINE_FIELDS]
+    return [
+        f"{name}: {mine.get(name)} here, {other.get(name)} there" for name in names if mine.get(name) != other.get(name)
+    ]
+
+
+def uncommitted() -> str:
+    """Changes to tracked files that git has not recorded."""
+    return _output("git", "status", "--porcelain", "--untracked-files=no") or ""
 
 
 # ---------------------------------------------------------------- GPU / host probes
@@ -323,10 +433,15 @@ class Grid:
         self.state_path = self.grid_dir / "state.json"
         self.memory_path = self.grid_dir / "memory.json"
         self.seed = int(self.config.seed)
+        self.share = SHARES[args.share] if args.share else None
         self.policies = [p for p in args.policies.split(",") if p]
         self.versions = [v for v in args.versions.split(",") if v]
         self.conditions = [c for c in (args.conditions or ",".join(self.config.eval.conditions)).split(",") if c]
         self.studies = list(STUDIES) if args.studies == "all" else [s for s in args.studies.split(",") if s]
+        self.train_seeds = TRAIN_SEEDS
+        if self.share:
+            self.policies, self.studies = list(self.share.main), list(self.share.studies)
+            self.train_seeds = self.share.train_seeds
         unknown = set(self.studies) - set(STUDIES)
         if unknown:
             raise SystemExit(f"unknown studies: {', '.join(sorted(unknown))}; known: {', '.join(STUDIES)}")
@@ -382,7 +497,7 @@ class Grid:
     def _build(self) -> None:
         demos = self._collect_jobs()
         for policy in self.policies:
-            for condition in self.conditions:
+            for condition in self.share.main[policy] if self.share else self.conditions:
                 for version in self.versions:
                     cell = f"{policy}-{condition}-{version}"
                     if policy == "smolvla":
@@ -443,6 +558,9 @@ class Grid:
                 report = Job("report-studies", "report", self._sensor_sim("report"), ["report", *studied])
                 report.study = "report"
                 self.jobs[report.name] = report
+        if self.share:
+            for job in self.jobs.values():
+                job.stage = self._stage(job)
         stages = set(self.args.stages.split(","))
         for job in self.jobs.values():
             if self.is_done(job):
@@ -456,6 +574,18 @@ class Grid:
         ):
             for name in demos:
                 self.jobs[name].status = "done" if self.is_done(self.jobs[name]) else "skipped"
+
+    def _stage(self, job: Job) -> int:
+        """The rank of ``job`` in the share's order. The demos come first, the reports last."""
+        assert self.share is not None
+        if job.kind == "report" or not (job.policy or job.root):
+            return len(self.share.order) if job.kind == "report" else -1
+        stage = "studies" if job.study else job.policy
+        if job.study == "seeds":
+            stage = "seeds"
+        elif job.root:
+            stage = Path(job.root).name
+        return self.share.order.index(stage)
 
     # ------------------------------------------------------------ studies
 
@@ -490,7 +620,7 @@ class Grid:
         )
 
     def _study_cross(self) -> None:
-        for policy in self.policies:
+        for policy in self.study_policies if self.share else self.policies:
             for condition in self.conditions:
                 for version, other in (("fast", "physical"), ("physical", "fast")):
                     self._study_job("cross", policy, condition, version, showing=(f"eval.version={other}",))
@@ -515,7 +645,7 @@ class Grid:
 
     def _study_seeds(self) -> None:
         for seed, policy, condition, version in product(
-            TRAIN_SEEDS, self.study_policies, self.conditions, self.versions
+            self.train_seeds, self.study_policies, self.conditions, self.versions
         ):
             self._study_job("seeds", policy, condition, version, (f"train.seed={seed}",))
 
@@ -603,7 +733,7 @@ class Grid:
             for job in self.jobs.values()
         )
         for job in self.jobs.values():
-            if job.status != "pending" or (job.study and main_open):
+            if job.status != "pending" or (job.study and main_open and not self.share):
                 continue
             if job.kind == "report":
                 if all(self.jobs[d].status in ("done", "failed", "skipped") for d in job.deps):
@@ -614,7 +744,7 @@ class Grid:
         # Evals first (they free checkpoints into results), then the faster trainers, SmolVLA last.
         order = {"eval": 0, "collect": 0, "train": 1, "report": 2}
         policy_order = {"act": 0, "diffusion": 1, "smolvla": 2, "": 0}
-        return sorted(out, key=lambda job: (order[job.family], policy_order.get(job.policy, 3), job.name))
+        return sorted(out, key=lambda job: (job.stage, order[job.family], policy_order.get(job.policy, 3), job.name))
 
     def running(self) -> list[Job]:
         return [job for job in self.jobs.values() if job.status == "running"]
@@ -858,10 +988,31 @@ class Grid:
 
     # ------------------------------------------------------------ main loop
 
+    def check_identity(self) -> None:
+        """Refuse a run that would not be the same experiment as the other machine's. Records what this one is."""
+        changed = uncommitted()
+        if changed and not self.args.allow_uncommitted:
+            raise SystemExit(f"uncommitted changes; commit them, or pass --allow-uncommitted for a test:\n{changed}")
+        if self.args.share == "2" and any(not self.is_done(self.jobs[n]) for n in ("collect", "collect-heldout")):
+            raise SystemExit(
+                f"share 2 trains on the demos of share 1. Copy them first:\n"
+                f"  rsync -a <share 1 run>/episodes <share 1 run>/episodes_heldout {self.run_dir}/"
+            )
+        recipe = {"smolvla_steps": self.smolvla_steps, "smolvla_frozen": self.freeze_vision}
+        mine = fingerprint(self.config, self.run, self.scene, recipe)
+        print(f"event=grid_fingerprint {json.dumps(mine, sort_keys=True)}", flush=True)
+        if self.args.same_as:
+            found = differences(mine, json.loads(self.args.same_as.read_text(encoding="utf-8")))
+            if found:
+                raise SystemExit(f"not the same experiment as {self.args.same_as}:\n  " + "\n  ".join(found))
+        self.grid_dir.mkdir(parents=True, exist_ok=True)
+        _atomic_json(self.grid_dir / "fingerprint.json", mine)
+
     def preflight(self) -> None:
         devices = gpus()
         if not devices:
             raise SystemExit("no visible NVIDIA GPU (nvidia-smi found none)")
+        self.check_identity()
         smolvla = any(job.status == "pending" and job.policy == "smolvla" for job in self.jobs.values())
         if smolvla and not Path(lerobot_python()).exists():
             raise SystemExit(
@@ -984,6 +1135,11 @@ def main() -> int:
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE")
     parser.add_argument("--run-dir", type=Path, default=None, help="default: <SENSOR_SIM_OUTPUT_DIR>/<name>/grid")
+    parser.add_argument(
+        "--share", choices=sorted(SHARES), help="this machine's part; replaces --policies, --conditions and --studies"
+    )
+    parser.add_argument("--same-as", type=Path, help="fingerprint.json of the run this one must match")
+    parser.add_argument("--allow-uncommitted", action="store_true", help="for tests of the driver only")
     parser.add_argument("--policies", default="act,diffusion,smolvla")
     parser.add_argument("--versions", default="physical,fast")
     parser.add_argument("--conditions", default=None, help="default: eval.conditions from the config")
@@ -1004,12 +1160,30 @@ def main() -> int:
         default=False,
         help="train every SmolVLA cell with a frozen SigLIP",
     )
-    parser.add_argument("--gpu-fraction", type=float, default=0.90, help="share of each GPU's memory the grid may fill")
-    parser.add_argument("--max-jobs-per-gpu", type=int, default=12)
-    parser.add_argument("--cpu-slots", type=int, default=os.cpu_count() or 8, help="default: logical CPUs")
+    # These set the speed on one machine and never the results, so they may come from its .env.
+    parser.add_argument(
+        "--gpu-fraction",
+        type=float,
+        default=float(os.environ.get("SENSOR_SIM_GRID_GPU_FRACTION") or 0.90),
+        help="share of each GPU's memory the grid may fill; default SENSOR_SIM_GRID_GPU_FRACTION or 0.90",
+    )
+    parser.add_argument(
+        "--max-jobs-per-gpu",
+        type=int,
+        default=int(os.environ.get("SENSOR_SIM_GRID_JOBS_PER_GPU") or 12),
+        help="default SENSOR_SIM_GRID_JOBS_PER_GPU or 12",
+    )
+    parser.add_argument(
+        "--cpu-slots",
+        type=int,
+        default=int(os.environ.get("SENSOR_SIM_GRID_CPU_SLOTS") or os.cpu_count() or 8),
+        help="an eval takes 3 and a training 2; default SENSOR_SIM_GRID_CPU_SLOTS or the logical CPUs",
+    )
     parser.add_argument("--stop-on-failure", action="store_true")
     parser.add_argument("--dry-run", action="store_true", help="list jobs and commands, run nothing")
     args = parser.parse_args()
+    if args.share and (args.skip_main or args.conditions or args.studies):
+        parser.error("--share names its own conditions and studies")
     if shutil.which("nvidia-smi") is None and not args.dry_run:
         raise SystemExit("nvidia-smi not found")
     grid = Grid(args)
