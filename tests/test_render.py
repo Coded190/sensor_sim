@@ -152,6 +152,20 @@ def test_instance_move_changes_the_image_and_the_copper_t_has_s1():
 
 
 @pytest.mark.gpu
+def test_loaded_scenes_keep_thread_reordering_off():
+    import mitsuba as mi
+
+    require_variant()
+    scene = {"type": "scene", "shape": {"type": "sphere"}}
+    loaded = backend.load_bound_scene(scene)
+    try:
+        assert mi.traverse(loaded)["allow_thread_reordering"] is False
+        assert "allow_thread_reordering" not in scene
+    finally:
+        backend.release_scene(scene)
+
+
+@pytest.mark.gpu
 def test_release_scene_frees_the_loaded_scene():
     # A scene kept after its session stays in the Dr.Jit registry and is traced by every later record.
     pytest.importorskip("mitsuba")

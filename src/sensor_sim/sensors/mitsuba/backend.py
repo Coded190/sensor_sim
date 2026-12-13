@@ -290,7 +290,10 @@ def load_bound_scene(scene: dict):
     require_variant()
     try:
         with span("mi.load_dict"):
-            loaded = mi.load_dict(scene)
+            # OptiX thread reordering crashes long runs with CUDA_ERROR_ILLEGAL_ADDRESS (driver 595.99.02).
+            # Without it 30,855 renders passed; with it the same test crashed after about 2,000.
+            # Images differ no more than between two identical runs.
+            loaded = mi.load_dict({**scene, "allow_thread_reordering": False})
     except Exception as exc:
         text = str(exc).lower()
         if "out of memory" in text or "outofmemory" in text:
