@@ -35,7 +35,7 @@ See [docs/architecture.md](docs/architecture.md) and [docs/extending.md](docs/ex
 | Regenerable local caches | `SENSOR_SIM_CACHE_DIR`, defaults to `~/.cache/sensor_sim` |
 | Lab storage rules | `/mnt/hologram/AGENTS.md` and `/mnt/scratch/AGENTS.md` |
 
-See [docs/setup.md](docs/setup.md) for `SENSOR_SIM_ISAAC`, `SENSOR_SIM_ISAAC_VENV`, `SENSOR_SIM_DATA_DIR`, `SENSOR_SIM_PANDA_URDF`, `SENSOR_SIM_BLENDER`, `SENSOR_SIM_VISIONSIM`, and `SENSOR_SIM_MITSUBA_SRC`.
+Settings of one machine go in `.env` (template `.env.example`), never in code, configs or data. See [docs/setup.md](docs/setup.md) for `SENSOR_SIM_ISAAC`, `SENSOR_SIM_ISAAC_VENV`, `SENSOR_SIM_DATA_DIR`, `SENSOR_SIM_PANDA_URDF`, `SENSOR_SIM_BLENDER`, `SENSOR_SIM_VISIONSIM`, and `SENSOR_SIM_MITSUBA_SRC`.
 
 ## Git and writing
 

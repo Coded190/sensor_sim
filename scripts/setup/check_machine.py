@@ -19,11 +19,11 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 
-from sensor_sim.paths import cache_root, data_root, lerobot_python, output_root, repo_path  # noqa: E402
+from sensor_sim.paths import cache_root, data_root, isaac_python, lerobot_python, output_root, repo_path  # noqa: E402
 
 SCENES = ("kitchen1", "diningroom", "ultramodern")
 MIN_DRIVER = 580  # torch cu132 in the project venv needs a CUDA 13 driver
-MIN_FREE_GB = 60  # 20 demos ~4 GB, 48 checkpoints, SmolVLA ~1 GB each, logs, caches
+MIN_FREE_GB = 60  # 50 demos ~7 GB, about 130 checkpoints, SmolVLA ~1 GB each, logs, caches
 results: list[tuple[str, bool, str, bool]] = []
 
 
@@ -108,9 +108,10 @@ def storage_checks() -> None:
 
 
 def isaac_checks() -> None:
-    configured = os.environ.get("SENSOR_SIM_ISAAC_VENV") or os.environ.get("SENSOR_SIM_ISAAC")
-    check("Isaac Sim configured", bool(configured), configured or "set SENSOR_SIM_ISAAC_VENV (install_isaac.sh)")
-    if not configured:
+    try:
+        check("Isaac Sim configured", True, str(isaac_python()))
+    except FileNotFoundError as error:
+        check("Isaac Sim configured", False, str(error))
         return
     code, out = run(
         [

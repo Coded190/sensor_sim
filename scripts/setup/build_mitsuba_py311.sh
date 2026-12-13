@@ -3,17 +3,18 @@
 # Sim's Python 3.11 and install it into a cache folder that the Isaac launcher
 # puts ahead of Isaac's own site-packages. Isaac's venv is not modified.
 #
-#   SENSOR_SIM_ISAAC_VENV=/path/to/isaacsim-venv bash scripts/setup/build_mitsuba_py311.sh
+#   scripts/setup/build_mitsuba_py311.sh        # Isaac's venv: SENSOR_SIM_ISAAC_VENV, else <repo>/.venv-isaac
 #
 # Output: $SENSOR_SIM_MITSUBA_PY311 (default ~/.cache/sensor_sim/mitsuba-reuse-graph-cp311).
 # Success line: event=mitsuba_py311_ok.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$ROOT/scripts/setup/env.sh"
 SRC="${SENSOR_SIM_MITSUBA_SRC:-$ROOT/third_party/mitsuba3}"
-CACHE="${SENSOR_SIM_CACHE_DIR:-$HOME/.cache/sensor_sim}"
+CACHE="${SENSOR_SIM_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/sensor_sim}"
 TARGET="${SENSOR_SIM_MITSUBA_PY311:-$CACHE/mitsuba-reuse-graph-cp311}"
-PYTHON="${SENSOR_SIM_ISAAC_VENV:?set SENSOR_SIM_ISAAC_VENV to the Isaac Sim venv}/bin/python"
+PYTHON="${SENSOR_SIM_ISAAC_VENV:-$ROOT/.venv-isaac}/bin/python"
 WHEELS="$CACHE/wheels"
 
 if ! grep -q "m_reuse_graph" "$SRC/include/mitsuba/render/integrator.h"; then

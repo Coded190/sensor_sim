@@ -83,9 +83,9 @@ def build_setup(scene: str) -> Path:
         "tee": (goal + np.array([0.0, 0.0, 0.01])).tolist(),
         "arm_scale": float(record.get("arm_scale", 1.0)),
         "t_scale": float(record.get("t_scale", 1.0)),
-        "arm_obj": str(arm),
-        "tee_obj": str(tee),
-        "out": str(out),
+        "arm_obj": arm.name,  # paths are relative to the manifest, so it works in any checkout
+        "tee_obj": tee.name,
+        "out": f"../{out.name}",
     }
     if "goal_outline_surface_z_m" in record:
         vertices, faces = load_obj(tee)

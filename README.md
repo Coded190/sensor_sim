@@ -30,7 +30,7 @@ Details, environment variables and lab-machine settings: [docs/setup.md](docs/se
 git clone https://github.com/Coded190/sensor_sim.git && cd sensor_sim
 bash scripts/setup/install_forks.sh     # check/apply the Mitsuba and VisionSIM patches
 uv sync --locked                        # builds the patched Mitsuba on first run
-export SENSOR_SIM_ISAAC_VENV=/path/to/isaacsim-venv
+scripts/setup/install_isaac.sh          # Isaac Sim in .venv-isaac; for another path see .env.example
 uv run sensor-sim list                  # registered robots, backends, sensors, tasks, policies
 make test                               # CPU tests
 ```

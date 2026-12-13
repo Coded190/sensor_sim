@@ -82,9 +82,10 @@ def test_isaac_commands_reexec_and_fake_backend_does_not(monkeypatch, tmp_path):
     assert len(calls) == 1
 
 
-def test_isaac_environment_requires_configuration(monkeypatch):
+def test_isaac_environment_requires_configuration(monkeypatch, tmp_path):
     monkeypatch.delenv("SENSOR_SIM_ISAAC", raising=False)
     monkeypatch.delenv("SENSOR_SIM_ISAAC_VENV", raising=False)
+    monkeypatch.setattr("sensor_sim.paths._REPO_ROOT", tmp_path)  # this checkout may have its own .venv-isaac
     with pytest.raises(FileNotFoundError, match="SENSOR_SIM_ISAAC"):
         launch.isaac_environment({})
 

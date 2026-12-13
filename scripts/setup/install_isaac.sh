@@ -5,10 +5,11 @@
 #   scripts/setup/install_isaac.sh                                # venv at <repo>/.venv-isaac
 #   SENSOR_SIM_ISAAC_VENV=/path/to/venv scripts/setup/install_isaac.sh
 #
-# Then add `export SENSOR_SIM_ISAAC_VENV=<that path>` to ~/.bashrc.
+# The default needs no configuration. For another path, put SENSOR_SIM_ISAAC_VENV in .env (.env.example).
 # Versions are pinned by isaac-constraints.txt, frozen from the working lab venv (2026-12-12).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$ROOT/scripts/setup/env.sh"
 VENV="${SENSOR_SIM_ISAAC_VENV:-$ROOT/.venv-isaac}"
 PYTHON="$VENV/bin/python"
 CONSTRAINTS="$ROOT/scripts/setup/isaac-constraints.txt"
@@ -26,4 +27,4 @@ uv pip install --python "$PYTHON" -c "$CONSTRAINTS" -e "$ROOT/third_party/vision
 SENSOR_SIM_ISAAC_VENV="$VENV" bash "$ROOT/scripts/setup/build_mitsuba_py311.sh"
 SENSOR_SIM_ISAAC_VENV="$VENV" "$ROOT/scripts/with_isaac.sh" -c \
   "import isaacsim, isaaclab, mitsuba, visionsim, sensor_sim.envs.rollouts; print('event=isaac_env_ok')"
-echo "Add to ~/.bashrc:  export SENSOR_SIM_ISAAC_VENV=$VENV"
+[[ "$VENV" == "$ROOT/.venv-isaac" ]] || echo "Put this line in $ROOT/.env:  SENSOR_SIM_ISAAC_VENV=$VENV"

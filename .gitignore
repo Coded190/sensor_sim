@@ -26,5 +26,8 @@ __pycache__/
 *.blend
 *.blend1
 
+# Settings of this machine (template: .env.example).
+/.env
+
 # Machine-specific Claude Code settings (paths on this host).
 .claude/settings.local.json

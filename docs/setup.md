@@ -44,20 +44,18 @@ These steps take a fresh Linux machine with an NVIDIA GPU to a running grid. Eve
    ```
 3. **Isaac Sim.** This takes about 20 GB of downloads, plus a Mitsuba build for Python 3.11.
    ```bash
-   scripts/setup/install_isaac.sh
-   echo "export SENSOR_SIM_ISAAC_VENV=$PWD/.venv-isaac" >> ~/.bashrc
+   scripts/setup/install_isaac.sh       # makes .venv-isaac, which sensor_sim finds by itself
    ```
-4. **LeRobot, for SmolVLA.** The script also downloads `lerobot/smolvla_base` and its VLM backbone. Set `HF_HOME` first to keep them off a small home disk. sensor_sim finds `.venv-lerobot` by itself.
+4. **LeRobot, for SmolVLA.** The script also downloads `lerobot/smolvla_base` and its VLM backbone. Set `HF_HOME` in `.env` first to keep them off a small home disk. sensor_sim finds `.venv-lerobot` by itself.
    ```bash
    scripts/setup/install_lerobot.sh
    ```
-5. **Storage.** Optional; without it, runs go to `outputs/` in the repository.
+5. **Settings of this machine.** Optional; without them, runs go to `outputs/` in the repository. Put `SENSOR_SIM_OUTPUT_DIR` on a large disk:
    ```bash
-   echo "export SENSOR_SIM_OUTPUT_DIR=/big/disk/sensor-sim/runs" >> ~/.bashrc
+   cp .env.example .env     # then edit; git ignores .env
    ```
 6. **Check.**
    ```bash
-   source ~/.bashrc
    uv run python scripts/setup/check_machine.py
    make test
    make smoke
@@ -87,11 +85,11 @@ Mitsuba compiles its kernels for the GPU at run time. An RTX 6000 Ada (sm_89) an
 ## Isaac Sim
 
 The physics commands (`smoke`, `collect`, `eval`) re-execute themselves under
-Isaac Sim's own interpreter. Point the code at it with **one** of:
+Isaac Sim's own interpreter. They find `.venv-isaac` by themselves. For an install elsewhere, put **one** of these in `.env`:
 
 ```bash
-export SENSOR_SIM_ISAAC_VENV=/path/to/isaacsim-venv        # pip-installed Isaac Sim (Python 3.11)
-export SENSOR_SIM_ISAAC=/path/to/isaac-sim/python.sh       # binary Isaac Sim install
+SENSOR_SIM_ISAAC_VENV=/path/to/isaacsim-venv        # pip-installed Isaac Sim (Python 3.11)
+SENSOR_SIM_ISAAC=/path/to/isaac-sim/python.sh       # binary Isaac Sim install
 ```
 
 Check it with `scripts/with_isaac.sh --print-env`, then run
@@ -139,15 +137,20 @@ Only the scene authoring commands need Blender. Unpack Blender 4.5.9 to
 
 ## Environment variables
 
-`src/sensor_sim/paths.py` is the only code that reads them; its docstring is the
-reference. The common ones:
+Set them in the shell or in `.env` at the top of the repository (template: `.env.example`).
+The shell wins over `.env`. `src/sensor_sim/paths.py` is the only Python code that reads the
+paths, and its docstring is the reference; the setup scripts read `.env` through
+`scripts/setup/env.sh`.
+
+Code, configs and scene records never contain one machine's folders. `tests/test_paths.py` fails
+if a tracked file does. The common variables:
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `SENSOR_SIM_OUTPUT_DIR` | `outputs/` | run directories |
 | `SENSOR_SIM_RESULTS_DIR` | unset | where `publish-run` copies finished runs |
-| `SENSOR_SIM_CACHE_DIR` | `~/.cache/sensor_sim` | regenerable caches |
-| `SENSOR_SIM_ISAAC_VENV` / `SENSOR_SIM_ISAAC` | unset | Isaac Sim interpreter |
+| `SENSOR_SIM_CACHE_DIR` | `$XDG_CACHE_HOME/sensor_sim`, else `~/.cache/sensor_sim` | regenerable caches |
+| `SENSOR_SIM_ISAAC_VENV` / `SENSOR_SIM_ISAAC` | `.venv-isaac` / unset | Isaac Sim interpreter |
 | `SENSOR_SIM_BLENDER` | `tools/blender-4.5.9-linux-x64/blender` | Blender |
 | `SENSOR_SIM_DATA_DIR` | `data/` | robot descriptions and scene inputs |
 | `SENSOR_SIM_PANDA_URDF` | Panda URDF under `data/robots/` | override the Panda description |
@@ -158,14 +161,15 @@ reference. The common ones:
 
 ## Lab machines (CIRP lab NAS)
 
-Keep run outputs off the nearly full system disk. Add to `~/.bashrc`:
+Keep run outputs off the nearly full system disk. Put in `.env`:
 
 ```bash
-export SENSOR_SIM_OUTPUT_DIR=/mnt/scratch/$USER/sensor-sim/runs              # no snapshots, may be cleaned
-export SENSOR_SIM_RESULTS_DIR=/mnt/hologram/projects/sensor-sim/results      # snapshotted nightly
-export SENSOR_SIM_ISAAC_VENV=/path/to/your/isaacsim-venv
+SENSOR_SIM_OUTPUT_DIR=/mnt/scratch/$USER/sensor-sim/runs
+SENSOR_SIM_RESULTS_DIR=/mnt/hologram/projects/sensor-sim/results
+SENSOR_SIM_ISAAC_VENV=/path/to/your/isaacsim-venv
 ```
 
+- Scratch has no snapshots and may be cleaned. Hologram is snapshotted nightly.
 - Runs in progress (episodes, checkpoints, logs) live on scratch. Copy finished
   runs with `make publish-run RUN=<run dir>`: it uses `rsync -rlt` (the NAS cannot
   keep file owners). It copies the report directory, final checkpoints, and
@@ -180,6 +184,6 @@ export SENSOR_SIM_ISAAC_VENV=/path/to/your/isaacsim-venv
 | Message | Cause |
 |---|---|
 | `reason=reuse_graph_unavailable` | Mitsuba was not built from `third_party/mitsuba3`; run `uv sync --locked` |
-| `Isaac Sim is not configured` | set `SENSOR_SIM_ISAAC_VENV` or `SENSOR_SIM_ISAAC` |
+| `Isaac Sim is not configured` | run `scripts/setup/install_isaac.sh`, or set `SENSOR_SIM_ISAAC_VENV` or `SENSOR_SIM_ISAAC` |
 | `reason=scene_bundle_missing` | the room has no `bundle/`; run `sensor-sim scenes export --scenes <room>` |
 | `Blender not found` | set `SENSOR_SIM_BLENDER` |

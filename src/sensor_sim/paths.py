@@ -1,16 +1,19 @@
 """Where everything lives on disk. This is the only module that reads environment variables.
 
-Defaults resolve inside the repository, so a fresh clone works without any
-configuration except Isaac Sim, which is installed outside the repository.
+No path to a particular machine belongs in the code. Defaults resolve inside the
+repository or the user's cache folder, so a fresh clone works without configuration
+once the setup scripts have run. A machine that keeps things elsewhere sets the
+variables below, in its shell or in ``<repo>/.env`` (copy ``.env.example``; git
+ignores ``.env``). A variable set in the shell wins over ``.env``.
 
 | Variable                         | Default                                  | Used for |
 |----------------------------------|------------------------------------------|----------|
 | ``SENSOR_SIM_DATA_DIR``          | ``<repo>/data``                          | robot descriptions and scene inputs |
 | ``SENSOR_SIM_OUTPUT_DIR``        | ``<repo>/outputs``                       | run directories (episodes, checkpoints, evals, logs) |
 | ``SENSOR_SIM_RESULTS_DIR``       | unset                                    | where ``publish-run`` copies finished runs |
-| ``SENSOR_SIM_CACHE_DIR``         | ``~/.cache/sensor_sim``                  | regenerable caches (robot OBJ meshes, Isaac USD import) |
-| ``SENSOR_SIM_ISAAC``             | ``scripts/setup/isaac_python.sh`` when ``SENSOR_SIM_ISAAC_VENV`` is set | Isaac Sim's ``python.sh`` or a venv python |
-| ``SENSOR_SIM_ISAAC_VENV``        | unset                                    | pip-installed Isaac Sim venv used by ``isaac_python.sh`` |
+| ``SENSOR_SIM_CACHE_DIR``         | ``$XDG_CACHE_HOME/sensor_sim``, else ``~/.cache/sensor_sim`` | regenerable caches (robot OBJ meshes, Isaac USD import) |
+| ``SENSOR_SIM_ISAAC``             | ``scripts/setup/isaac_python.sh``, which runs the venv below | Isaac Sim's ``python.sh`` or a venv python |
+| ``SENSOR_SIM_ISAAC_VENV``        | ``<repo>/.venv-isaac``                   | pip-installed Isaac Sim venv (``scripts/setup/install_isaac.sh``) |
 | ``SENSOR_SIM_PANDA_URDF``        | ``<data>/robots/franka_description/robots/panda_arm_hand.urdf`` | Panda URDF |
 | ``SENSOR_SIM_BLENDER``           | ``<repo>/tools/blender-4.5.9-linux-x64/blender`` | Blender binary for scene export |
 | ``SENSOR_SIM_VISIONSIM``         | ``<repo>/third_party/visionsim``         | VisionSIM source tree |
@@ -34,6 +37,35 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BLENDER_REL = Path("tools/blender-4.5.9-linux-x64/blender")
 PANDA_URDF_DATA_REL = Path("robots/franka_description/robots/panda_arm_hand.urdf")
 _TRUE = {"1", "true", "yes"}
+
+
+def load_env_file(path: Path) -> list[str]:
+    """Set the ``KEY=VALUE`` lines of a ``.env`` file that the environment does not set yet; returns their names.
+
+    ``scripts/setup/env.sh`` reads the same file for the shell scripts. Written out instead
+    of using python-dotenv, because three interpreters import this module.
+    """
+    if not path.is_file():
+        return []
+    added = []
+    for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        line = raw.strip().removeprefix("export ").strip()
+        if not line or line.startswith("#"):
+            continue
+        name, separator, value = line.partition("=")
+        name, value = name.strip(), value.strip()
+        if not separator or not name.isidentifier():
+            raise ValueError(f"{path}:{number}: expected KEY=VALUE, found {raw!r}")
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if name not in os.environ:
+            os.environ[name] = os.path.expandvars(value)
+            added.append(name)
+    return added
+
+
+# Child processes (Isaac, LeRobot, grid jobs) inherit what this sets.
+load_env_file(_REPO_ROOT / ".env")
 
 
 def _env(name: str) -> str:
@@ -82,7 +114,7 @@ def scene_root(scene: str) -> Path:
 
 
 def output_root() -> Path:
-    """Run directories. On the lab machines this points at /mnt/scratch (see docs/setup.md)."""
+    """Run directories. Point this at a large disk (docs/setup.md)."""
     return _env_path("SENSOR_SIM_OUTPUT_DIR") or repo_path("outputs")
 
 
@@ -96,7 +128,12 @@ def results_root() -> Path:
 
 def cache_root() -> Path:
     """Caches that are rebuilt on demand and never committed."""
-    return _env_path("SENSOR_SIM_CACHE_DIR") or Path.home() / ".cache" / "sensor_sim"
+    configured = _env_path("SENSOR_SIM_CACHE_DIR")
+    if configured is not None:
+        return configured
+    # The XDG specification ignores a relative XDG_CACHE_HOME.
+    xdg = Path(_env("XDG_CACHE_HOME"))
+    return (xdg if xdg.is_absolute() else Path.home() / ".cache") / "sensor_sim"
 
 
 def mitsuba_py311_root() -> Path:
@@ -108,14 +145,9 @@ def lerobot_python() -> Path:
     """Interpreter of the LeRobot environment that runs SmolVLA.
 
     ``SENSOR_SIM_LEROBOT_PYTHON``, else ``<repo>/.venv-lerobot`` (made by
-    ``scripts/setup/install_lerobot.sh``), else the original lab checkout.
+    ``scripts/setup/install_lerobot.sh``).
     """
-    configured = _env_executable("SENSOR_SIM_LEROBOT_PYTHON")
-    if configured is not None:
-        return configured
-    local = repo_path(".venv-lerobot", "bin", "python")
-    legacy = Path.home() / "moore" / "lerobot" / ".venv" / "bin" / "python"
-    return legacy if not local.exists() and legacy.exists() else local
+    return _env_executable("SENSOR_SIM_LEROBOT_PYTHON") or repo_path(".venv-lerobot", "bin", "python")
 
 
 def visionsim_root() -> Path:
@@ -140,15 +172,20 @@ def panda_urdf() -> Path:
     return _env_path("SENSOR_SIM_PANDA_URDF") or data_root() / PANDA_URDF_DATA_REL
 
 
+def isaac_venv() -> Path:
+    """Pip-installed Isaac Sim environment; ``scripts/setup/isaac_python.sh`` uses the same rule."""
+    return _env_executable("SENSOR_SIM_ISAAC_VENV") or repo_path(".venv-isaac")
+
+
 def isaac_python() -> Path:
-    """Isaac Sim's interpreter: ``SENSOR_SIM_ISAAC``, else the venv shim when ``SENSOR_SIM_ISAAC_VENV`` is set."""
+    """Isaac Sim's interpreter: ``SENSOR_SIM_ISAAC``, else the shim that runs ``isaac_venv()``."""
     path = _env_executable("SENSOR_SIM_ISAAC")
     if path is None:
-        if _env("SENSOR_SIM_ISAAC_VENV"):
+        if (isaac_venv() / "bin" / "python").exists():
             return repo_path("scripts", "setup", "isaac_python.sh")
         raise FileNotFoundError(
-            "Isaac Sim is not configured: set SENSOR_SIM_ISAAC to its python.sh, "
-            "or SENSOR_SIM_ISAAC_VENV to a pip-installed Isaac Sim venv (see docs/setup.md)"
+            f"Isaac Sim is not configured: no interpreter in {isaac_venv()}. Run scripts/setup/install_isaac.sh, "
+            "or set SENSOR_SIM_ISAAC_VENV (a pip-installed venv) or SENSOR_SIM_ISAAC (its python.sh); see docs/setup.md"
         )
     if not path.is_file():
         raise FileNotFoundError(f"SENSOR_SIM_ISAAC is not a file: {path}")

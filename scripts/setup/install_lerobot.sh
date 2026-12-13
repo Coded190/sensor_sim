@@ -5,11 +5,12 @@
 #   scripts/setup/install_lerobot.sh                                  # venv at <repo>/.venv-lerobot
 #   SENSOR_SIM_LEROBOT_VENV=/path/to/venv scripts/setup/install_lerobot.sh
 #
-# sensor_sim finds <repo>/.venv-lerobot by itself; for another path, export
-# SENSOR_SIM_LEROBOT_PYTHON=<venv>/bin/python. Packages are pinned by lerobot-requirements.txt,
+# sensor_sim finds <repo>/.venv-lerobot by itself; for another path, put
+# SENSOR_SIM_LEROBOT_PYTHON=<venv>/bin/python in .env (.env.example). Packages are pinned by lerobot-requirements.txt,
 # frozen from the working lab venv; LeRobot itself is pinned to the commit used there (0.5.2).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$ROOT/scripts/setup/env.sh"
 VENV="${SENSOR_SIM_LEROBOT_VENV:-$ROOT/.venv-lerobot}"
 PYTHON="$VENV/bin/python"
 LEROBOT_COMMIT=9bc2df80bb2be79553e88946a3bfd1795f97726f
@@ -17,7 +18,7 @@ LEROBOT_COMMIT=9bc2df80bb2be79553e88946a3bfd1795f97726f
 [[ -x "$PYTHON" ]] || uv venv --python 3.12 "$VENV"
 uv pip install --python "$PYTHON" -r "$ROOT/scripts/setup/lerobot-requirements.txt"
 uv pip install --python "$PYTHON" --no-deps "lerobot @ git+https://github.com/huggingface/lerobot@$LEROBOT_COMMIT"
-# SmolVLA's checkpoint and its VLM backbone. Set HF_HOME first to keep them off a small home disk.
+# SmolVLA's checkpoint and its VLM backbone. Set HF_HOME (.env) first to keep them off a small home disk.
 "$PYTHON" - <<'PY'
 from huggingface_hub import snapshot_download
 
