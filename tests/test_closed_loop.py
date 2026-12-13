@@ -1137,3 +1137,19 @@ def test_kitchen1_first_move_converges_without_straightening_the_elbow():
         piece[:3] = remaining * min(1.0, 0.05 / distance)
         joints = integrate_action(model, joints, base, piece)
     assert float(np.linalg.norm(desired - pinch_world(hand_pose(model, joints, base)))) <= 1e-3
+
+
+@pytest.mark.parametrize(
+    ("visible", "cards", "active"),
+    [("0", 2, 1), ("1", 2, 0), ("0", 1, None), ("0,1", 2, None), (None, 2, None), ("GPU-94d2", 2, None)],
+)
+def test_isaacs_own_renderer_is_pointed_at_a_card_the_job_cannot_see(monkeypatch, visible, cards, active):
+    from sensor_sim.sim.isaac.backend import _kit_args
+
+    if visible is None:
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    else:
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+    args = _kit_args(cards)
+    assert "--/renderer/multiGpu/enabled=false" in args
+    assert (f"activeGpu={active}" in args) if active is not None else ("activeGpu" not in args)
