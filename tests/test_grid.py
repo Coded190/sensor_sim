@@ -42,6 +42,7 @@ def _args(run_dir: Path, **changes) -> argparse.Namespace:
         "conditions": None,
         "stages": "collect,train,eval,report",
         "studies": "",
+        "skip_main": False,
         "smolvla_steps": None,
         "freeze_vision": False,
         "gpu_fraction": 0.9,
@@ -54,13 +55,13 @@ def _args(run_dir: Path, **changes) -> argparse.Namespace:
     return argparse.Namespace(**values)
 
 
-def test_the_full_grid_has_one_collect_48_trains_48_evals_and_a_report(tmp_path):
+def test_the_full_grid_has_two_collects_48_trains_48_evals_and_a_report(tmp_path):
     jobs = grid.Grid(_args(tmp_path)).jobs
-    assert len(jobs) == 98
+    assert len(jobs) == 99
     assert sum(name.startswith("train-") for name in jobs) == 48
     assert sum(name.startswith("eval-") for name in jobs) == 48
     assert jobs["eval-act-all-physical"].deps == ["train-act-all-physical"]
-    assert jobs["train-act-all-physical"].deps == ["collect"]
+    assert jobs["train-act-all-physical"].deps == ["collect", "collect-heldout"]
     assert len(jobs["report"].deps) == 48
 
 
@@ -195,20 +196,21 @@ def test_a_crashed_job_is_retried_and_a_python_error_is_not(tmp_path, capsys):
     assert crashed.status == "failed"
 
 
-STUDIES = "cross,camouflage,drop,samples,seeds"
+STUDIES = "all"
 
 
 def test_studies_add_jobs_with_their_own_files(tmp_path):
     main = grid.Grid(_args(tmp_path)).jobs
     jobs = grid.Grid(_args(tmp_path, studies=STUDIES)).jobs
     added = [job for name, job in jobs.items() if name not in main]
-    # cross 3 policies x 16, camouflage 16, drop 2 x (6 + 1 + 6), samples 4 x 2 x 2, seeds 2 x 16
-    assert sum(job.family == "eval" for job in added) == 48 + 16 + 26 + 16 + 32
-    assert sum(job.family == "train" for job in added) == 2 + 16 + 32
+    # cross 3 policies x 16, camouflage 16, drop 2 x (6 + 1 + 6), samples 4 x 2 x 2, seeds 2 x 16, challenges 2 x 16
+    assert sum(job.family == "eval" for job in added) == 48 + 16 + 26 + 16 + 32 + 32
+    assert sum(job.family == "train" for job in added) == 2 + 16 + 32 + 32
+    assert sum(job.family == "collect" for job in added) == 4
     assert all(job.study for job in added) and not any(job.study for job in main.values())
     scheduler = grid.Grid(_args(tmp_path, studies=STUDIES))
     files = [
-        scheduler.run.eval_file(scheduler.scene, job.version, job.condition, job.policy, job.eval_key)
+        scheduler.layout(job).eval_file(scheduler.scene, job.version, job.condition, job.policy, job.eval_key)
         for job in jobs.values()
         if job.family == "eval"
     ]
@@ -217,12 +219,18 @@ def test_studies_add_jobs_with_their_own_files(tmp_path):
     assert len(set(folders)) == len(folders)
 
 
+def _job_config(job):
+    from sensor_sim.cli import _config, build_parser
+
+    command = next(i for i, part in enumerate(job.argv) if part in ("collect", "train", "eval", "report"))
+    return _config(build_parser().parse_args(job.argv[command:]))
+
+
 def test_the_command_of_a_study_job_writes_the_file_the_grid_waits_for(tmp_path):
     for job in grid.Grid(_args(tmp_path, studies=STUDIES)).jobs.values():
-        if not job.study or job.kind == "report":
+        if not job.study or job.family not in ("train", "eval"):
             continue
-        overrides = [job.argv[i + 1] for i, part in enumerate(job.argv) if part == "--set"]
-        config = load_config(CONFIG, overrides)
+        config = _job_config(job)
         assert (config.policy.type, config.policy.condition, config.policy.version) == (
             job.policy,
             job.condition,
@@ -248,3 +256,65 @@ def test_studies_wait_for_the_main_grid(tmp_path):
 def test_unknown_studies_are_refused(tmp_path):
     with pytest.raises(SystemExit, match="unknown studies"):
         grid.Grid(_args(tmp_path, studies="cros"))
+
+
+def test_challenge_runs_share_nothing_with_the_main_run(tmp_path):
+    jobs = grid.Grid(_args(tmp_path, studies="challenges")).jobs
+    train = jobs["train-act-itof-physical-trained_in_dim"]
+    assert train.deps == ["collect-dim", "collect-heldout-dim"]
+    for name in (
+        "collect-dim",
+        "collect-heldout-dim",
+        train.name,
+        "eval-act-itof-physical-trained_in_dim",
+        "report-dim",
+    ):
+        assert _job_config(jobs[name]).sensors.challenge == "dim"
+        assert jobs[name].argv[jobs[name].argv.index("--run-dir") + 1] == str(tmp_path / "challenges" / "dim")
+    assert len(jobs["report-dim"].deps) == 16
+
+
+def test_heldout_demos_have_their_own_seeds_and_folder(tmp_path):
+    scheduler = grid.Grid(_args(tmp_path))
+    config = _job_config(scheduler.jobs["collect-heldout"])
+    assert (config.collect.split, config.collect.episodes, config.seed) == ("heldout", 6, 500)
+    folder = scheduler.run.heldout(scheduler.scene)
+    folder.mkdir(parents=True)
+    (folder / "collect_summary.json").write_text(json.dumps({"kept": 6}))
+    assert scheduler.is_done(scheduler.jobs["collect-heldout"]) and not scheduler.is_done(scheduler.jobs["collect"])
+
+
+def test_skip_main_leaves_only_what_the_studies_need(tmp_path):
+    def pending(studies: str) -> set[str]:
+        jobs = grid.Grid(_args(tmp_path, skip_main=True, studies=studies)).jobs.values()
+        return {job.name for job in jobs if job.status == "pending"}
+
+    challenges = pending("challenges")
+    assert len(challenges) == 2 * (2 + 16 + 16 + 1) and "collect" not in challenges
+    seeds = pending("seeds")
+    assert "collect" in seeds and "train-act-all-fast-1" in seeds and "train-act-all-fast" not in seeds
+    # The main checkpoints are not made here, so their cross-version evals cannot run.
+    assert not any(name.startswith(("eval", "train", "collect")) for name in pending("cross"))
+
+
+def test_a_second_driver_is_refused_until_the_lock_is_stale(tmp_path):
+    first, second = grid.Grid(_args(tmp_path)), grid.Grid(_args(tmp_path))
+    first.lock()
+    with pytest.raises(SystemExit, match="another driver uses"):
+        second.lock()
+    first.lock_path.write_text(json.dumps({"host": "other-machine", "pid": 1}))
+    with pytest.raises(SystemExit, match="other-machine"):
+        second.lock()
+    old = time.time() - 2 * grid.LOCK_STALE_S
+    os.utime(first.lock_path, (old, old))
+    second.lock()
+    assert json.loads(second.lock_path.read_text())["pid"] == os.getpid()
+
+
+def test_a_lock_of_a_dead_process_on_this_machine_does_not_block(tmp_path):
+    scheduler = grid.Grid(_args(tmp_path))
+    done = subprocess.Popen([sys.executable, "-c", ""])
+    done.wait()
+    scheduler.grid_dir.mkdir(parents=True)
+    (scheduler.grid_dir / "driver.lock").write_text(json.dumps({"host": grid.platform.node(), "pid": done.pid}))
+    scheduler.lock()

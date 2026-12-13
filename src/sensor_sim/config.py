@@ -84,6 +84,7 @@ class CollectConfig:
     disturb_m: float = 0.0  # largest sideways offset added to one action; 0 is off
     disturb_steps: int = 3  # consecutive actions per shove
     disturb_count: int = 2  # shoves per episode
+    split: str = "train"  # "heldout" stores demos that no policy trains on (training/probe.py)
 
 
 @dataclass(frozen=True)
@@ -298,6 +299,8 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
         raise ConfigError("seed must be nonnegative")
     if config.policy.version not in {"fast", "physical"}:
         raise ConfigError("policy.version must be fast or physical")
+    if config.collect.split not in {"train", "heldout"}:
+        raise ConfigError("collect.split must be train or heldout")
     if config.eval.version not in {"", "fast", "physical"}:
         raise ConfigError("eval.version must be empty, fast or physical")
     unknown = set(config.eval.drop_sensors) - {"rgb", *SENSOR_NAMES}

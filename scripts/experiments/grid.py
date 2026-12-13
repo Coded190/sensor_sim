@@ -24,12 +24,18 @@ every SmolVLA cell switches to a frozen SigLIP (``--freeze-vision``) and
 SmolVLA cells already trained with a trainable SigLIP are retrained, so all
 SmolVLA cells share one recipe.
 
-``--studies`` adds the follow-up experiments of docs/experiments/kitchen1-push-t-preliminary.md to
+The first jobs collect the demos and a few held-out demos (other seeds, for the offline checks).
+``--studies`` (``all``, or a list) adds the follow-up experiments of docs/experiments/kitchen1-push-t-preliminary.md to
 the same run. They start after the last main train and eval job, and have their own report job:
 ``cross`` evaluates every checkpoint on the other sensor version; ``camouflage`` shows the ACT
 checkpoints a T in the counter's colour; ``drop`` removes one sensor at a time from ACT ``all``,
 trained with and without modality dropout; ``samples`` trains ACT on 10 and 20 demos; ``seeds``
-repeats the ACT cells with training seeds 1 and 2.
+repeats the ACT cells with training seeds 1 and 2; ``challenges`` collects demos in camouflage and
+in dim light and trains and evals the ACT cells on them, in ``<run>/challenges/<name>``.
+
+To split the work between machines, give each one its own run folder: ``--skip-main --studies
+challenges`` needs nothing from the main grid. Studies that use the main checkpoints run where those
+are. ``grid/driver.lock`` stops a second driver, also one on another machine, from using the same folder.
 
 Resumable: a job is skipped when its output exists (collect_summary.json with
 every episode kept; a checkpoint's final/metrics.json with this run's step count,
@@ -41,8 +47,10 @@ episode count). Rerun the same command after an interruption. Logs:
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
+import platform
 import re
 import shutil
 import signal
@@ -56,8 +64,9 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 
 from sensor_sim.config import load_config  # noqa: E402
-from sensor_sim.paths import lerobot_python, output_root  # noqa: E402
+from sensor_sim.paths import isaac_python, lerobot_python, output_root  # noqa: E402
 from sensor_sim.runs import RunLayout  # noqa: E402
+from sensor_sim.scenes.challenges import CHALLENGES  # noqa: E402
 from sensor_sim.sensors.measurements import condition_spec  # noqa: E402
 
 POLL_S = 5.0
@@ -111,7 +120,10 @@ def default_gpu_mib(kind: str, condition: str) -> float:
     return float(one + extra * (IMAGES.get(condition, 6) - 1))
 
 
-STUDIES = ("cross", "camouflage", "drop", "samples", "seeds")
+HELDOUT_DEMOS = 6
+HELDOUT_SEED = 500  # collect uses seeds 0-99 and evals start at 10 000
+LOCK_STALE_S = 600.0  # a running driver refreshes its lock every few seconds
+STUDIES = ("cross", "camouflage", "drop", "samples", "seeds", "challenges")
 STUDY_POLICY = "act"  # the cheapest to train; cross uses every policy, because it trains nothing
 DROPOUT = ("policy.options.modality_dropout=0.3", "policy.options.dropout_rgb=true")
 SAMPLE_DEMOS = (10, 20)
@@ -134,6 +146,7 @@ class Job:
     checkpoint_key: str = "0"  # config.checkpoint_key and eval_key of this job's settings
     eval_key: str = "0"
     study: str = ""  # empty for the main grid
+    root: str = ""  # folder of this job's run inside the grid's run directory
     # runtime
     status: str = "pending"  # pending | running | done | failed | skipped
     attempts: int = 0
@@ -250,7 +263,7 @@ class Grid:
         self.policies = [p for p in args.policies.split(",") if p]
         self.versions = [v for v in args.versions.split(",") if v]
         self.conditions = [c for c in (args.conditions or ",".join(self.config.eval.conditions)).split(",") if c]
-        self.studies = [s for s in args.studies.split(",") if s]
+        self.studies = list(STUDIES) if args.studies == "all" else [s for s in args.studies.split(",") if s]
         unknown = set(self.studies) - set(STUDIES)
         if unknown:
             raise SystemExit(f"unknown studies: {', '.join(sorted(unknown))}; known: {', '.join(STUDIES)}")
@@ -271,17 +284,36 @@ class Grid:
         except (OSError, ValueError):
             return {}
 
-    def _sensor_sim(self, command: str, *extra: str) -> list[str]:
+    def layout(self, job: Job) -> RunLayout:
+        return RunLayout(self.run_dir / job.root)
+
+    def _sensor_sim(self, command: str, *extra: str, root: str = "") -> list[str]:
         exe = Path(sys.executable).with_name("sensor-sim")
         base = [str(exe)] if exe.exists() else [sys.executable, "-m", "sensor_sim"]
-        argv = [*base, command, "--config", str(Path(self.args.config).resolve()), "--run-dir", str(self.run_dir)]
+        argv = [
+            *base,
+            command,
+            "--config",
+            str(Path(self.args.config).resolve()),
+            "--run-dir",
+            str(self.run_dir / root),
+        ]
         for override in self.args.overrides:
             argv += ["--set", override]
         return [*argv, *extra]
 
+    def _collect_jobs(self, suffix: str = "", study: str = "", root: str = "", overrides: tuple = ()) -> list[str]:
+        """Add the demos and the held-out demos of one run folder. Returns the names trainers wait for."""
+        sets = [part for item in overrides for part in ("--set", item)]
+        heldout = ("collect.split=heldout", f"collect.episodes={HELDOUT_DEMOS}", f"seed={HELDOUT_SEED}")
+        held_sets = [part for item in heldout for part in ("--set", item)]
+        for name, extra in ((f"collect{suffix}", []), (f"collect-heldout{suffix}", held_sets)):
+            argv = self._sensor_sim("collect", *sets, *extra, root=root)
+            self.jobs[name] = Job(name, "collect", argv, study=study, root=root)
+        return [f"collect{suffix}", f"collect-heldout{suffix}"]
+
     def _build(self) -> None:
-        collect = Job("collect", "collect", self._sensor_sim("collect"))
-        self.jobs[collect.name] = collect
+        demos = self._collect_jobs()
         for policy in self.policies:
             for condition in self.conditions:
                 for version in self.versions:
@@ -318,7 +350,7 @@ class Grid:
                             "train", "--set", f"policy.type={policy}", "--condition", condition, "--version", version
                         )
                     key = str(self.seed)
-                    train = Job(f"train-{cell}", kind, argv, ["collect"], policy, condition, version, key, key)
+                    train = Job(f"train-{cell}", kind, argv, demos, policy, condition, version, key, key)
                     evaluate = Job(
                         f"eval-{cell}",
                         f"eval_{policy}",
@@ -339,15 +371,24 @@ class Grid:
         for study in self.studies:
             getattr(self, f"_study_{study}")()
         if self.studies:
-            studied = [job.name for job in self.jobs.values() if job.study and job.family == "eval"]
-            report = Job("report-studies", "report", self._sensor_sim("report"), ["report", *studied], study="report")
-            self.jobs[report.name] = report
+            studied = [job.name for job in self.jobs.values() if job.study and not job.root and job.family == "eval"]
+            if studied:
+                report = Job("report-studies", "report", self._sensor_sim("report"), ["report", *studied])
+                report.study = "report"
+                self.jobs[report.name] = report
         stages = set(self.args.stages.split(","))
         for job in self.jobs.values():
-            if job.family not in stages:
-                job.status = "skipped" if not self.is_done(job) else "done"
-            elif self.is_done(job):
+            if self.is_done(job):
                 job.status = "done"
+            elif job.family not in stages or (self.args.skip_main and not job.study and job.kind != "collect"):
+                job.status = "skipped"
+            elif job.kind != "report" and any(self.jobs[dep].status == "skipped" for dep in job.deps):
+                job.status = "skipped"  # its demos or checkpoint will not be made in this run
+        if self.args.skip_main and not any(
+            "collect" in job.deps and job.status == "pending" for job in self.jobs.values()
+        ):
+            for name in demos:
+                self.jobs[name].status = "done" if self.is_done(self.jobs[name]) else "skipped"
 
     # ------------------------------------------------------------ studies
 
@@ -374,7 +415,7 @@ class Grid:
                 return  # the main grid of this invocation leaves this cell out
             argv = self._sensor_sim("train", *overrides((*cell, *training)))
             self.jobs[train_name] = Job(
-                train_name, f"train_{policy}", argv, ["collect"], policy, condition, version, *keys
+                train_name, f"train_{policy}", argv, ["collect", "collect-heldout"], policy, condition, version, *keys
             )
         argv = self._sensor_sim("eval", *overrides((*cell, *training, *showing)))
         self.jobs.setdefault(
@@ -414,15 +455,49 @@ class Grid:
                 for version in self.versions:
                     self._study_job("seeds", STUDY_POLICY, condition, version, (f"train.seed={seed}",))
 
+    def _study_challenges(self) -> None:
+        """A separate small grid per challenge: the demos differ, so nothing can be shared with the main run."""
+        for name in CHALLENGES:
+            root, challenge = f"challenges/{name}", f"sensors.challenge={name}"
+            demos = self._collect_jobs(f"-{name}", "challenges", root, (challenge,))
+            evals = []
+            for condition in self.conditions:
+                for version in self.versions:
+                    cell = ("--set", challenge, "--set", f"policy.type={STUDY_POLICY}")
+                    cell += ("--condition", condition, "--version", version)
+                    label = f"{STUDY_POLICY}-{condition}-{version}-trained_in_{name}"
+                    key = str(self.seed)
+                    for family, deps in (("train", demos), ("eval", [f"train-{label}"])):
+                        self.jobs[f"{family}-{label}"] = Job(
+                            f"{family}-{label}",
+                            f"{family}_{STUDY_POLICY}",
+                            self._sensor_sim(family, *cell, root=root),
+                            list(deps),
+                            STUDY_POLICY,
+                            condition,
+                            version,
+                            key,
+                            key,
+                            "challenges",
+                            root,
+                        )
+                    evals.append(f"eval-{label}")
+            argv = self._sensor_sim("report", "--set", challenge, root=root)
+            self.jobs[f"report-{name}"] = Job(f"report-{name}", "report", argv, evals, study="challenges", root=root)
+
     # ------------------------------------------------------------ completion
 
     def checkpoint(self, job: Job) -> Path:
-        return self.run.checkpoint(self.scene, job.version, job.condition, job.policy, job.checkpoint_key) / "final"
+        layout = self.layout(job)
+        return layout.checkpoint(self.scene, job.version, job.condition, job.policy, job.checkpoint_key) / "final"
 
     def is_done(self, job: Job) -> bool:
         if job.kind == "collect":
-            summary = self._load(self.run.episodes(self.scene) / "collect_summary.json")
-            return bool(summary) and int(summary.get("kept", 0)) >= int(self.config.collect.episodes)
+            layout, heldout = self.layout(job), job.name.startswith("collect-heldout")
+            folder = layout.heldout(self.scene) if heldout else layout.episodes(self.scene)
+            wanted = HELDOUT_DEMOS if heldout else int(self.config.collect.episodes)
+            summary = self._load(folder / "collect_summary.json")
+            return bool(summary) and int(summary.get("kept", 0)) >= wanted
         if job.family == "train":
             path = self.checkpoint(job) / "metrics.json"
             metrics = self._load(path)
@@ -430,14 +505,14 @@ class Grid:
             if not metrics or int(metrics.get("steps", -1)) != wanted_steps:
                 return False
             # Demos collected after the training make its checkpoint stale.
-            if mtime(path) < mtime(self.run.episodes(self.scene) / "collect_summary.json"):
+            if mtime(path) < mtime(self.layout(job).episodes(self.scene) / "collect_summary.json"):
                 return False
             if job.policy == "smolvla":
                 wanted = "frozen" if self.freeze_vision else "trainable"
                 return metrics.get("vision_encoder") == wanted
             return True
         if job.family == "eval":
-            result = self.run.eval_file(self.scene, job.version, job.condition, job.policy, job.eval_key)
+            result = self.layout(job).eval_file(self.scene, job.version, job.condition, job.policy, job.eval_key)
             if not mtime(result) >= mtime(self.checkpoint(job) / "metrics.json") > 0:
                 return False
             return len(self._load(result).get("episodes", [])) == int(self.config.eval.episodes)
@@ -627,7 +702,7 @@ class Grid:
             from sensor_sim.eval.results import cell_line
 
             cell = (job.policy, job.condition, job.version, job.eval_key, job.checkpoint_key)
-            print(cell_line(self.run, self.scene, *cell), flush=True)
+            print(cell_line(self.layout(job), self.scene, *cell) + (f" run={job.root}" if job.root else ""), flush=True)
         except Exception as error:  # the report is extra; the jobs are the point
             print(f"event=grid_cell_failed job={job.name} error={error!r}", flush=True)
 
@@ -683,15 +758,17 @@ class Grid:
         devices = gpus()
         if not devices:
             raise SystemExit("no visible NVIDIA GPU (nvidia-smi found none)")
-        if "smolvla" in self.policies and not Path(lerobot_python()).exists():
+        smolvla = any(job.status == "pending" and job.policy == "smolvla" for job in self.jobs.values())
+        if smolvla and not Path(lerobot_python()).exists():
             raise SystemExit(
                 f"SmolVLA needs the LeRobot interpreter at {lerobot_python()}; run scripts/setup/install_lerobot.sh "
                 "or set SENSOR_SIM_LEROBOT_PYTHON"
             )
-        if not (os.environ.get("SENSOR_SIM_ISAAC") or os.environ.get("SENSOR_SIM_ISAAC_VENV")):
-            pending = [j for j in self.jobs.values() if j.status == "pending" and j.family in ("collect", "eval")]
-            if pending:
-                raise SystemExit("collect and eval need Isaac Sim: set SENSOR_SIM_ISAAC_VENV or SENSOR_SIM_ISAAC")
+        if any(job.status == "pending" and job.family in ("collect", "eval") for job in self.jobs.values()):
+            try:
+                isaac_python()
+            except FileNotFoundError as error:
+                raise SystemExit(f"collect and eval need Isaac Sim. {error}") from None
         for device in devices:
             print(
                 f'event=grid_gpu index={device["index"]} name="{device["name"]}" total_mib={device["total"]:.0f} '
@@ -699,8 +776,33 @@ class Grid:
                 flush=True,
             )
 
+    def lock(self) -> None:
+        """Claim the run folder. The folder may be on storage that several machines mount."""
+        self.grid_dir.mkdir(parents=True, exist_ok=True)
+        path = self.grid_dir / "driver.lock"
+        me = {"host": platform.node(), "pid": os.getpid()}
+        owner = self._load(path)
+        if path.exists():
+            fresh = time.time() - mtime(path) < LOCK_STALE_S
+            gone = owner.get("host") == me["host"] and not Path(f"/proc/{owner.get('pid')}").exists()
+            if fresh and not gone:
+                raise SystemExit(
+                    f"another driver uses {self.run_dir}: pid {owner.get('pid')} on {owner.get('host')}. "
+                    f"Stop it first, or pass another --run-dir. A lock left by a crash expires after "
+                    f"{LOCK_STALE_S / 60:.0f} minutes."
+                )
+            path.unlink(missing_ok=True)
+        try:
+            with path.open("x", encoding="utf-8") as handle:
+                json.dump(me, handle)
+        except FileExistsError:
+            raise SystemExit(f"another driver just started in {self.run_dir}") from None
+        self.lock_path = path
+        atexit.register(path.unlink, missing_ok=True)
+
     def loop(self) -> int:
         self.preflight()
+        self.lock()
         signal.signal(signal.SIGINT, self.stop_all)
         signal.signal(signal.SIGTERM, self.stop_all)
         counts = {s: sum(j.status == s for j in self.jobs.values()) for s in ("pending", "done", "skipped")}
@@ -710,6 +812,7 @@ class Grid:
         self.save()
         while True:
             devices = gpus()
+            os.utime(self.lock_path)
             self.sample()
             self.reap(devices)
             for job in self.ready():
@@ -779,9 +882,17 @@ def main() -> int:
     parser.add_argument("--versions", default="physical,fast")
     parser.add_argument("--conditions", default=None, help="default: eval.conditions from the config")
     parser.add_argument("--stages", default="collect,train,eval,report", help="job families to run")
-    parser.add_argument("--studies", default="", help=f"follow-ups after the main grid, from {','.join(STUDIES)}")
+    parser.add_argument(
+        "--studies", default="", help=f"follow-ups after the main grid: all, or from {','.join(STUDIES)}"
+    )
+    parser.add_argument("--skip-main", action="store_true", help="run only the studies; the main grid runs elsewhere")
     parser.add_argument("--smolvla-steps", type=int, default=None, help="default: train.steps from the config")
-    parser.add_argument("--freeze-vision", action="store_true", help="train every SmolVLA cell with a frozen SigLIP")
+    parser.add_argument(
+        "--freeze-vision",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="train every SmolVLA cell with a frozen SigLIP",
+    )
     parser.add_argument("--gpu-fraction", type=float, default=0.90, help="share of each GPU's memory the grid may fill")
     parser.add_argument("--max-jobs-per-gpu", type=int, default=12)
     parser.add_argument("--cpu-slots", type=int, default=os.cpu_count() or 8, help="default: logical CPUs")

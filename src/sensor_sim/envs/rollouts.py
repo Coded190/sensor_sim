@@ -84,7 +84,7 @@ def completion_step(rows: list[dict], task, pose: dict) -> int | None:
 
 def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBackend, session: SensorSession) -> None:
     """Collect until ``collect.episodes`` episodes are kept; with ``require_success`` failures are dropped."""
-    folder = run.episodes(scene)
+    folder = run.heldout(scene) if config.collect.split == "heldout" else run.episodes(scene)
     folder.mkdir(parents=True, exist_ok=True)
     actor = timing_actor(config)
     task = make_task(config)

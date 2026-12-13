@@ -63,7 +63,7 @@ The grid is 3 policies × 8 conditions × 2 sensor versions = 48 cells, in kitch
 
 ## Studies that answer the research questions
 
-The 48 cells alone cannot answer RQ1 and RQ2: they have one training seed, every sensor always present, one amount of data and one easy room. These studies run after the grid, in the same folder (`--studies cross,camouflage,drop,samples,seeds`).
+The 48 cells alone cannot answer RQ1 and RQ2: they have one training seed, every sensor always present, one amount of data and one easy room. `kitchen1_grid.sh` runs these studies after the grid, in the same folder (`--studies all`).
 
 | Study | Question | What runs | New trainings | New evals |
 |---|---|---|---|---|
@@ -73,12 +73,7 @@ The 48 cells alone cannot answer RQ1 and RQ2: they have one training seed, every
 | `seeds` | Is a gain larger than the training noise? | ACT, all 16 cells, training seeds 1 and 2 | 32 | 32 |
 | `camouflage` | RQ1: which sensors survive an RGB failure? | The ACT checkpoints, with the T in the counter's matte colour at eval | 0 | 16 |
 
-Two perceptual challenges need their own demos and their own run folder, because the policy must train in them:
-
-```bash
-scripts/experiments/kitchen1_grid.sh --policies act --set sensors.challenge=camouflage --run-dir <runs>/camouflage
-scripts/experiments/kitchen1_grid.sh --policies act --set sensors.challenge=dim --run-dir <runs>/dim
-```
+| `challenges` | RQ1: which sensors help when the policy can train in the hard condition? | ACT, all 16 cells, in two scenes: the T in the counter's colour, and dim light. Each has its own demos in `<run>/challenges/<name>/` | 32 | 32 |
 
 - **Dim** is refused at eval only. Images are in radiance units, so a policy trained in the lit room would get inputs 200 times smaller. That tests the scaling, not the sensor.
 - **Why ACT only, outside `cross`.** It is the cheapest policy to train. A result from these studies is about ACT until it is repeated on another policy.
@@ -94,14 +89,16 @@ On a prepared machine (see [`docs/setup.md`](../setup.md), "New machine"):
 ```bash
 uv run python scripts/setup/check_machine.py        # every line ok
 make smoke                                          # 80 scripted steps under Isaac
-scripts/experiments/kitchen1_grid.sh --dry-run      # list the 98 jobs
-scripts/experiments/kitchen1_grid.sh                # collect, 48 trains, 48 evals, report
+scripts/experiments/kitchen1_grid.sh --dry-run      # list the jobs
+scripts/experiments/kitchen1_grid.sh                # demos, the 48 cells, report, then the studies
 ```
 
 - **Where output goes.** The run lives in `$SENSOR_SIM_OUTPUT_DIR/push-t-kitchen1-prelim/grid/`. Rerun the same command to resume. Logs are in `grid/logs/<job>.log`. Status, wall time and peak memory per job are in `grid/state.json`.
 - **GPU use.** The driver uses every visible GPU and fills up to 90 % of each card's memory (`--gpu-fraction`).
-- **SmolVLA recipe.** SmolVLA runs out of memory with a trainable SigLIP on a 16 GB card. There, pass `--freeze-vision` to skip the attempt. Otherwise the driver switches to frozen by itself when SmolVLA runs out of memory alone on the GPU, then retrains the SmolVLA cells.
-- **Held-out demos.** Put `transitions.json` and `observations.npz` of demos with other seeds in `<run>/episodes_heldout/kitchen1/`. Make them with `sensor-sim collect --config <config> --run-dir <other run> --set collect.episodes=6 --seed 500`. Without them the probe runs on the training demos only.
+- **SmolVLA recipe.** The script freezes SigLIP on every machine, so a 16 GB and a 96 GB card run the same experiment. `--no-freeze-vision` trains SigLIP too. That needs more than 16 GB with six cameras, and its results must not be mixed with frozen ones.
+- **Held-out demos.** A job collects 6 demos with seeds 500–505 into `episodes_heldout/`. No policy trains on them.
+- **Two machines.** Each machine needs its own run folder. `--skip-main --studies challenges` needs nothing from the main grid, so a second machine can run it alone. A lock (`grid/driver.lock`) stops two drivers from using one folder on shared storage.
+- **Moving a run.** Stop the driver, then copy the folder with `rsync -a`. The grid compares file times to find stale results, so a copy that changes the times would repeat finished jobs.
 - **Report.** `report` writes `report/` at the end. Copy the finished run with `make publish-run RUN=<run dir>`.
 
 ## What a run records, and where to look
@@ -150,39 +147,25 @@ How parallel jobs on one GPU scale:
 
 ## Time estimates
 
-These tables are for the first recipe: 20 demos, 12 500 steps, 5 eval episodes. The current recipe trains 2.5 times as many steps and evaluates six times as many episodes.
+These are calculations, not measured totals. They use the step rates above and the first 2.6 h of the 2026-12-12 grid (31 250 steps, 50 demos, 30 eval episodes, frozen SigLIP).
 
-The 5080 totals come from the per-step times above, summed over the conditions. They assume ACT and Diffusion step time grows linearly with the number of images, and SmolVLA's with the number of cameras. Diffusion at one image was not measured; it is assumed to scale like ACT.
+| Part, on the RTX 5080 (hours if run alone) | Training | Evals | Total |
+|---|---|---|---|
+| Main grid: ACT 3.5, Diffusion 10.5, SmolVLA 18.5 | 32.5 | 8 | about 40 |
+| Studies `cross`, `camouflage`, `drop`, `samples`, `seeds` | 11.5 | 23 | about 35 |
+| `challenges`, with two collects | 7 | 5.5 | about 15 |
+| **Everything** | **51** | **36.5** | **about 90** |
 
-| Stage (12 500 steps per cell) | RTX 5080, measured rates |
-|---|---|
-| Collect, 20 demos | 0.6 h |
-| Train ACT, 16 cells | 1.4 h |
-| Train Diffusion, 16 cells | 3.0 h |
-| Train SmolVLA, 16 cells, frozen SigLIP | 7.3 h |
-| Train SmolVLA, 16 cells, trainable SigLIP | 12.8 h (extrapolated; does not fit on 16 GB) |
-| Eval, 48 cells × 5 episodes | 3.2 h serial, ~1.2 h at 2.7×; runs during training |
+An eval of 30 episodes costs about 13 min with physical sensors and 5 min with fast ones, when four run in parallel next to a training. The calculation predicts 190 min for the first 154 min of the grid, so it may be about 20 % too long.
 
-On the 5080 the grid takes about 13–15 h, all with a frozen SigLIP. Training runs back to back, because parallel training does not add throughput. Evals run next to the training and slow it somewhat.
+**RTX PRO 6000 Blackwell (96 GB): not measured.** Assume 1.5–2.2 times the 5080's speed: about 18–27 h for the main grid and 41–60 h for everything.
 
-**RTX 6000: not measured; scaled from spec sheets.** Training is compute-bound, so it should speed up roughly with FP32 throughput:
+- **Upper end:** its FP32 rate is 2.2 times the 5080's (about 126 and 56 TFLOPS) and its memory bandwidth 1.9 times (1.8 and 0.96 TB/s).
+- **Lower end:** the jobs train small batches of 8, which leave part of a large GPU idle.
+- **Memory does not speed up one job.** It lets more jobs run together. On the 5080, 2–4 parallel trainings added only 0–9 %, because one already fills the GPU. A larger GPU should gain more from it; the driver packs jobs by itself.
+- **The CPU can become the limit.** Each eval keeps 2–3 cores busy. On the 5080 machine (8 cores, 16 threads) four evals and one training already raise the load to about 30. Plan 3 cores per parallel eval.
 
-- **RTX 5080:** 56 TFLOPS FP32, 960 GB/s.
-- **RTX 6000 Ada:** 91 TFLOPS, 960 GB/s, 48 GB. Assumed 1.2–1.6× faster.
-- **RTX PRO 6000 Blackwell:** about 126 TFLOPS, 1.8 TB/s, 96 GB. Assumed 1.8–2.2× faster.
-
-| | RTX 6000 Ada (48 GB) | RTX PRO 6000 Blackwell (96 GB) |
-|---|---|---|
-| Training, SmolVLA SigLIP trainable (17.2 h at 5080 rates) | 11–14 h | 8–10 h |
-| Training, SmolVLA SigLIP frozen (11.7 h at 5080 rates) | 7–10 h | 5–6.5 h |
-| Collect and the eval tail | ~1 h | ~1 h |
-| **Grid, SigLIP trainable** | **12–15 h** | **9–11 h** |
-
-Can parallel jobs on that GPU cut training time? Not much, on this evidence: on the 5080, 2–4 parallel training jobs added 0–9 % throughput. A bigger card has more SMs, so small batch-8 jobs may leave some room. The driver packs jobs by memory, so it will use any such room by itself. What parallelism does buy on a 48 or 96 GB card:
-
-- **Evals leave the critical path.** Each eval needs about 2.6 GB and 3 CPU cores. 6–10 evals fit next to the training, so the CPU core count of the new machine is the eval limit.
-- **A second GPU halves training time.** `grid.py` spreads jobs over every visible GPU.
-- **Changing the recipe** would also save time, but it changes the experiment. SmolVLA training is 74 % of the trainable-SigLIP total. Fewer SmolVLA steps (`--smolvla-steps`) or a larger batch would shorten it.
+To replace these numbers with measured ones on a new machine, run the grid for a few hours and read `grid/state.json`.
 
 ## Render settings (Gate 3)
 
