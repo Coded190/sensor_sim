@@ -37,7 +37,7 @@ The obstacle checks also look inside the mesh that holds the support surface, be
 
 ## Room export
 
-`sensor-sim scenes export --scenes <room>` writes the bundle from `setup.blend`, or from `room.blend` without one, and rests the T and goal on the new meshes. Then run `scenes light` and `scenes check` for the room. Mesh ids can change with every export, so check the ids in `materials.json`.
+`sensor-sim scenes export --scenes <room>` writes the bundle from `setup.blend`, or from `room.blend` without one, and rests the T and goal on the new meshes. Then run `scenes light` and `scenes check` for the room. Mesh ids can change with every export, so check the ids in `materials.json`. Calibrate the lights for both the gray and the colored room.
 
 The exporter was rewritten on 2026-12-12. Every room exported before that had these faults:
 
@@ -46,7 +46,17 @@ The exporter was rewritten on 2026-12-12. Every room exported before that had th
 - Large objects kept 2000 triangles and lost the others, which left holes.
 - Hidden objects were exported, such as the 2 m default cube in the ultramodern room.
 
-The exporter now writes Blender's own shading normals, skips hidden objects, the `place_t_` markers and the arm and T previews under them, joins small objects into one mesh, and simplifies large ones only as far as their surface area (3 %) and normals survive. Room surfaces are two-sided. All room surfaces still get one gray matte material; Blender's colors are not exported. `tests/test_room_export.py` checks the exporter and the three tracked rooms.
+The exporter now writes Blender's own shading normals, skips hidden objects, the `place_t_` markers and the arm and T previews under them, joins small objects into one mesh, and simplifies large ones only as far as their surface area (3 %) and normals survive. Room surfaces are two-sided. Room surfaces are matte. `tests/test_room_export.py` checks the exporter and the three tracked rooms.
+
+## Room colors
+
+By default every room surface is gray (albedo 0.6). `sensors.room_colors: true` renders the room in its Blender colors instead. The surfaces stay matte.
+
+- **Export.** `scenes export` bakes the color of each object with Cycles (`bpy/bake_colors.py`): the diffuse, glossy and transmission colors added up, at most 0.9. An object of one color is stored as that color, the others as a texture of 4 mm per texel and at most 1024 pixels. Both go into `bundle/colors.json` and `bundle/textures/` (4 MB for the three rooms).
+- **Lights.** A colored room needs its own calibration: `sensor-sim scenes light --set sensors.room_colors=true` writes `lighting_colors.json`.
+- **Do not mix.** Gray and colored demos, checkpoints and evals must stay in separate run folders. `run.json` records the setting, but nothing refuses a mix.
+- **Limits.** Glass and other see-through materials become opaque: the diningroom's glass table is pale blue. Leaves keep their full card shape. `camouflage` copies the support's color, so it refuses a textured support.
+- **kitchen1 changes little.** The counter is gray brushed metal in Blender too. Over five poses the wrist image and the polarization of the T stay nearly the same. The diningroom and the ultramodern room change more.
 
 ## Rooms
 

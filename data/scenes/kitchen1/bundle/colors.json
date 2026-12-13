@@ -1,0 +1,167 @@
+{
+  "mesh_0": {
+    "texture": "textures/mesh_0.jpg"
+  },
+  "mesh_1": {
+    "texture": "textures/mesh_1.jpg"
+  },
+  "mesh_2": {
+    "albedo": [
+      0.8065,
+      0.8065,
+      0.8065
+    ]
+  },
+  "mesh_3": {
+    "texture": "textures/mesh_3.jpg"
+  },
+  "mesh_4": {
+    "texture": "textures/mesh_4.jpg"
+  },
+  "mesh_5": {
+    "texture": "textures/mesh_5.jpg"
+  },
+  "mesh_6": {
+    "texture": "textures/mesh_6.jpg"
+  },
+  "mesh_7": {
+    "albedo": [
+      0.6015,
+      0.5873,
+      0.4438
+    ]
+  },
+  "mesh_8": {
+    "texture": "textures/mesh_8.jpg"
+  },
+  "mesh_9": {
+    "texture": "textures/mesh_9.jpg"
+  },
+  "mesh_10": {
+    "texture": "textures/mesh_10.jpg"
+  },
+  "mesh_11": {
+    "albedo": [
+      0.0157,
+      0.0157,
+      0.0157
+    ]
+  },
+  "mesh_12": {
+    "texture": "textures/mesh_12.jpg"
+  },
+  "mesh_13": {
+    "albedo": [
+      0.0157,
+      0.0157,
+      0.0157
+    ]
+  },
+  "mesh_14": {
+    "albedo": [
+      0.0703,
+      0.0703,
+      0.0703
+    ]
+  },
+  "mesh_15": {
+    "texture": "textures/mesh_15.jpg"
+  },
+  "mesh_16": {
+    "texture": "textures/mesh_16.jpg"
+  },
+  "mesh_17": {
+    "texture": "textures/mesh_17.jpg"
+  },
+  "mesh_18": {
+    "texture": "textures/mesh_18.jpg"
+  },
+  "mesh_19": {
+    "albedo": [
+      0.0118,
+      0.0116,
+      0.0127
+    ]
+  },
+  "mesh_20": {
+    "albedo": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "mesh_21": {
+    "texture": "textures/mesh_21.jpg"
+  },
+  "mesh_22": {
+    "texture": "textures/mesh_22.jpg"
+  },
+  "mesh_23": {
+    "texture": "textures/mesh_23.jpg"
+  },
+  "mesh_24": {
+    "texture": "textures/mesh_24.jpg"
+  },
+  "mesh_25": {
+    "texture": "textures/mesh_25.jpg"
+  },
+  "mesh_26": {
+    "texture": "textures/mesh_26.jpg"
+  },
+  "mesh_27": {
+    "texture": "textures/mesh_27.jpg"
+  },
+  "mesh_28": {
+    "texture": "textures/mesh_28.jpg"
+  },
+  "mesh_29": {
+    "albedo": [
+      0.0118,
+      0.0116,
+      0.0127
+    ]
+  },
+  "mesh_30": {
+    "albedo": [
+      0.8064,
+      0.8064,
+      0.8064
+    ]
+  },
+  "mesh_31": {
+    "albedo": [
+      0.0118,
+      0.0116,
+      0.0127
+    ]
+  },
+  "mesh_32": {
+    "texture": "textures/mesh_32.jpg"
+  },
+  "mesh_33": {
+    "albedo": [
+      0.8,
+      0.8,
+      0.8
+    ]
+  },
+  "mesh_34": {
+    "texture": "textures/mesh_34.jpg"
+  },
+  "mesh_35": {
+    "texture": "textures/mesh_35.jpg"
+  },
+  "mesh_36": {
+    "texture": "textures/mesh_36.jpg"
+  },
+  "mesh_37": {
+    "texture": "textures/mesh_37.jpg"
+  },
+  "mesh_38": {
+    "albedo": [
+      0.5432,
+      0.5535,
+      0.5587
+    ]
+  }
+}

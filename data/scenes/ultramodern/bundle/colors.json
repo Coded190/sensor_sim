@@ -1,0 +1,109 @@
+{
+  "mesh_0": {
+    "texture": "textures/mesh_0.jpg"
+  },
+  "mesh_1": {
+    "texture": "textures/mesh_1.jpg"
+  },
+  "mesh_2": {
+    "texture": "textures/mesh_2.jpg"
+  },
+  "mesh_3": {
+    "texture": "textures/mesh_3.jpg"
+  },
+  "mesh_4": {
+    "texture": "textures/mesh_4.jpg"
+  },
+  "mesh_5": {
+    "texture": "textures/mesh_5.jpg"
+  },
+  "mesh_6": {
+    "texture": "textures/mesh_6.jpg"
+  },
+  "mesh_7": {
+    "texture": "textures/mesh_7.jpg"
+  },
+  "mesh_8": {
+    "texture": "textures/mesh_8.jpg"
+  },
+  "mesh_9": {
+    "texture": "textures/mesh_9.jpg"
+  },
+  "mesh_10": {
+    "texture": "textures/mesh_10.jpg"
+  },
+  "mesh_11": {
+    "texture": "textures/mesh_11.jpg"
+  },
+  "mesh_12": {
+    "albedo": [
+      0.8998,
+      0.8998,
+      0.8999
+    ]
+  },
+  "mesh_13": {
+    "texture": "textures/mesh_13.jpg"
+  },
+  "mesh_14": {
+    "texture": "textures/mesh_14.jpg"
+  },
+  "mesh_15": {
+    "texture": "textures/mesh_15.jpg"
+  },
+  "mesh_16": {
+    "texture": "textures/mesh_16.jpg"
+  },
+  "mesh_17": {
+    "texture": "textures/mesh_17.jpg"
+  },
+  "mesh_18": {
+    "texture": "textures/mesh_18.jpg"
+  },
+  "mesh_19": {
+    "texture": "textures/mesh_19.jpg"
+  },
+  "mesh_20": {
+    "albedo": [
+      0.8068,
+      0.8068,
+      0.8068
+    ]
+  },
+  "mesh_21": {
+    "texture": "textures/mesh_21.jpg"
+  },
+  "mesh_22": {
+    "texture": "textures/mesh_22.jpg"
+  },
+  "mesh_23": {
+    "texture": "textures/mesh_23.jpg"
+  },
+  "mesh_24": {
+    "texture": "textures/mesh_24.jpg"
+  },
+  "mesh_25": {
+    "texture": "textures/mesh_25.jpg"
+  },
+  "mesh_26": {
+    "texture": "textures/mesh_26.jpg"
+  },
+  "mesh_27": {
+    "texture": "textures/mesh_27.jpg"
+  },
+  "mesh_28": {
+    "texture": "textures/mesh_28.jpg"
+  },
+  "mesh_29": {
+    "texture": "textures/mesh_29.jpg"
+  },
+  "mesh_30": {
+    "texture": "textures/mesh_30.jpg"
+  },
+  "mesh_31": {
+    "texture": "textures/mesh_31.jpg"
+  },
+  "mesh_32": {
+    "texture": "textures/mesh_32.jpg"
+  }
+}

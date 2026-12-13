@@ -183,7 +183,23 @@ def apply_material_overrides(scene: dict, shapes: dict, *, room_face_normals: bo
     return changed
 
 
-def load_kitchen_scene(bundle: Path, geometry_dir: Path, link_names: list[str]) -> dict:
+def apply_room_colors(scene: dict, bundle: Path) -> None:
+    """Give every room mesh its Blender color or texture from ``colors.json``."""
+    from sensor_sim.scenes.bundle import COLORS_FILE
+
+    path = Path(bundle) / COLORS_FILE
+    if not path.is_file():
+        raise MitsubaStepError(f"reason=room_colors_missing path={path}; run `sensor-sim scenes export` first")
+    for mesh_id, color in json.loads(path.read_text(encoding="utf-8")).items():
+        if "texture" in color:
+            reflectance = {"type": "bitmap", "filename": str((Path(bundle) / color["texture"]).resolve())}
+        else:
+            reflectance = {"type": "rgb", "value": color["albedo"]}
+        mesh = scene[scene[mesh_id]["shapegroup"]["id"]]["mesh"]
+        mesh["bsdf"] = {"type": "twosided", "bsdf": {"type": "diffuse", "reflectance": reflectance}}
+
+
+def load_kitchen_scene(bundle: Path, geometry_dir: Path, link_names: list[str], *, room_colors: bool = False) -> dict:
     """Build the kitchen dict once and add the arm meshes, the room lighting (``lighting.json``), and the T."""
     import mitsuba as mi
 
@@ -200,10 +216,12 @@ def load_kitchen_scene(bundle: Path, geometry_dir: Path, link_names: list[str]) 
         scene = build_scene_dict(manifest, bundle, Path(geometry_dir), variant=VARIANT, recorded_unbound=unbound)
     except Exception as exc:
         raise MitsubaStepError(f"reason=mitsuba_load_failed detail={exc}") from exc
+    if room_colors:
+        apply_room_colors(scene, bundle)
     materials = scene_materials(bundle)
     apply_material_overrides(scene, materials["shapes"], room_face_normals=materials["room_face_normals"])
     ensure_dynamic(scene, link_names, model=load_urdf(PANDA_URDF), urdf_path=PANDA_URDF)
-    lighting = load_lighting(bundle.parent)
+    lighting = load_lighting(bundle.parent, room_colors)
     if lighting is None:
         add_ceiling_panel(scene)
     else:

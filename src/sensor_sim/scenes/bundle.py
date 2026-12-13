@@ -11,6 +11,7 @@ from sensor_sim.errors import ClosedLoopError
 from sensor_sim.scenes.manifest import MATRIX_CONVENTION, SCHEMA, validate
 from sensor_sim.utils.events import event_line
 
+COLORS_FILE = "colors.json"
 SCENES = ("kitchen1", "diningroom", "ultramodern")
 
 
@@ -57,8 +58,14 @@ def _eye() -> list[list[float]]:
     return np.eye(4).tolist()
 
 
-def write_triangle_ply(path: Path, vertices: np.ndarray, faces: np.ndarray, normals: np.ndarray | None = None) -> None:
-    """Binary PLY with one normal per vertex and a zero uv.
+def write_triangle_ply(
+    path: Path,
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    normals: np.ndarray | None = None,
+    uvs: np.ndarray | None = None,
+) -> None:
+    """Binary PLY with one normal and one texture coordinate (zero without ``uvs``) per vertex.
 
     Without ``normals`` every face gets its own three vertices and its true direction, so it is flat-shaded.
     The renderers shade with these normals: until 2026-12-12 they were all +z, which turned ceilings black.
@@ -67,7 +74,9 @@ def write_triangle_ply(path: Path, vertices: np.ndarray, faces: np.ndarray, norm
 
     vertices = np.asarray(vertices, dtype=np.float64)
     faces = np.asarray(faces, dtype=np.int32)
+    uvs = np.zeros((len(vertices), 2)) if uvs is None else np.asarray(uvs, dtype=np.float64)
     if normals is None:
+        uvs = uvs[faces].reshape(-1, 2)
         corners = vertices[faces]
         normals = np.repeat(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), 3, axis=0)
         vertices = corners.reshape(-1, 3)
@@ -76,7 +85,7 @@ def write_triangle_ply(path: Path, vertices: np.ndarray, faces: np.ndarray, norm
     if normals.shape != vertices.shape:
         raise ValueError(f"reason=normals_shape vertices={vertices.shape} normals={normals.shape}")
     normals = normals / np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
-    _write(path, vertices, faces, np.zeros((len(vertices), 2)), normals)
+    _write(path, vertices, faces, uvs, normals)
 
 
 def write_bundle(
@@ -84,10 +93,12 @@ def write_bundle(
     scene: str,
     meshes: dict[str, tuple[np.ndarray, np.ndarray, str]],
     normals: dict[str, np.ndarray] | None = None,
+    uvs: dict[str, np.ndarray] | None = None,
 ) -> Path:
     """Write a schema-valid bundle. ``meshes`` maps an id to vertices, faces, and a dynamic role.
 
     ``normals`` maps an id to one shading normal per vertex. A mesh without them is flat-shaded.
+    ``uvs`` maps an id to one texture coordinate per vertex, for ``write_colors``.
 
     ``dynamic_role`` is ``panda_hand``, another ``panda_*`` name, or ``t``.
     """
@@ -100,7 +111,9 @@ def write_bundle(
     prototypes = []
     instances = []
     for mesh_id, (vertices, faces, role) in meshes.items():
-        write_triangle_ply(geometry / f"proto_{mesh_id}.ply", vertices, faces, (normals or {}).get(mesh_id))
+        write_triangle_ply(
+            geometry / f"proto_{mesh_id}.ply", vertices, faces, (normals or {}).get(mesh_id), (uvs or {}).get(mesh_id)
+        )
         points = np.asarray(vertices, dtype=np.float64)
         prototypes.append(
             {
@@ -166,6 +179,34 @@ def write_bundle(
     validate(manifest)
     destination = folder / "room_scene_manifest.json"
     destination.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return destination
+
+
+def write_colors(root: Path, scene: str, images: dict[str, np.ndarray]) -> Path:
+    """Write ``colors.json`` and the textures: the surface colors that ``sensors.room_colors`` turns on.
+
+    ``images`` maps a mesh id to a linear color image, top row first. A 1 x 1 image is one color. The
+    manifest keeps its gray material, so a run without the setting renders as before.
+    """
+    from PIL import Image
+
+    folder = bundle_dir(root, scene)
+    textures = folder / "textures"
+    textures.mkdir(exist_ok=True)
+    for stale in textures.glob("*.jpg"):
+        stale.unlink()
+    record = {}
+    for mesh_id, image in images.items():
+        if image.shape[:2] == (1, 1):
+            record[mesh_id] = {"albedo": [round(float(value), 4) for value in image[0, 0]]}
+            continue
+        linear = np.clip(np.asarray(image, dtype=np.float64), 0.0, 1.0)
+        encoded = np.where(linear <= 0.0031308, 12.92 * linear, 1.055 * linear ** (1 / 2.4) - 0.055)
+        path = textures / f"{mesh_id}.jpg"
+        Image.fromarray(np.round(encoded * 255.0).astype(np.uint8)).save(path, quality=90, subsampling=0)
+        record[mesh_id] = {"texture": f"textures/{path.name}"}
+    destination = folder / COLORS_FILE
+    destination.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     return destination
 
 

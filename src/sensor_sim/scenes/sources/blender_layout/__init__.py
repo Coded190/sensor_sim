@@ -193,7 +193,7 @@ def _apply(record: dict, empties: dict, model, cloud: np.ndarray, base_matrix, f
 def export_bundle(scene: str) -> Path:
     """Write ``<data>/scenes/<scene>/bundle`` from ``setup.blend``, or from ``room.blend`` without one."""
     from sensor_sim.errors import ClosedLoopError
-    from sensor_sim.scenes.bundle import require_bundle, write_bundle
+    from sensor_sim.scenes.bundle import require_bundle, write_bundle, write_colors
     from sensor_sim.scenes.placement import load_placement, placement_path, write_placement
     from sensor_sim.scenes.support import snap_placement
     from sensor_sim.sensors.mitsuba.build import require_reuse_graph
@@ -212,18 +212,23 @@ def export_bundle(scene: str) -> Path:
         event_line("scene_bundle_missing", scene=scene, path=str(extracted), detail="blend_extract_failed")
         raise FileNotFoundError(f"reason=scene_bundle_missing path={extracted}")
     payload = json.loads((extracted / "extracted.json").read_text(encoding="utf-8"))
-    meshes, normals = {}, {}
+    meshes, normals, uvs, images = {}, {}, {}, {}
     for item in payload["meshes"]:
         normals[item["id"]] = np.load(extracted / f"{item['id']}_normals.npy")
         vertices = np.load(extracted / f"{item['id']}_vertices.npy")
         faces = np.load(extracted / f"{item['id']}_faces.npy")
         meshes[item["id"]] = (vertices, faces, item["role"])
+        if item["role"] == "room":
+            # Blender counts v from the bottom of the image, Mitsuba from the top for PLY meshes.
+            uvs[item["id"]] = np.load(extracted / f"{item['id']}_uv.npy") * [1.0, -1.0] + [0.0, 1.0]
+            images[item["id"]] = np.load(extracted / f"{item['id']}_image.npy")
     try:
         require_reuse_graph()
     except ClosedLoopError as exc:
         event_line("reuse_graph_unavailable", scene=scene, detail=str(exc))
         raise
-    path = write_bundle(data_root(), scene, meshes, normals)
+    path = write_bundle(data_root(), scene, meshes, normals, uvs)
+    write_colors(data_root(), scene, images)
     require_bundle(data_root(), scene)
     event_line("bundle_ready", scene=scene, path=str(path), meshes=len(meshes))
     if placement_path(scene).is_file():

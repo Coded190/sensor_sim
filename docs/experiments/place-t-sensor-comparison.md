@@ -45,8 +45,8 @@ stacks are derived from those renders and share the snapshot and wrist view.
 
 | Sensor | Physical | Fast |
 |---|---|---|
-| polarization | Stokes S0–S3 from Mitsuba `cuda_ad_spectral_polarized` | Stokes estimated from the RGB beauty pass |
-| stereo | two rendered eyes, 6.5 cm baseline | two 1-spp eyes |
+| polarization | Stokes S0–S3 from Mitsuba `cuda_ad_spectral_polarized` | Stokes from the surface normals and the Fresnel model |
+| stereo | two rendered eyes, 1.8 cm baseline | two 1-spp eyes |
 | iToF | VisionSIM correlation taps from depth and albedo | ideal depth and homodyne phase |
 | events | VisionSIM v2e events from the intensity frame | thresholded frame difference |
 | IMU | VisionSIM IMU emulation from the hand pose history | finite differences, quantized |

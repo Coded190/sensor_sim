@@ -12,7 +12,7 @@ from sensor_sim.errors import ClosedLoopError
 from sensor_sim.paths import blender_bin, data_root
 from sensor_sim.robots.franka.control import hand_pose, panda_model
 from sensor_sim.robots.franka.placement import base_matrix
-from sensor_sim.scenes.bundle import bundle_dir, write_bundle, write_triangle_ply
+from sensor_sim.scenes.bundle import bundle_dir, write_bundle, write_colors, write_triangle_ply
 from sensor_sim.scenes.check import check_room, check_scene
 from sensor_sim.scenes.placement import load_placement
 from sensor_sim.scenes.sources.blender_layout import BPY, _blender
@@ -111,6 +111,26 @@ preview.parent = base
 cube("hidden_cube", -6).hide_set(True)
 bpy.ops.mesh.primitive_uv_sphere_add(segments=160, ring_count=80, location=(-10, 0, 0))
 bpy.context.object.name = "detailed"
+def color(obj, value):
+    material = bpy.data.materials.new(obj.name)
+    material.use_nodes = True
+    shader = material.node_tree.nodes["Principled BSDF"]
+    shader.inputs["Base Color"].default_value = (*value, 1)
+    shader.inputs["Specular IOR Level"].default_value = 0
+    obj.data.materials.append(material)
+    return material.node_tree, shader
+color(bpy.data.objects["mirrored"], (0.5, 0.1, 0.1))
+flat = cube("flat", -14, (1, 1, 0))
+color(flat, (0.1, 0.5, 0.1))
+tree, shader = color(cube("striped", -16), (0, 0, 0))
+position = tree.nodes.new("ShaderNodeNewGeometry")
+split = tree.nodes.new("ShaderNodeSeparateXYZ")
+ramp = tree.nodes.new("ShaderNodeMath")
+ramp.operation = "GREATER_THAN"
+ramp.inputs[1].default_value = 0.2
+tree.links.new(position.outputs["Position"], split.inputs[0])
+tree.links.new(split.outputs["Z"], ramp.inputs[0])
+tree.links.new(ramp.outputs[0], shader.inputs["Base Color"])  # white above z = 0.2 m, black below
 bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
 """
     )
@@ -120,7 +140,7 @@ bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
     subprocess.run([*run, str(BPY / "export_bundle.py"), "--", str(blend), str(out)], check=True, capture_output=True)
     records = [item for item in json.loads((out / "extracted.json").read_text())["meshes"] if item["role"] == "room"]
     names = {name for item in records for name in item["name"].removeprefix("joined:").split(",")}
-    assert names == {f"small_{i}" for i in range(45)} | {"mirrored", "detailed"}
+    assert names == {f"small_{i}" for i in range(45)} | {"mirrored", "detailed", "flat", "striped"}
     faces = 0
     for item in records:
         vertices, normals, triangles = (
@@ -128,7 +148,17 @@ bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
         )
         assert _wrong_share(vertices, normals, triangles) == 0.0
         faces += len(triangles)
-    assert 46 * 12 + 2500 < faces <= 46 * 12 + 5000  # the sphere was simplified from 25 280 triangles
+        uv, image = np.load(out / f"{item['id']}_uv.npy"), np.load(out / f"{item['id']}_image.npy")
+        centers = vertices[triangles].mean(axis=1)
+        column, row = (uv[triangles].mean(axis=1) * [1, -1] + [0, 1]).T
+        size = np.array(image.shape[:2])
+        colors = image[(row * size[0]).astype(int), (column * size[1]).astype(int)]
+        for x, expected in ((-2, (0.5, 0.1, 0.1)), (-14, (0.1, 0.5, 0.1)), (0, (0.8, 0.8, 0.8))):
+            near = np.abs(centers[:, 0] - x) < 0.6
+            np.testing.assert_allclose(colors[near], np.tile(expected, (near.sum(), 1)), atol=0.02)
+        top = (np.abs(centers[:, 0] + 16) < 0.6) & (np.abs(centers[:, 2]) > 0.49)
+        np.testing.assert_allclose(colors[top, 0], np.where(centers[top, 2] > 0, 0.9, 0.0), atol=0.02)
+    assert 48 * 12 + 2500 < faces <= 48 * 12 + 5000  # the sphere was simplified from 25 280 triangles
 
 
 @pytest.mark.blender
@@ -193,3 +223,46 @@ def test_a_twisted_arm_falls_back_to_a_natural_pose():
     solved = view_joints(panda_model(), twisted, base, position, yaw)
     assert abs(solved[4]) < 0.5
     assert np.linalg.norm(pinch_world(hand_pose(panda_model(), solved, base)) - pinch) < 1e-3
+
+
+@pytest.mark.parametrize("scene", ["kitchen1", "diningroom", "ultramodern"])
+def test_every_room_mesh_has_a_color(scene):
+    bundle = bundle_dir(data_root(), scene)
+    colors = json.loads((bundle / "colors.json").read_text())
+    manifest = json.loads((bundle / "room_scene_manifest.json").read_text())
+    assert set(colors) == {item["id"] for item in manifest["instances"] if item["dynamic_role"] == "room"}
+    for color in colors.values():
+        assert (bundle / color["texture"]).is_file() if "texture" in color else len(color["albedo"]) == 3
+    assert len(list((bundle / "textures").iterdir())) == sum("texture" in color for color in colors.values())
+
+
+@pytest.mark.gpu
+def test_room_colors_change_the_room_and_textures_are_the_right_way_up(tmp_path):
+    """A wall that is white at the top and black at the bottom, through the writer and the renderer."""
+    mi = pytest.importorskip("mitsuba")
+    from sensor_sim.sensors.mitsuba.backend import apply_room_colors
+    from sensor_sim.sensors.mitsuba.scene_dict import build_scene_dict
+
+    vertices = np.array([[-1, 0, -1], [1, 0, -1], [1, 0, 1], [-1, 0, 1]], dtype=float)
+    faces = np.array([[0, 1, 2], [0, 2, 3]])
+    image = np.zeros((64, 64, 3), dtype=np.float32)
+    image[:32] = 0.8  # the first row is the top
+    uv = np.array([[0, 1], [1, 1], [1, 0], [0, 0]], dtype=float)  # v counts from the top
+    manifest = write_bundle(
+        tmp_path, "room", {"wall": (vertices, faces, "room")}, {"wall": np.tile([0.0, -1.0, 0.0], (4, 1))}, {"wall": uv}
+    )
+    write_colors(tmp_path, "room", {"wall": image})
+    scene = build_scene_dict(
+        json.loads(manifest.read_text()), manifest.parent, manifest.parent / "geometry", variant="cuda_ad_rgb"
+    )
+    apply_room_colors(scene, manifest.parent)
+    scene["integrator"] = {"type": "path", "max_depth": 2}
+    scene["sensor"] = {
+        "type": "perspective",
+        "fov": 30.0,
+        "to_world": mi.ScalarTransform4f().look_at(origin=[0, -3, 0], target=[0, 0, 0], up=[0, 0, 1]),
+        "film": {"type": "hdrfilm", "width": 32, "height": 32, "pixel_format": "rgb"},
+    }
+    render = np.array(mi.render(mi.load_dict(scene), spp=32))
+    assert render[4:12].mean() == pytest.approx(0.8, abs=0.05)
+    assert render[20:28].mean() == pytest.approx(0.0, abs=0.02)

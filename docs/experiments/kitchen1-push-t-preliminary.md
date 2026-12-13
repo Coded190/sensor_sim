@@ -51,7 +51,7 @@ All of them were fixed before the grid. The recipe tests above used only RGB, so
 
 The grid is 3 policies × 8 conditions × 2 sensor versions = 48 cells, in kitchen1, with one training seed (0).
 
-- **Policies.** ACT and Diffusion Policy are faithful ports with a ResNet-18 stem per sensor, trained from scratch. SmolVLA gets one camera per image sensor. Its SigLIP encoder is trainable for every condition. If that runs out of memory, it is frozen for every condition, and the run records that.
+- **Policies.** ACT and Diffusion Policy are faithful ports with a ResNet-18 stem per sensor, trained from scratch. SmolVLA gets one camera per image sensor. Its SigLIP encoder is frozen for every condition, because training it with six cameras needs more than 16 GB.
 - **Conditions.** `s0_rgb`, `stokes`, `stereo`, `imu`, `itof`, `events`, `stereo_imu`, `all`.
 - **Versions.** Physical: Mitsuba renders at 32 spp, VisionSIM iToF, events and IMU, and a camera noise model. Fast: 1 spp renders and idealized sensors. Both feed the same policy input layout.
 - **Data.** 50 successful expert demos (seeds 0–49) and 6 held-out demos (seeds 500–505) that no policy trains on, each 125 control steps at 20 Hz. T start jitter is ±2 cm in xy and ±0.17 rad in yaw, seeded.
@@ -72,7 +72,6 @@ The 48 cells alone cannot answer RQ1 and RQ2: they have one training seed, every
 | `samples` | RQ1: sample efficiency | ACT on 10 and 20 demos for `s0_rgb`, `stereo`, `itof`, `all`; 50 demos come from the grid. Same number of steps | 16 | 16 |
 | `seeds` | Is a gain larger than the training noise? | ACT, all 16 cells, training seeds 1 and 2 | 32 | 32 |
 | `camouflage` | RQ1: which sensors survive an RGB failure? | The ACT checkpoints, with the T in the counter's matte colour at eval | 0 | 16 |
-
 | `challenges` | RQ1: which sensors help when the policy can train in the hard condition? | ACT, all 16 cells, in two scenes: the T in the counter's colour, and dim light. Each has its own demos in `<run>/challenges/<name>/` | 32 | 32 |
 
 - **Dim** is refused at eval only. Images are in radiance units, so a policy trained in the lit room would get inputs 200 times smaller. That tests the scaling, not the sensor.

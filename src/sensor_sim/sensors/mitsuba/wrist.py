@@ -58,6 +58,7 @@ class MitsubaWrist:
         stereo_shared_film: bool = False,
         film_px: int | None = None,
         challenge: str = "",
+        room_colors: bool = False,
     ) -> None:
         from sensor_sim.scenes.bundle import bundle_dir, write_triangle_ply
         from sensor_sim.scenes.challenges import dim_lighting, require_challenge, surface_bsdf
@@ -81,7 +82,7 @@ class MitsubaWrist:
         self.film_px = None if film_px is None else int(film_px)
         require_challenge(challenge)
         bundle = bundle_dir(data_root(), scene)
-        self.scene = load_kitchen_scene(bundle, bundle / "geometry", [])
+        self.scene = load_kitchen_scene(bundle, bundle / "geometry", [], room_colors=room_colors)
         enable_distance_aov(self.scene)
         tee = load_setup_tee(data_root(), scene)
         obj = write_centered_obj(tee, cache_root() / "tee" / f"{scene}.obj")
@@ -90,15 +91,15 @@ class MitsubaWrist:
             placement = json.loads(placement_path(scene).read_text(encoding="utf-8"))
             tee_bsdf = surface_bsdf(self.scene, placement["support_snap"]["t_position_m"]["mesh"])
         install_tee_mesh(self.scene, obj, tee_bsdf)
-        self.rgb_scene = load_kitchen_scene(bundle, bundle / "geometry", [])
+        self.rgb_scene = load_kitchen_scene(bundle, bundle / "geometry", [], room_colors=room_colors)
         install_tee_mesh(self.rgb_scene, obj, tee_bsdf)
         # Second RGB scene so parallel stereo can bind left and right without sharing Mitsuba state.
-        self.rgb_scene_right = load_kitchen_scene(bundle, bundle / "geometry", [])
+        self.rgb_scene_right = load_kitchen_scene(bundle, bundle / "geometry", [], room_colors=room_colors)
         install_tee_mesh(self.rgb_scene_right, obj, tee_bsdf)
         # The fast stack renders at 1 spp. A recorded graph is tied to one spp, so
         # sharing a scene with the physical renders would re-record it at every
         # switch. Each spp gets its own loaded scene and keeps its replay.
-        self.rgb_scene_fast = load_kitchen_scene(bundle, bundle / "geometry", [])
+        self.rgb_scene_fast = load_kitchen_scene(bundle, bundle / "geometry", [], room_colors=room_colors)
         install_tee_mesh(self.rgb_scene_fast, obj, tee_bsdf)
         room_path = placement_path(scene)
         if room_path.is_file():
@@ -121,7 +122,7 @@ class MitsubaWrist:
                 for render_scene in (self.scene, self.rgb_scene, self.rgb_scene_right, self.rgb_scene_fast):
                     render_scene["goal_outline"] = marking
         if challenge == "dim":
-            lighting = load_lighting(bundle.parent)
+            lighting = load_lighting(bundle.parent, room_colors)
             if lighting is None:
                 raise ValueError(f"reason=dim_needs_lighting scene={scene}; run `sensor-sim scenes light` first")
             for render_scene in (self.scene, self.rgb_scene, self.rgb_scene_right, self.rgb_scene_fast):
@@ -150,6 +151,7 @@ class MitsubaWrist:
             "mitsuba_wrist",
             scene=scene,
             challenge=challenge or "none",
+            room_colors=int(room_colors),
             spp=self.spp,
             bundle=str(bundle),
             urdf="panda_arm_hand",
@@ -269,6 +271,7 @@ def build_session(scene: str, *, spp: int, sensors, seed: int = 0, frames_dir: P
         stereo_shared_film=sensors.stereo_shared_film,
         film_px=sensors.film_px,
         challenge=sensors.challenge,
+        room_colors=sensors.room_colors,
     )
     session = SensorSession(wrist, spp=spp, stereo_parallel=sensors.stereo_parallel)
     if sensors.challenge == "dim":

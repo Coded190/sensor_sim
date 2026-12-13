@@ -31,6 +31,8 @@ from pathlib import Path
 import numpy as np
 
 LIGHTING_FILE = "lighting.json"
+COLORS_LIGHTING_FILE = "lighting_colors.json"
+"""The lights for ``sensors.room_colors``. Colored rooms reflect a different share of the light than gray ones."""
 PANEL_SIZE_M = (1.0, 1.0)
 PANEL_CLEARANCE_M = 0.05
 PANEL_MAX_HEIGHT_M = 1.6
@@ -43,15 +45,15 @@ CALIBRATION_SPP = 128
 PANEL_PREFIX = "light_panel_"
 
 
-def lighting_path(scene: str) -> Path:
+def lighting_path(scene: str, room_colors: bool = False) -> Path:
     from sensor_sim.paths import scene_root
 
-    return scene_root(scene) / LIGHTING_FILE
+    return scene_root(scene) / (COLORS_LIGHTING_FILE if room_colors else LIGHTING_FILE)
 
 
-def load_lighting(scene_dir: Path) -> dict | None:
-    """The room's ``lighting.json``, or None when the room has none."""
-    path = Path(scene_dir) / LIGHTING_FILE
+def load_lighting(scene_dir: Path, room_colors: bool = False) -> dict | None:
+    """The room's ``lighting.json`` (``lighting_colors.json`` for a colored room), or None when it has none."""
+    path = Path(scene_dir) / (COLORS_LIGHTING_FILE if room_colors else LIGHTING_FILE)
     if not path.is_file():
         return None
     return json.loads(path.read_text(encoding="utf-8"))
@@ -187,8 +189,8 @@ def _stats(lum: np.ndarray) -> dict:
     }
 
 
-def calibrate(scene: str) -> dict:
-    """Place and calibrate the room's panel, write ``lighting.json`` and return the record. Needs the GPU."""
+def calibrate(scene: str, room_colors: bool = False) -> dict:
+    """Place and calibrate the room's panel, write its lighting file and return the record. Needs the GPU."""
     from sensor_sim.paths import data_root
     from sensor_sim.scenes.bundle import bundle_meshes
     from sensor_sim.scenes.placement import load_placement
@@ -200,7 +202,7 @@ def calibrate(scene: str) -> dict:
     geometry = panel_geometry(placement, RoomRaycaster(bundle_meshes(data_root(), scene)))
     panel = {"center_m": geometry["center_m"], "size_m": geometry["size_m"]}
     views = calibration_views(placement)
-    wrist = MitsubaWrist(scene, CALIBRATION_SPP, film_px=CALIBRATION_FILM_PX, seed=0)
+    wrist = MitsubaWrist(scene, CALIBRATION_SPP, film_px=CALIBRATION_FILM_PX, seed=0, room_colors=room_colors)
     try:
         base = dict(wrist.scene)
         env_only = {"environment_radiance": 1.0, "panels": []}
@@ -233,11 +235,12 @@ def calibrate(scene: str) -> dict:
             },
         },
     }
-    lighting_path(scene).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    lighting_path(scene, room_colors).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     after = record["calibration"]["views"]["wrist"]["after"]
     event_line(
         "scene_light",
         scene=scene,
+        room_colors=int(room_colors),
         environment_radiance=record["environment_radiance"],
         panel_radiance=record["panels"][0]["radiance"],
         panel_z_m=geometry["center_m"][2],
