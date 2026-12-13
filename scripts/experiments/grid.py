@@ -448,7 +448,6 @@ class Grid:
         self.study_policies = [p for p in args.study_policies.split(",") if p]
         if not self.study_policies or set(self.study_policies) - set(STUDY_POLICIES):
             raise SystemExit(f"--study-policies must be from {', '.join(STUDY_POLICIES)}")
-        self.smolvla_steps = int(args.smolvla_steps or self.config.train.steps)
         state = self._load(self.state_path)
         self.freeze_vision = bool(args.freeze_vision or state.get("smolvla_freeze_vision", False))
         learned = self._load(self.memory_path)
@@ -501,6 +500,7 @@ class Grid:
                 for version in self.versions:
                     cell = f"{policy}-{condition}-{version}"
                     if policy == "smolvla":
+                        recipe = self.config.recipe(policy)
                         kind = "train_smolvla_frozen" if self.freeze_vision else "train_smolvla"
                         argv = [
                             str(lerobot_python()),
@@ -514,9 +514,11 @@ class Grid:
                             "--version",
                             version,
                             "--steps",
-                            str(self.smolvla_steps),
+                            str(recipe.steps),
                             "--batch-size",
-                            str(self.config.train.batch_size),
+                            str(recipe.batch_size),
+                            "--lr",
+                            str(recipe.lr),
                             "--seed",
                             str(self.seed),
                             "--log-every",
@@ -694,8 +696,11 @@ class Grid:
         if job.family == "train":
             path = self.checkpoint(job) / "metrics.json"
             metrics = self._load(path)
-            wanted_steps = self.smolvla_steps if job.policy == "smolvla" else int(self.config.train.steps)
-            if not metrics or int(metrics.get("steps", -1)) != wanted_steps:
+            recipe = self.config.recipe(job.policy)
+            trained = metrics.get("hyperparameters", {})
+            if not metrics or int(metrics.get("steps", -1)) != recipe.steps:
+                return False
+            if trained and (trained["batch_size"], trained["lr"]) != (recipe.batch_size, recipe.lr):
                 return False
             # Demos collected after the training make its checkpoint stale.
             if mtime(path) < mtime(self.layout(job).episodes(self.scene) / "collect_summary.json"):
@@ -965,7 +970,6 @@ class Grid:
             "config": str(self.args.config),
             "run_dir": str(self.run_dir),
             "smolvla_freeze_vision": self.freeze_vision,
-            "smolvla_steps": self.smolvla_steps,
             "updated": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "jobs": jobs,
         }
@@ -998,7 +1002,7 @@ class Grid:
                 f"share 2 trains on the demos of share 1. Copy them first:\n"
                 f"  rsync -a <share 1 run>/episodes <share 1 run>/episodes_heldout {self.run_dir}/"
             )
-        recipe = {"smolvla_steps": self.smolvla_steps, "smolvla_frozen": self.freeze_vision}
+        recipe = {"smolvla_frozen": self.freeze_vision}
         mine = fingerprint(self.config, self.run, self.scene, recipe)
         print(f"event=grid_fingerprint {json.dumps(mine, sort_keys=True)}", flush=True)
         if self.args.same_as:
@@ -1153,7 +1157,6 @@ def main() -> int:
         help=f"policies of every study except cross, from {','.join(STUDY_POLICIES)}",
     )
     parser.add_argument("--skip-main", action="store_true", help="run only the studies; the main grid runs elsewhere")
-    parser.add_argument("--smolvla-steps", type=int, default=None, help="default: train.steps from the config")
     parser.add_argument(
         "--freeze-vision",
         action=argparse.BooleanOptionalAction,

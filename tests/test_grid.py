@@ -44,7 +44,6 @@ def _args(run_dir: Path, **changes) -> argparse.Namespace:
         "studies": "",
         "study_policies": "act",
         "skip_main": False,
-        "smolvla_steps": None,
         "freeze_vision": False,
         "gpu_fraction": 0.9,
         "max_jobs_per_gpu": 12,
@@ -138,6 +137,9 @@ def test_a_checkpoint_is_stale_after_new_demos_or_another_step_count(tmp_path):
     assert not scheduler.is_done(job)
     metrics.write_text(json.dumps({"steps": steps}))
     assert scheduler.is_done(job)
+    metrics.write_text(json.dumps({"steps": steps, "hyperparameters": {"batch_size": 3, "lr": 1e-4}}))
+    assert not scheduler.is_done(job)  # trained with another batch size
+    metrics.write_text(json.dumps({"steps": steps}))
     summary = scheduler.run.episodes(scheduler.scene) / "collect_summary.json"
     summary.parent.mkdir(parents=True)
     summary.write_text("{}")

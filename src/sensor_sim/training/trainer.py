@@ -120,6 +120,7 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     """Fit ``config.policy`` on ``config.policy.version`` sensors; return the checkpoint directory."""
     from sensor_sim.policies.factory import make_policy
 
+    recipe = config.recipe()
     rows, observations = load_episodes(run, scene)
     if config.train.episodes:
         rows, observations = first_episodes(rows, observations, int(config.train.episodes))
@@ -136,14 +137,14 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     data = {key: value.to(device) for key, value in data.items()}
     policy.to(device)
     policy.prepare_training(data)
-    optimizer = policy.make_optimizer(float(config.train.lr))
-    total = int(config.train.steps)
+    optimizer = policy.make_optimizer(float(recipe.lr))
+    total = int(recipe.steps)
     schedule = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: policy.lr_factor(step, total))
     folder = run.checkpoint(
         scene, config.policy.version, config.policy.condition, config.policy.type, config.checkpoint_key
     )
     count = int(data[ACTION].shape[0])
-    batch_size = min(int(config.train.batch_size), count)
+    batch_size = min(int(recipe.batch_size), count)
     started = time.perf_counter()
     last = 0.0
     seed = int(np.random.SeedSequence(config.train_seed).generate_state(1, dtype=np.uint64)[0])
@@ -154,7 +155,7 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     log = TrainLog(final / LOG_NAME, every=int(config.train.log_every))
     policy.train()
     report: dict = {}
-    for step in range(int(config.train.steps)):
+    for step in range(int(recipe.steps)):
         draw = torch.randint(0, count, (batch_size,), generator=sampler)
         batch = policy.gather(data, draw)
         images = batch.get(f"{OBS_IMAGE}.rgb")
@@ -172,7 +173,7 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
         optimizer.step()
         schedule.step()
         last = float(loss.detach())
-        done = step + 1 == int(config.train.steps)
+        done = step + 1 == int(recipe.steps)
         if not np.isfinite(last):
             log.write("train", step + 1, loss=last, grad_norm=norm, lr=lr)
             event_line("loss_not_finite", step=step, loss=last, grad_norm=norm)
@@ -204,7 +205,7 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
         "version": config.policy.version,
         "condition": config.policy.condition,
         **policy.training_metadata(),
-        "steps": int(config.train.steps),
+        "steps": int(recipe.steps),
         "loss": last,
         "train_seconds": time.perf_counter() - started,
         "transitions": len(rows),
@@ -216,7 +217,7 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
         "parameters": summary["parameters"],
         "trainable_parameters": summary["trainable_parameters"],
         "hyperparameters": {
-            "lr": float(config.train.lr),
+            "lr": float(recipe.lr),
             "batch_size": batch_size,
             "seed": int(config.train_seed),
             "grad_clip_norm": clip,
@@ -230,7 +231,7 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     event_line(
         "train",
         scene=scene,
-        steps=config.train.steps,
+        steps=recipe.steps,
         loss=last,
         version=config.policy.version,
         condition=config.policy.condition,

@@ -90,6 +90,9 @@ class CollectConfig:
     split: str = "train"  # "heldout" stores demos that no policy trains on (training/probe.py)
 
 
+RECIPE_KEYS = ("steps", "batch_size", "lr")  # what ``train.policies`` may set
+
+
 @dataclass(frozen=True)
 class TrainConfig:
     steps: int = 12500
@@ -99,6 +102,9 @@ class TrainConfig:
     keep_last: int = 3  # intermediate checkpoints kept when save_every > 0
     log_every: int = 100  # steps per line of train_log.jsonl
     probe_every: int = 2500  # steps between offline checks (training/probe.py); 0 is off
+    # Recipe of one policy type: {smolvla: {batch_size: 64}}. It wins over steps, batch_size and lr above,
+    # also when those come from --set. Read it with ``ExperimentConfig.recipe``.
+    policies: dict[str, Any] = field(default_factory=dict)
     # Study settings. Each one adds to the checkpoint's folder name (``checkpoint_key``).
     seed: int = -1  # weights, batch order and dropout; -1 uses the experiment seed. Eval start poses do not change
     episodes: int = 0  # train on the first N demos; 0 uses all
@@ -137,6 +143,10 @@ class ExperimentConfig:
     @property
     def train_seed(self) -> int:
         return self.seed if self.train.seed < 0 else self.train.seed
+
+    def recipe(self, policy: str = "") -> TrainConfig:
+        """The training settings of one policy type; the default is ``policy.type``."""
+        return dataclasses.replace(self.train, **self.train.policies.get(policy or self.policy.type, {}))
 
     @property
     def checkpoint_key(self) -> str:
@@ -211,6 +221,12 @@ def _coerce(hint: Any, value: Any, where: str) -> Any:
             raise ConfigError(f"{where} must be a string")
         return value
     if origin is dict and not isinstance(value, dict):
+        raise ConfigError(f"{where} must be a mapping")
+    return value
+
+
+def _mapping(value: Any, where: str) -> dict:
+    if not isinstance(value, dict):
         raise ConfigError(f"{where} must be a mapping")
     return value
 
@@ -315,6 +331,13 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
     ):
         if name and name not in known:
             raise ConfigError(f"{key} must be empty or one of {', '.join(known)}")
+    for name, settings in config.train.policies.items():
+        unknown = set(_mapping(settings, f"train.policies.{name}")) - set(RECIPE_KEYS)
+        if unknown:
+            raise ConfigError(f"train.policies.{name}: unknown key(s) {', '.join(sorted(unknown))}")
+        for key, value in settings.items():
+            if not _coerce(get_type_hints(TrainConfig)[key], value, f"train.policies.{name}.{key}") > 0:
+                raise ConfigError(f"train.policies.{name}.{key} must be positive")
     if config.train.episodes < 0 or config.train.seed < -1:
         raise ConfigError("training.episodes must be nonnegative and training.seed at least -1")
     if "condition" in config.policy.options:

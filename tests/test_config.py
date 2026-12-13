@@ -41,3 +41,16 @@ def test_round_trip_through_plain_dicts():
     plain = to_dict(config)
     assert plain["scenes"] == ["kitchen1"]
     assert plain["policy"]["type"] == "act"
+
+
+def test_one_policy_type_can_have_its_own_training_recipe():
+    config = load_config(None, ["train.steps=500", "train.policies={smolvla: {steps: 100, batch_size: 64}}"])
+    assert (config.recipe("smolvla").steps, config.recipe("smolvla").batch_size) == (100, 64)
+    assert config.recipe("smolvla").lr == config.train.lr
+    assert config.recipe("act").steps == config.recipe().steps == 500
+
+
+@pytest.mark.parametrize("value", ["{act: {step: 5}}", "{act: {steps: 0}}", "{act: {steps: fast}}", "{act: 5}"])
+def test_a_wrong_training_recipe_is_refused(value):
+    with pytest.raises(ConfigError):
+        load_config(None, [f"train.policies={value}"])
