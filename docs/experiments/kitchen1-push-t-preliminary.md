@@ -170,6 +170,22 @@ Without options the script runs both shares on one machine.
 - **Moving a run.** Stop the driver, then copy the folder with `rsync -a`. The grid compares file times to find stale results, so a copy that changes the times would repeat finished jobs.
 - **Report.** `report` writes `report/` at the end. Copy the finished run with `make publish-run RUN=<run dir>`.
 
+### Final check: look at the data and the policies
+
+Run this after both grids finish. RUN1 and RUN2 are the two run folders.
+
+```
+uv run python scripts/experiments/verify_run.py --run fourier=$RUN1 --run rtx5080=$RUN2 --out outputs/verification
+```
+
+Open `outputs/verification/index.html`. It shows:
+
+- **Sensors.** For each demo set: every image sensor, fast and physical, at four steps of one demo; the IMU curves; a video of one demo; and each input's range. Inputs with invalid values, or that are constant in more than 5 % of the steps, are listed at the top.
+- **Policies.** For each eval: the first success and the first failure, with the RGB image of the last plan and the paths from above. The side view is rendered again from the recorded joint angles and T pose, so no policy runs again.
+- **Contradictions.** Every episode's recorded motion is compared with its score.
+
+**Expected warning:** physical polarization is constant in the `camouflage` demos. Only the T polarizes light in this room ([open issue 1](../sensors.md)), and the camouflaged T is matte. So physical `stokes` in `camouflage` is a policy without vision, not a test of polarization.
+
 ## What a run records, and where to look
 
 | Question | File |
