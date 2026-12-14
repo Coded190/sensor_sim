@@ -20,7 +20,7 @@ install-forks:
 
 check-patches:
 	git -C third_party/mitsuba3 apply --reverse --check ../mitsuba-reuse-graph.patch ../mitsuba-variants.patch ../mitsuba-openexr-cstdint.patch
-	git -C third_party/visionsim apply --reverse --check ../visionsim-transmission-emission.patch
+	git -C third_party/visionsim apply --reverse --check ../visionsim-transmission-emission.patch ../visionsim-v2e-quiet-frames.patch
 
 lint:
 	uv run ruff check

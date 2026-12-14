@@ -9,7 +9,8 @@
 #   install_forks.sh
 #     -> scripts/setup/install_visionsim_passes.sh
 #          uses third_party/visionsim, or clones eda2b4b and applies
-#          third_party/visionsim-transmission-emission.patch
+#          third_party/visionsim-transmission-emission.patch and
+#          third_party/visionsim-v2e-quiet-frames.patch
 #     -> scripts/setup/install_mitsuba_fork.sh
 #          uses third_party/mitsuba3, or clones v3.9.1 and applies
 #          third_party/mitsuba-reuse-graph.patch and

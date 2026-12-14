@@ -1,0 +1,29 @@
+diff --git a/visionsim/emulate/dvs/v2e/emulator.py b/visionsim/emulate/dvs/v2e/emulator.py
+index 24dac91..3c8dbd5 100644
+--- a/visionsim/emulate/dvs/v2e/emulator.py
++++ b/visionsim/emulate/dvs/v2e/emulator.py
+@@ -433,10 +433,11 @@ class EventEmulator:
+         final_pos_evts_frame = np.zeros(pos_evts_frame.shape, dtype=np.int32)
+         final_neg_evts_frame = np.zeros(neg_evts_frame.shape, dtype=np.int32)
+ 
+-        if max_events_per_pixel == 0 and self.no_events_warning_count < 100:
+-            logger.warning(f"no signal events generated for frame #{self.frame_counter:,} at t={t_frame:.4f}s")
+-            self.no_events_warning_count += 1
+-            # events = np.empty((0, 4), dtype=np.float32) # This line is now redundant
++        if max_events_per_pixel == 0:
++            # Noise and the clock must go on without signal, however often this happens.
++            if self.no_events_warning_count < 100:
++                logger.warning(f"no signal events generated for frame #{self.frame_counter:,} at t={t_frame:.4f}s")
++                self.no_events_warning_count += 1
+         else:
+             # OPTIMIZATION: Process events using sparse coordinates instead of scanning the whole 2D image
+             # for every sub-step. This is much faster for high-resolution frames.
+@@ -483,8 +484,6 @@ class EventEmulator:
+             # OPTIMIZATION: Single concatenation at the end is O(N) instead of O(N^2) in the loop.
+             if events_list:
+                 events = np.concatenate(events_list)
+-            else:
+-                return None
+ 
+         # Shot noise (simple Poisson model; not used with photoreceptor_noise).
+         shot_on_cord: npt.NDArray | None = None

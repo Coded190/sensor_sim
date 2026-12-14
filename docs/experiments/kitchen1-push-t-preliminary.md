@@ -186,6 +186,8 @@ Open `outputs/verification/index.html`. It shows:
 
 **Expected warning:** physical polarization is constant in the `camouflage` demos. Only the T polarizes light in this room ([open issue 1](../sensors.md)), and the camouflaged T is matte. So physical `stokes` in `camouflage` is a policy without vision, not a test of polarization.
 
+**Expected warnings in `dim`:** fast events are empty in 88 % of the steps, and physical events in 6 %. See open issues 10 and 11 in the [sensor notes](../sensors.md).
+
 ## What a run records, and where to look
 
 | Question | File |
