@@ -71,7 +71,7 @@ def test_the_full_grid_has_two_collects_48_trains_48_evals_and_a_report(tmp_path
 def test_smolvla_trains_in_the_lerobot_environment_with_the_config_steps(tmp_path):
     job = grid.Grid(_args(tmp_path)).jobs["train-smolvla-stereo-fast"]
     assert job.argv[1].endswith("train_smolvla.py")
-    assert job.argv[job.argv.index("--steps") + 1] == str(load_config(CONFIG).train.steps)
+    assert job.argv[job.argv.index("--steps") + 1] == str(load_config(CONFIG).recipe("smolvla").steps)
     assert "--freeze-vision" not in job.argv
     frozen = grid.Grid(_args(tmp_path, freeze_vision=True)).jobs["train-smolvla-stereo-fast"]
     assert "--freeze-vision" in frozen.argv and frozen.kind == "train_smolvla_frozen"
@@ -154,7 +154,7 @@ def test_a_smolvla_checkpoint_counts_only_with_the_current_vision_recipe(tmp_pat
     folder = scheduler.checkpoint(job)
     folder.mkdir(parents=True)
     (folder / "metrics.json").write_text(
-        json.dumps({"vision_encoder": "trainable", "steps": load_config(CONFIG).train.steps})
+        json.dumps({"vision_encoder": "trainable", "steps": load_config(CONFIG).recipe("smolvla").steps})
     )
     assert scheduler.is_done(job)
     scheduler.switch_to_frozen()
