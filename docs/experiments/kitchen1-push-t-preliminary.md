@@ -191,6 +191,14 @@ Open `outputs/verification/index.html`. It shows:
 
 **Expected warnings in `dim`:** fast events are empty in 88 % of the steps, and physical events in 6 %. See open issues 10 and 11 in the [sensor notes](../sensors.md).
 
+### Charts for a report
+
+`push_t_figures.py` draws the result charts (PNG and SVG) and writes `results.csv`, one row per eval. RUN is a folder with the evals and traces of both machines. The check page must exist first.
+
+```
+uv run python scripts/experiments/push_t_figures.py --run $RUN --checks outputs/verification --out outputs/report-push-t-kitchen1
+```
+
 ## What a run records, and where to look
 
 | Question | File |
