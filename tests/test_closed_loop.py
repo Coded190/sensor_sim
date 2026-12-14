@@ -12,6 +12,7 @@ from sensor_sim.robots.franka.spec import PANDA_STATE_NAMES
 from sensor_sim.scenes.bundle import abort_if_bundle_missing, bundle_meshes, write_bundle
 from sensor_sim.sensors.emulated import event_records, fast_depth, imu_signal, itof_taps, stereo_offsets
 from sensor_sim.sensors.measurements import measurements_from_products, release_sensors
+from sensor_sim.sensors.methods import event_log_level
 from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES
 from sensor_sim.sensors.polarization import stokes_from_film
 from sensor_sim.sensors.stream import measure_packet
@@ -132,6 +133,7 @@ def _bundle(film, distance):
         "stereo_right": np.roll(rgb, 1, axis=1),
         "itof_depth": depth,
         "itof_albedo": None if depth is None else np.full(depth.shape, 0.5),
+        "itof_normals": normals,
         "event_frame": rgb.mean(axis=-1),
         "fast_rgb": rgb * 0.5,
         "fast_normals": normals,
@@ -139,7 +141,7 @@ def _bundle(film, distance):
         "fast_stereo_right": np.roll(rgb, 2, axis=1),
         "fast_depth": np.ones_like(rgb[:, :, 0]) if depth is None else depth,
         "fast_event_frame": rgb.mean(axis=-1),
-        "fast_event_prev": rgb.mean(axis=-1) * 0.2,
+        "fast_event_reference": event_log_level(rgb.mean(axis=-1) * 0.2),
     }
 
 
@@ -166,6 +168,66 @@ def test_physical_measurements_come_from_the_wrist_film():
     assert measured["events"]["definition"] == "visionsim_generate_events"
     assert measured["imu"]["definition"] == "visionsim_emulate_imu"
     assert measured["itof"]["taps"].shape[0] == 4
+
+
+def test_itof_return_falls_with_the_surface_angle_and_its_phase_does_not():
+    """A matte surface at 60 degrees returns half the light. VisionSIM itself only knows albedo and distance."""
+    from sensor_sim.sensors.emulated import visionsim_itof
+    from sensor_sim.sensors.polarization import camera_rays
+    from sensor_sim.sensors.policy_inputs import itof_iq
+
+    packet = FakeFrankaEnv().packet()
+    film = np.full((4, 4, 15), 0.25, dtype=np.float32)
+    rays, right, _up = camera_rays(packet["mitsuba_snapshot"]["wrist_camera"], 4, 4)
+    _itof, events, imu = _calls()
+
+    def measure(normals):
+        products = {**_bundle(film, np.full((4, 4), 0.5)), "itof_normals": normals}
+        result = measurements_from_products(
+            packet, products, itof=visionsim_itof, events=events, imu_emulate=imu, luma_history=[]
+        )
+        return result["itof"]["phase"], np.hypot(*itof_iq(result["itof"]["taps"]))
+
+    side = right - np.sum(right * rays, axis=-1, keepdims=True) * rays
+    side /= np.linalg.norm(side, axis=-1, keepdims=True)
+    phase, amplitude = measure(-rays)
+    tilted_phase, tilted_amplitude = measure(-0.5 * rays + np.sqrt(0.75) * side)
+    assert np.allclose(tilted_amplitude / amplitude, 0.5)
+    assert np.allclose(tilted_phase, phase)
+
+
+def test_the_session_keeps_the_fast_event_reference_between_frames():
+    from sensor_sim.sensors.stream import SensorSession
+
+    packet = FakeFrankaEnv().packet()
+    level = {"value": 0.2}
+
+    def render(_packet, camera, spp, offset):
+        del camera, spp, offset
+        flat = np.full((4, 4), level["value"])
+        return {
+            "rgb": np.repeat(flat[..., None], 3, axis=-1),
+            "distance_m": np.ones((4, 4)),
+            "albedo": flat,
+            "intensity": flat,
+        }
+
+    session = SensorSession(render)
+
+    def frame():
+        return session.measure_pair(packet, versions=("fast",), sensors=("rgb", "events"))["fast"]["events"]
+
+    total = 0.0
+    frame()
+    for _ in range(10):
+        level["value"] *= 1.1
+        measured = frame()
+        assert "reference" not in measured  # session state stays out of the demos
+        total += measured["positive"][0, 0]
+    assert total == 4.0
+    session.begin_episode()
+    level["value"] = 0.9
+    assert frame()["positive"].sum() == 0.0
 
 
 def test_physical_rgb_and_stereo_read_through_the_camera_model():
@@ -779,11 +841,11 @@ def test_episode_reset_clears_the_event_clock_and_a_dark_fast_image_is_kept():
     session = SensorSession(render=lambda *_args, **_kwargs: None)
     session._emulator = object()
     session._bias_acc = np.ones(3)
-    session._event_prev = np.ones((2, 2))
+    session._event_reference = np.ones((2, 2))
     session.begin_episode()
     assert session._emulator is None
     assert session._bias_acc is None
-    assert session._event_prev is None
+    assert session._event_reference is None
     require_policy_rgb(np.zeros((3, 4, 4), dtype=np.float32), allow_dark=True)
 
 

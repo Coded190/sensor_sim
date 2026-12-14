@@ -18,12 +18,14 @@ from __future__ import annotations
 
 import numpy as np
 
-LAYOUT_VERSION = 4
+LAYOUT_VERSION = 5
 """Raise this when a stored sensor tensor changes meaning. Training refuses demos, and eval
 refuses checkpoints, made with another layout. 1: iToF A/max(A) and a vertical stereo
 baseline. 2 (2026-12-12): iToF log amplitude and the horizontal 18 mm stereo rig.
 3 (2026-12-12): shot and read noise on the physical iToF taps. 4 (2026-12-13): fast renders at
-the physical spp, and colored rooms with see-through glass by default."""
+the physical spp, and colored rooms with see-through glass by default. 5 (2026-12-13): iToF
+distance from the lens instead of the near clip plane, iToF amplitude with the surface angle,
+denoised event frames, fast events with a per-pixel memory, and 1 Hz event noise."""
 
 S0_FLOOR = 1e-4
 AMPLITUDE_FLOOR = 1e-9
@@ -31,7 +33,7 @@ ITOF_UNIT_AMPLITUDE = 0.25
 """Tap amplitude of an albedo-1 surface at 1 m with ``emulated.itof_codes`` (measured: 0.25000)."""
 ITOF_LOG_DECADES = 4.0
 """The amplitude channel covers 1e-4 to 1e4 times the unit amplitude. 1/d² needs the range:
-the counter 23 cm away returns a few units, the hand 0.3 mm from the lens about 1e6 (clipped)."""
+the counter 23 cm away returns a few units, the hand 12 mm from the lens up to a few thousand."""
 
 
 def polarization_input(stokes_s012: np.ndarray) -> np.ndarray:
@@ -66,7 +68,7 @@ def log_amplitude(amplitude: np.ndarray) -> np.ndarray:
     """log10 of the tap amplitude over the fixed unit amplitude, mapped from ±4 decades to [0, 1].
 
     Dividing by the frame's maximum instead left 99 % of the scene below 0.00075,
-    because the hand at the top edge of the view is 0.3 mm from the lens.
+    because the hand at the top edge of the view is so much closer to the lens than the scene.
     """
     decades = np.log10(np.maximum(amplitude, AMPLITUDE_FLOOR) / ITOF_UNIT_AMPLITUDE)
     return np.clip(0.5 + 0.5 * decades / ITOF_LOG_DECADES, 0.0, 1.0)

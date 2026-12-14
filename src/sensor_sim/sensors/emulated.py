@@ -120,12 +120,17 @@ def event_records(frames: list[np.ndarray], times: list[float], generate) -> np.
     return np.concatenate(rows, axis=0)
 
 
-def fast_events(first: np.ndarray, last: np.ndarray) -> np.ndarray:
-    """Ideal event camera between the two frames: ON and OFF counts per pixel. Not an event list."""
-    from sensor_sim.sensors.methods import ideal_event_counts
+def fast_events(reference: np.ndarray | None, frame: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Ideal event camera: ON and OFF counts per pixel (not an event list), and the next reference.
 
-    positive, negative = ideal_event_counts(first, last)
-    return np.stack([positive, negative], axis=0)
+    Without a ``reference`` this is the first frame: it sets the reference and fires nothing.
+    """
+    from sensor_sim.sensors.methods import event_log_level, ideal_event_counts
+
+    if reference is None:
+        reference = event_log_level(frame)
+    positive, negative, reference = ideal_event_counts(reference, frame)
+    return np.stack([positive, negative], axis=0), reference
 
 
 def pad_event_packet(packet: np.ndarray, length: int = EVENT_PACKET_LENGTH) -> np.ndarray:
