@@ -3,7 +3,7 @@
 Config: [`configs/experiments/push-t-kitchen1-prelim.yaml`](../../configs/experiments/push-t-kitchen1-prelim.yaml).
 Driver: [`scripts/experiments/kitchen1_grid.sh`](../../scripts/experiments/kitchen1_grid.sh), which calls [`grid.py`](../../scripts/experiments/grid.py).
 
-**Status (2026-12-13): both machines restart on new demos; there are no results yet.** The two earlier grids are superseded: their image encoders could collapse, the room was gray and the fast sensors used 1 spp. The new code refuses their demos. The sections below say what they taught.
+**Status (2026-12-14): the grid is finished; [results](#results) and [answers](#rq1-and-rq2) are below.** 314 jobs on two machines, none failed. All results from before 2026-12-13 (v3 and the two earlier grids) are superseded: their image encoders could collapse, the room was gray and the fast sensors used 1 spp. The sections below say what they taught.
 
 ## Why the first grid failed
 
@@ -235,22 +235,20 @@ How parallel jobs on one GPU scale:
 - **Eval.** Evals wait on CPU physics and render latency, so they scale until the CPU or the memory runs out.
 - **Crash at 8 evals.** Eight evals at once on the 16 GB card crashed two of them with a Dr.Jit `CUDA_ERROR_LAUNCH_FAILED`, because the card was full. The driver's memory budget allows 5 on this card, and it treats that message as out-of-memory.
 
-## Time estimates
+## Time: measured in the one-seed grid
 
-Calculated from the speeds measured on 2026-12-13, not measured totals. RTX 5080, one training and one or two evals at a time.
+Wall time, 2026-12-13 12:04 (first demo) to 2026-12-14 05:14: 17 h, including a pause while the second version of the code was tested. The RTX 5080 ran 130 jobs and the RTX PRO 6000 ran 184, with up to 4 at once on the latter.
 
-| Share 2 | Hours |
-|---|---|
-| Diffusion, 12 cells | 3–4 |
-| `challenges`: two collects, 32 trainings, 32 evals | 7–9 |
-| ACT training seed 2, 16 cells | 2–3 |
-| **Total** | **12–16** |
+| Job | RTX 5080, median min (max) | RTX PRO 6000, median min (max) |
+|---|---|---|
+| Train ACT | 13 (21) | 12 (24) |
+| Train Diffusion | 21 (23) | – |
+| Train SmolVLA | – | 64 (154) |
+| Eval ACT, 30 episodes | 7 (20) | 8 (30) |
+| Eval Diffusion / SmolVLA | 20 (33) | 14 (33) |
+| Collect 50 demos | 190 | 129 |
 
-- **Training, alone on the GPU.** ACT: 3 min for `s0_rgb`, 7 min for `all`. Diffusion: 9 and 17 min.
-- **Eval, 30 episodes.** 3–25 min with other jobs on the GPU. Before evals rendered only what the policy reads, a physical one took 97 min.
-- **Demos.** 50 took 129 min on the RTX PRO 6000, because the fast sensors now render 32 samples per pixel.
-- **Share 1 is not estimated.** Other people also use that GPU. Read `grid/state.json` after the first cells.
-- **Memory does not speed up one job.** `scripts/experiments/tune_jobs.py` measures how many jobs to run at once.
+Other jobs shared the GPU, so these are not the times of a job alone. `scripts/experiments/tune_jobs.py` measures how many jobs to run at once.
 
 ## Render settings (Gate 3)
 
@@ -267,8 +265,89 @@ The sweep ran with the glossy materials and the old lighting (2026-12-11). Neith
 
 ## Results
 
-Pending: the full grid run.
+Measured on 2026-12-13 and 14. Successes are out of 30 episodes per cell. "Coverage" is the mean share of the goal that the T covers at the end. Differences are paired by start pose. ± is a 95 % half-width: over training seeds where three seeds exist, otherwise over start poses.
+
+**How to read this.** A gain is a *finding* if it has the same sign for all three training seeds. Everything with one seed is a *lead*. This rule is weak: with 7 sensor sets, chance alone gives about one or two such patterns per sensor version.
+
+### ACT, three training seeds
+
+| Sensors added to RGB | Fast: seeds 0 / 1 / 2 | Sum of 90 | Physical: seeds 0 / 1 / 2 | Sum of 90 | Coverage against RGB alone, both versions |
+|---|---|---|---|---|---|
+| none (`s0_rgb`) | 16 / 19 / 24 | 59 | 17 / 20 / 19 | 56 | – |
+| `events` | 26 / 24 / 25 | 75 | 25 / 28 / 26 | 79 | +10.7 ± 10.3 |
+| `stereo_imu` | 24 / 25 / 24 | 73 | 24 / 24 / 25 | 73 | +7.5 ± 10.7 |
+| `all` | 24 / 26 / 25 | 75 | 19 / 24 / 24 | 67 | +6.7 ± 6.1 |
+| `imu` | 23 / 23 / 18 | 64 | 13 / 22 / 20 | 55 | +1.5 ± 15.0 |
+| `itof` | 14 / 21 / 24 | 59 | 18 / 15 / 22 | 55 | −1.5 ± 8.1 |
+| `stereo` | 20 / 19 / 16 | 55 | 24 / 23 / 17 | 64 | −2.3 ± 9.2 |
+| `stokes` | 18 / 16 / 18 | 52 | 12 / 14 / 17 | 43 | −8.0 ± 10.3 |
+
+Between training seeds, success has a standard deviation of 9 points and coverage 6 points. Seeds 0 and 1 ran on one machine and seed 2 on the other.
+
+### Diffusion and SmolVLA, one training seed
+
+| Sensors added to RGB | Diffusion fast / physical | SmolVLA fast / physical |
+|---|---|---|
+| none (`s0_rgb`) | 22 / 21 | 20 / 20 |
+| `events` | 23 / 21 | 24 / 26 |
+| `all` | 17 / 22 | 24 / 26 |
+| `stereo` | 19 / 21 | 24 / 23 |
+| `itof` | 18 / 19 | 15 / 17 |
+| `stokes` | 19 / 10 | 21 / 24 |
+
+### ACT trained and tested in a hard condition, one training seed
+
+| Sensors added to RGB | Camouflage, fast / physical | Dim, fast / physical |
+|---|---|---|
+| none (`s0_rgb`) | 13 / 15 | 20 / 18 |
+| `events` | 21 / 20 | 21 / 12 ¹ |
+| `stereo_imu` | 24 / 23 | 25 / 20 |
+| `all` | 24 / 23 | 23 / 21 ¹ |
+| `imu` | 21 / 20 | 22 / 19 |
+| `itof` | 18 / 13 | 18 / 11 |
+| `stereo` | 18 / 20 | 21 / 16 |
+| `stokes` | 12 / 14 ² | 20 / 8 |
+
+¹ These demos have an emulator fault in 5 % of the steps ([sensor notes](../sensors.md), open issue 10). ² Physical polarization is blank here, because the camouflaged T is matte. This cell is a control: an extra image encoder with an empty input gives 14 against 15 for RGB alone, so the gains above do not come from the larger network.
+
+### Same policy, both machines
+
+The `s0_rgb` physical checkpoint of seed 0 got 17 of 30 on one machine and 16 on the other. Coverage differed by 3.3 ± 4.4 points. Three episodes changed between success and failure. This tests evaluation, not training.
 
 ## RQ1 and RQ2
 
-Pending: the full grid run.
+### RQ1: which measurements help, and when?
+
+- **Finding: events help ACT.** Success rises over RGB alone in all three seeds, with fast and physical sensors: 154 of 180 against 115 of 180. Coverage rises in five of the six comparisons; the sixth is −0.7 points. For SmolVLA the direction is the same (+4 and +6 successes). Diffusion shows no clear gain (+1 and 0).
+- **Finding: all sensors together help ACT over RGB alone,** in all six comparisons of success and of coverage.
+- **Finding for physical sensors only: stereo with IMU.** With fast sensors the gain disappears in seed 2.
+- **No finding for stereo, iToF or IMU alone.** Their sign changes between seeds.
+- **Polarization did not help ACT or Diffusion.** Physical `stokes` had fewer successes than RGB in all three ACT seeds. In this room only the T polarizes light, so this says little about polarization in general. SmolVLA shows no loss.
+- **Lead: hard conditions raise the value of other sensors.** With a camouflaged T, `stereo_imu` gains 15 ± 10 points of coverage over RGB, fast and physical alike, and `all` gains 12 ± 11 and 15 ± 11. In dim light no physical sensor set beats RGB clearly.
+- **Lead: no sensor survives a change it was not trained for.** Policies trained in the normal room and shown the camouflaged T scored 0 or 1 of 30. Only fast `itof` did better, with 9.
+- **Do more sensors hurt? Compared with the best single sensor, perhaps.** Physical `all` is below physical `events` in all three seeds (67 against 79 of 90). `events` was picked after seeing the scores, so this comparison is biased against `all`. With fast sensors the two are equal.
+- **Lead: redundancy must be trained.** Without stereo, the `all` policy falls from 24 to 1 (fast) and from 19 to 0 (physical). Trained with sensors randomly switched off, it reaches 21 and 24 without stereo, and 27 and 25 without RGB.
+- **Lead: all sensors together need fewer demos, down to a limit.** With 20 demos `all` gets 21 and 20, against 7 and 10 for RGB alone. With 10 demos the gain remains for fast (16 against 11) and is gone for physical (7 against 10).
+
+### RQ2: does measurement fidelity become performance?
+
+- **In the normal room, no overall effect was found.** Physical minus fast, over all 8 ACT conditions: −2.8 ± 5.7 points of success and −2.6 ± 7.8 of coverage over three seeds. One seed each of Diffusion (+0.2 ± 3.8 coverage) and SmolVLA (+1.5 ± 3.1) agrees. An effect smaller than about 6 to 8 points would not have been seen.
+- **One exception: `all`.** ACT did worse with physical than with fast sensors in all three seeds (67 against 75 of 90).
+- **Lead: fidelity matters in dim light.** Physical sensors score 8.9 ± 6.2 points of coverage below fast ones, and 9.6 without the two cells with the emulator fault. In camouflage the difference is +0.2 ± 2.7. So a study on fast sensors alone would be too optimistic in the dark.
+- **Lead: fast and physical sensors are not interchangeable.** A policy trained on one and tested on the other loses most of its success with `all`, `itof`, `stokes` and `events`: `all` falls to 9 (fast to physical) and 0 (physical to fast). RGB alone transfers (16 and 19). So equal scores do not mean equal measurements, and a policy for real sensors should be trained on physical ones.
+- **Lower action error goes with higher success, loosely.** Over the 48 ACT cells, the rank correlation of held-out action error and successes is −0.43.
+
+### Limits
+
+- **Not covered:** transparent and reflective objects, occlusion, held-out objects and materials, sensor saturation and motion artifacts. One room, one task, no real robot.
+- **Polarization** reaches only the T in this room, and has no sensor noise, so its result in dim light is too good.
+- **Events in dim light** depend on an assumed exposure. They do not show that event cameras fail in low light (open issue 11).
+- **iToF** is ignored by the `all` policy: swapping its input moves the action by 0.13–0.14 mm.
+- **Training length.** The held-out error still fell by about 3 % between 10 000 and 12 500 steps.
+- **Studies and the other two policies have one seed.** The spread between seeds is 9 points, or about 3 of 30 episodes, so a gap of a few episodes means nothing.
+
+### Next experiment
+
+1. Repeat dim light and camouflage with seeds 1 and 2 for `s0_rgb`, `events`, `stereo_imu` and `all`. They hold the strongest leads for both questions. Collect the dim demos again with the fixed emulator.
+2. Add a transparent or glossy T on a polarizing counter. That is the condition in which polarization and iToF should differ most from RGB.
+3. Train every multi-sensor policy with modality dropout.
