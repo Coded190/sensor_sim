@@ -10,11 +10,13 @@ RGB and S0 only."""
 from __future__ import annotations
 
 import json
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 
 from sensor_sim.scenes.artifacts import plate_tilt
+from sensor_sim.sensors.camera_noise import luminance
 from sensor_sim.sensors.mitsuba.scene_dict import sanitize_id as _sanitize
 from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES, VARIANT
 from sensor_sim.utils.events import LOGGER
@@ -24,6 +26,10 @@ WRIST_WIDTH = 512
 
 
 WRIST_HEIGHT = 288
+
+
+NEAR_CLIP_M = 0.01
+"""Mitsuba starts each camera ray on this plane in front of the lens, and the depth AOV counts from there."""
 
 
 CUBE_HALF_M = 0.02
@@ -283,6 +289,7 @@ def apply_snapshot(scene: dict, snapshot: dict) -> dict:
             "type": "perspective",
             "fov": float(wrist["fov_deg"]),
             "fov_axis": "x",
+            "near_clip": NEAR_CLIP_M,
             "to_world": mi.ScalarTransform4f.look_at(
                 origin=list(wrist["origin_m"]), target=list(wrist["target_m"]), up=list(wrist["up"])
             ),
@@ -363,6 +370,25 @@ def enable_distance_aov(scene: dict) -> None:
     LOGGER.info("event=distance_aov enabled=1 channel=depth.T")
 
 
+def lens_distance(sensor, depth: np.ndarray) -> np.ndarray:
+    """Distance from the lens to each hit, from the depth AOV. Pixels that hit nothing stay 0.
+
+    ``perspective`` moves every ray origin to the near clip plane, so the AOV is short by
+    ``near_clip / cos(angle to the optical axis)``: 10 mm at the image centre, 15 mm at the
+    corner of the 77.3 degree view.
+    """
+    import mitsuba as mi
+
+    depth = np.asarray(depth, dtype=np.float64)
+    height, width = depth.shape
+    fov = float(np.asarray(mi.traverse(sensor)["x_fov"]).reshape(-1)[0])
+    half = np.tan(np.radians(fov) / 2.0)
+    xs = ((np.arange(width) + 0.5) / width * 2.0 - 1.0) * half
+    ys = ((np.arange(height) + 0.5) / height * 2.0 - 1.0) * half * height / width
+    skipped = float(sensor.near_clip()) * np.sqrt(1.0 + xs[None, :] ** 2 + ys[:, None] ** 2)
+    return np.where(depth > 0.0, depth + skipped, 0.0)
+
+
 def render_wrist(scene: dict, exr_path: Path, spp: int, seed: int) -> np.ndarray:
     """Render the already loaded scene, denoise, and write the EXR."""
     return render_wrist_products(scene, exr_path, spp, seed)["stokes"]
@@ -386,7 +412,7 @@ def render_wrist_products(scene: dict, exr_path: Path, spp: int, seed: int) -> d
         names = film_channel_names(loaded)
         distance = None
         if "depth.T" in names:
-            distance = np.asarray(raw[:, :, names.index("depth.T")], dtype=np.float64)
+            distance = lens_distance(loaded.sensors()[0], raw[:, :, names.index("depth.T")])
         with span("optix_denoise"):
             denoised = denoise_wrist_render(loaded, raw)
     except MitsubaStepError:
@@ -621,7 +647,8 @@ def install_tee_mesh(scene: dict, obj_path: Path, bsdf: dict | None = None) -> N
 def rgb_integrator(reuse_graph: bool, *, normals: bool = False) -> dict:
     """Path tracing plus depth and albedo AOVs, and shading normals when ``normals``.
 
-    Fast polarization reads the normals; the AOV pass costs little next to the path kernel.
+    iToF, fast polarization and the event denoiser read the normals; the AOV pass costs little
+    next to the path kernel.
 
     ``AOVIntegrator::render`` renders its inner integrator with that
     integrator's own ``render`` before the AOV pass, so the inner path tracer
@@ -672,8 +699,34 @@ def rgb_channel_map(width: int, aov: list[str]) -> dict[str, int]:
     return mapped
 
 
-def render_rgb_products(scene: dict, spp: int, seed: int) -> dict:
-    """RGB, depth, albedo, and (when the AOV is on) world shading normals from the path-traced wrist scene."""
+@lru_cache(maxsize=2)
+def _guided_denoiser(width: int, height: int):
+    """One denoiser per film size. Building it takes 6-55 ms and using it about 1 ms."""
+    import mitsuba as mi
+
+    return mi.OptixDenoiser(mi.ScalarVector2u(width, height), albedo=True, normals=True)
+
+
+def denoise_rgb(loaded, rgb: np.ndarray, albedo: np.ndarray, normals: np.ndarray) -> np.ndarray:
+    """OptiX-denoised radiance, guided by the albedo and normals of the same render."""
+    import mitsuba as mi
+
+    height, width = rgb.shape[:2]
+    denoiser = _guided_denoiser(width, height)
+    films = [mi.TensorXf(np.ascontiguousarray(film, dtype=np.float32)) for film in (rgb, albedo, normals)]
+    restored = np.asarray(denoiser(*films, loaded.sensors()[0].world_transform().inverse()), dtype=np.float64)
+    if not np.isfinite(restored).all():
+        raise MitsubaStepError("reason=event_denoise_nonfinite")
+    return np.maximum(restored, 0.0)
+
+
+def render_rgb_products(scene: dict, spp: int, seed: int, *, denoise_intensity: bool = False) -> dict:
+    """RGB, lens distance, albedo, and (when the AOV is on) world shading normals from the path-traced wrist scene.
+
+    ``intensity`` is Rec. 709 luminance. ``denoise_intensity`` takes it from a denoised copy of
+    the film, for the event cameras: when the view moves, the render noise of two 32 spp frames
+    fires as many events as the motion. ``rgb`` is never denoised.
+    """
     import mitsuba as mi
 
     try:
@@ -696,24 +749,33 @@ def render_rgb_products(scene: dict, spp: int, seed: int) -> dict:
             raise MitsubaStepError(f"reason=mitsuba_oom detail={exc}") from exc
         raise MitsubaStepError(f"reason=mitsuba_reload_failed detail={exc}") from exc
     rgb = np.asarray(raw[:, :, :3], dtype=np.float64)
-    distance = np.asarray(raw[:, :, channels["depth.T"]], dtype=np.float64) if "depth.T" in channels else None
+    distance = lens_distance(loaded.sensors()[0], raw[:, :, channels["depth.T"]]) if "depth.T" in channels else None
+    albedo_rgb = None
     if all(name in channels for name in ALBEDO_NAMES):
-        albedo = np.mean([raw[:, :, channels[name]] for name in ALBEDO_NAMES], axis=0)
+        albedo_rgb = np.stack([raw[:, :, channels[name]] for name in ALBEDO_NAMES], axis=-1)
+        albedo = albedo_rgb.mean(axis=-1)
     else:
         albedo = np.clip(rgb.mean(axis=-1), 0.0, 1.0)
         LOGGER.info("event=rgb_albedo source=rgb_mean")
     normals = None
     if all(name in channels for name in NORMAL_NAMES):
         normals = np.stack([raw[:, :, channels[name]] for name in NORMAL_NAMES], axis=-1).astype(np.float64)
+    intensity = luminance(rgb)
+    if denoise_intensity:
+        if albedo_rgb is None or normals is None:
+            raise MitsubaStepError("reason=event_denoise_guides_missing")
+        with span("optix_denoise"):
+            intensity = luminance(denoise_rgb(loaded, rgb, albedo_rgb, normals))
     LOGGER.info(
         f"event=rgb_products spp={int(spp)} seed={int(seed)} rgb={tuple(rgb.shape)} "
+        f"denoise_intensity={int(denoise_intensity)} "
         f"distance={None if distance is None else tuple(distance.shape)}",
     )
     return {
         "rgb": rgb.astype(np.float32),
         "distance_m": None if distance is None else distance.astype(np.float64),
         "albedo": np.asarray(albedo, dtype=np.float64),
-        "intensity": rgb.mean(axis=-1).astype(np.float64),
+        "intensity": intensity,
         "normals": normals,
     }
 

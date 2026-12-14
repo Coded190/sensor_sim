@@ -361,7 +361,7 @@ class SensorSession:
         self._emulator = None
         self._bias_acc = None
         self._bias_gyro = None
-        self._event_prev: np.ndarray | None = None
+        self._event_reference: np.ndarray | None = None
         self.extra_sensors: dict[str, Sensor] = {}
 
     def close(self) -> None:
@@ -382,7 +382,7 @@ class SensorSession:
         self._emulator = None
         self._bias_acc = None
         self._bias_gyro = None
-        self._event_prev = None
+        self._event_reference = None
         event_line("sensor_episode_reset")
 
     def _live_events(self, frame: np.ndarray, stamp: float):
@@ -390,12 +390,15 @@ class SensorSession:
             _visionsim()
             from visionsim.emulate.dvs.v2e.emulator import EventEmulator
 
+            from sensor_sim.sensors.methods import EVENT_SHOT_NOISE_HZ
+
             event_seed = int(np.random.SeedSequence([self._seed, EVENT_STREAM]).generate_state(1)[0])
-            self._emulator = EventEmulator(seed=event_seed)
+            self._emulator = EventEmulator(seed=event_seed, shot_noise_rate_hz=EVENT_SHOT_NOISE_HZ)
             event_line(
                 "event_emulator",
                 function="visionsim.emulate.dvs.v2e.emulator.EventEmulator.generate_events",
                 refractory_s=getattr(self._emulator, "refractory_period_s", None),
+                shot_noise_hz=EVENT_SHOT_NOISE_HZ,
             )
         return self._emulator.generate_events(np.asarray(frame), float(stamp))
 

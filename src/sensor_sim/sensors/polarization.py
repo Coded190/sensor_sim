@@ -54,6 +54,15 @@ def diffuse_dolp(cos_theta: np.ndarray, n: float = REFRACTIVE_INDEX) -> np.ndarr
     return numerator / denominator
 
 
+def view_cosine(normals: np.ndarray, wrist: dict) -> np.ndarray:
+    """Cosine of the angle between each surface normal and the view ray. 0 where there is no normal."""
+    normal = np.asarray(normals, dtype=np.float64)
+    rays, _right, _up = camera_rays(wrist, *normal.shape[:2])
+    length = np.linalg.norm(normal, axis=-1)
+    facing = np.abs(np.sum(normal * rays, axis=-1))
+    return np.where(length > 1e-6, facing / np.maximum(length, 1e-12), 0.0)
+
+
 def fresnel_diffuse_stokes(rgb: np.ndarray, normals: np.ndarray, wrist: dict) -> dict[str, np.ndarray]:
     """Fast polarization: Stokes from one RGB render and its shading normals.
 

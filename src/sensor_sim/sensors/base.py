@@ -26,7 +26,8 @@ STEREO_BASELINE_M = 0.018
 """Distance between the two eyes, along the image's horizontal axis. The RealSense D405 wrist camera has 18 mm."""
 STEREO_FORWARD_M = 0.035
 """The stereo rig sits this far in front of the RGB lens (hand -X), where no finger blocks either eye."""
-STEREO_FOCAL_PX = 512.0
+STEREO_FOCAL_PX = 320.0
+"""512 px wide film behind the 77.3 degree lens: 256 / tan(38.65 deg) = 320 px."""
 POLICY_IMAGE = 128
 POLICY_SENSORS = ("polarization", "stereo", "itof", "events")
 SENSOR_NAMES = ("polarization", "stereo", "itof", "events", "imu")

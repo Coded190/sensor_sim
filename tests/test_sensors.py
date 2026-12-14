@@ -110,12 +110,51 @@ def test_fast_events_use_log_contrast():
     """A +50 % step is 0.405 in log intensity, two 0.2 thresholds, at any brightness above v2e's linear knee."""
     from sensor_sim.sensors.emulated import fast_events
 
+    def step(first, last):
+        _none, reference = fast_events(None, first)
+        return fast_events(reference, last)[0]
+
     frame = np.full((2, 2), 0.5)
-    assert fast_events(frame, frame).sum() == 0.0
-    counts = fast_events(frame, frame * 1.5)
+    assert fast_events(None, frame)[0].sum() == 0.0
+    assert step(frame, frame).sum() == 0.0
+    counts = step(frame, frame * 1.5)
     assert np.all(counts[0] == 2.0) and np.all(counts[1] == 0.0)
-    assert np.allclose(fast_events(frame * 2.0, frame * 3.0), counts)
-    assert np.all(fast_events(frame * 1.5, frame)[1] == 2.0)
+    assert np.allclose(step(frame * 2.0, frame * 3.0), counts)
+    assert np.all(step(frame * 1.5, frame)[1] == 2.0)
+
+
+def test_fast_events_add_up_slow_changes():
+    """Ten +10 % steps are 0.953 in log intensity: four 0.2 thresholds. Comparing only the last two frames fired none."""
+    from sensor_sim.sensors.emulated import fast_events
+
+    frame = np.full((2, 2), 0.2)
+    counts, reference = fast_events(None, frame)
+    for _ in range(10):
+        frame = frame * 1.1
+        new, reference = fast_events(reference, frame)
+        counts = counts + new
+    assert np.all(counts[0] == 4.0) and np.all(counts[1] == 0.0)
+    for _ in range(5):  # a static image fires nothing, whatever is left below the threshold
+        new, reference = fast_events(reference, frame)
+        assert new.sum() == 0.0
+
+
+def test_physical_event_camera_uses_the_v2e_paper_noise_rate():
+    from sensor_sim.sensors.methods import EVENT_SHOT_NOISE_HZ
+    from sensor_sim.sensors.stream import SensorSession
+
+    session = SensorSession(render=lambda *_args, **_kwargs: None)
+    session.events(np.full((4, 4), 100.0), 0.0)
+    assert session._emulator.shot_noise_rate_hz == EVENT_SHOT_NOISE_HZ == 1.0
+
+
+def test_view_cosine_is_the_angle_between_normal_and_ray():
+    from sensor_sim.sensors.polarization import view_cosine
+
+    wrist = {"origin_m": [0, 0, 0], "target_m": [0, 0, -1], "up": [0, 1, 0], "fov_deg": 1e-3}
+    tilted = np.array([0.0, np.sin(np.radians(60.0)), np.cos(np.radians(60.0))])
+    normals = np.array([[[0.0, 0.0, 1.0], [0.0, 0.0, -0.5]], [tilted, [0.0, 0.0, 0.0]]])
+    assert np.allclose(view_cosine(normals, wrist), [[1.0, 1.0], [0.5, 0.0]], atol=1e-4)
 
 
 def test_bin_event_packet_counts_and_keeps_the_last_stamp():

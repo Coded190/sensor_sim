@@ -98,8 +98,8 @@ class MitsubaWrist:
         # Second RGB scene so parallel stereo can bind left and right without sharing Mitsuba state.
         self.rgb_scene_right = load_kitchen_scene(bundle, bundle / "geometry", [], room_colors=room_colors)
         install_tee_mesh(self.rgb_scene_right, obj, tee_bsdf)
-        # The fast stack also reads the normals AOV. A recorded graph is tied to one integrator
-        # and one spp, so it gets its own loaded scene and keeps its replay.
+        # A recorded graph is tied to one integrator and one spp. The fast stack gets its own loaded
+        # scene, so it keeps its replay when its spp differs.
         self.rgb_scene_fast = load_kitchen_scene(bundle, bundle / "geometry", [], room_colors=room_colors)
         install_tee_mesh(self.rgb_scene_fast, obj, tee_bsdf)
         room_path = placement_path(scene)
@@ -130,10 +130,10 @@ class MitsubaWrist:
                 apply_lighting(render_scene, dim_lighting(lighting))
         reuse = bool(self.scene.get("integrator", {}).get("reuse_graph"))
         # Each scene gets its own dicts: a loaded integrator keeps one recorded graph.
-        for render_scene in (self.rgb_scene, self.rgb_scene_right):
-            render_scene["integrator"] = rgb_integrator(reuse)
-        # Fast polarization is computed from this render's normals.
+        # Physical iToF, fast polarization and the event denoiser read normals. The right eye needs none.
+        self.rgb_scene["integrator"] = rgb_integrator(reuse, normals=True)
         self.rgb_scene_fast["integrator"] = rgb_integrator(reuse, normals=True)
+        self.rgb_scene_right["integrator"] = rgb_integrator(reuse)
         if self.stereo_policy_res:
             self._policy_res_film(self.rgb_scene)
             self._policy_res_film(self.rgb_scene_right)
@@ -251,7 +251,7 @@ class MitsubaWrist:
             with span("apply_snapshot"):
                 self.apply(rgb_scene, payload)
             self._last_rgb_snapshot[id(rgb_scene)] = snap_id
-        return self.render_rgb(rgb_scene, samples, seed)
+        return self.render_rgb(rgb_scene, samples, seed, denoise_intensity=camera == "intensity")
 
 
 def build_session(scene: str, *, spp: int, sensors, seed: int = 0, frames_dir: Path | None = None):

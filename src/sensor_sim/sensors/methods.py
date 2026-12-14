@@ -44,6 +44,13 @@ EVENT_CONTRAST = 0.2
 """ON/OFF log-intensity threshold. The VisionSIM v2e default, so fast and physical fire at the same contrast."""
 
 
+EVENT_SHOT_NOISE_HZ = 1.0
+"""Noise events per pixel and second of the physical camera, the v2e paper's default.
+
+VisionSIM's default of 5 Hz stands for low light. v2e also needs rate × frame time well below 1;
+at our 50 ms it is 0.05, against 0.25 at 5 Hz. Fast events have no noise."""
+
+
 EVENT_DN_PER_RADIANCE = 255.0
 """Assumed exposure: linear radiance 1.0 maps to 255 on the 0-255 scale v2e expects.
 
@@ -64,20 +71,26 @@ def dvs_lin_log(intensity: np.ndarray) -> np.ndarray:
     return np.where(x <= DVS_LINLOG_THRESHOLD, x * slope, logged)
 
 
-def ideal_event_counts(
-    previous: np.ndarray, current: np.ndarray, contrast: float = EVENT_CONTRAST
-) -> tuple[np.ndarray, np.ndarray]:
-    """Noise-free event camera between two linear-radiance frames (Mueggler 2017, ESIM).
+def event_log_level(frame: np.ndarray) -> np.ndarray:
+    """Log level the event pixels compare, from linear radiance."""
+    return dvs_lin_log(np.asarray(frame) * EVENT_DN_PER_RADIANCE)
 
-    Each pixel fires one event per ``contrast`` its log intensity moved. There is
-    no low-pass filter, threshold mismatch, leak, or shot noise.
+
+def ideal_event_counts(
+    reference: np.ndarray, current: np.ndarray, contrast: float = EVENT_CONTRAST
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Noise-free event camera (ESIM, v2e): ON counts, OFF counts and each pixel's new reference.
+
+    ``reference`` is the ``event_log_level`` at which each pixel last fired, and ``current`` is
+    linear radiance. A pixel fires one event per ``contrast`` its level moved away from its
+    reference, and the reference follows by that many steps. The rest stays, so slow changes
+    add up until they fire. There is no low-pass filter, threshold mismatch, leak, or shot noise.
     """
-    delta = dvs_lin_log(np.asarray(current) * EVENT_DN_PER_RADIANCE) - dvs_lin_log(
-        np.asarray(previous) * EVENT_DN_PER_RADIANCE
-    )
+    reference = np.asarray(reference, dtype=np.float64)
+    delta = event_log_level(current) - reference
     positive = np.floor(np.clip(delta, 0.0, None) / contrast)
     negative = np.floor(np.clip(-delta, 0.0, None) / contrast)
-    return positive, negative
+    return positive, negative, reference + (positive - negative) * contrast
 
 
 def stokes_policy_image(stokes: dict[str, np.ndarray]) -> np.ndarray:

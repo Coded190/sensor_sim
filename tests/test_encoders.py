@@ -56,7 +56,7 @@ def test_itof_iq_from_taps_matches_the_ideal_phase():
 
 
 def test_itof_amplitude_is_not_scaled_by_the_brightest_pixel():
-    # The hand 0.33 mm from the lens must not change what the counter and the T read.
+    # The hand 12 mm from the lens must not change what the counter and the T read.
     distance, albedo = np.array([[0.23, 0.10, 0.23]]), np.array([[0.1, 0.1, 0.5]])
     angles = 2 * np.pi * np.arange(4) / 4
     phase = 2 * np.pi * distance / 7.4948
@@ -65,9 +65,9 @@ def test_itof_amplitude_is_not_scaled_by_the_brightest_pixel():
         return itof_input_from_taps(np.stack([0.25 * rho / d**2 * np.cos(a - angle) for a in angles]))
 
     scene = read(distance, albedo, phase)[2]
-    with_hand = read(np.append(distance, 0.00033).reshape(1, 4), np.append(albedo, 0.5).reshape(1, 4), np.zeros((1, 4)))
+    with_hand = read(np.append(distance, 0.0124).reshape(1, 4), np.append(albedo, 0.5).reshape(1, 4), np.zeros((1, 4)))
     np.testing.assert_allclose(with_hand[2, 0, :3], scene[0], atol=1e-6)
-    assert with_hand[2, 0, 3] == 1.0
+    assert 0.9 < with_hand[2, 0, 3] < 1.0  # bright, and not clipped
     assert np.ptp(scene) > 0.08  # distance and albedo are both visible
 
 

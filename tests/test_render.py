@@ -256,6 +256,90 @@ def test_a_replay_uses_the_requested_seed():
     assert difference(other, render(traced, 22)) < 1e-4
 
 
+def _plane_scene(mi, film: int, shift_m: float = 0.0) -> dict:
+    """A textured plane 0.2 m in front of the wrist camera's lens, under a ceiling.
+
+    The ceiling blocks most of the sky, so light paths often miss it and the film is as noisy as indoors.
+    """
+    texture = np.random.default_rng(0).uniform(0.1, 0.9, (16, 16, 3)).astype(np.float32)
+    integrator = rgb_integrator(source_mitsuba_build(mi.__file__), normals=True)
+    return {
+        "type": "scene",
+        "integrator": integrator,
+        "sensor": {
+            "type": "perspective",
+            "fov": 77.3,
+            "fov_axis": "x",
+            "to_world": mi.ScalarTransform4f().look_at(origin=[shift_m, 0, 0.2], target=[shift_m, 0, 0], up=[0, 1, 0]),
+            "sampler": {"type": "independent"},
+            "film": {
+                "type": "hdrfilm",
+                "width": film,
+                "height": film,
+                "pixel_format": "rgb",
+                "rfilter": {"type": "box"},
+            },
+        },
+        "sky": {"type": "constant", "radiance": {"type": "rgb", "value": 3.0}},
+        "ceiling": {
+            "type": "rectangle",
+            "to_world": mi.ScalarTransform4f().translate([0, 0, 0.5]).rotate([0, 1, 0], 180).scale(4),
+        },
+        "block": {"type": "cube", "to_world": mi.ScalarTransform4f().translate([0, 0.05, 0]).scale(0.02)},
+        "plane": {
+            "type": "rectangle",
+            "to_world": mi.ScalarTransform4f().scale(0.5),
+            "bsdf": {
+                "type": "diffuse",
+                "reflectance": {"type": "bitmap", "bitmap": mi.Bitmap(texture), "filter_type": "nearest"},
+            },
+        },
+    }
+
+
+@pytest.mark.gpu
+def test_distance_is_measured_from_the_lens():
+    # The depth AOV starts at the near clip plane: it read 10 mm short at the centre and 15 mm at the corner.
+    mi = pytest.importorskip("mitsuba")
+    require_variant()
+    scene = _plane_scene(mi, 33)
+    scene.pop("block")
+    try:
+        # Each pixel is 10 mm wide here, so few samples leave the mean distance noisy.
+        distance = backend.render_rgb_products(scene, 4096, 0)["distance_m"]
+    finally:
+        release_scene(scene)
+    half = np.tan(np.radians(77.3 / 2)) * ((np.arange(33) + 0.5) / 33 * 2 - 1)
+    expected = 0.2 * np.sqrt(1 + half[None, :] ** 2 + half[:, None] ** 2)
+    assert distance[16, 16] == pytest.approx(0.2, abs=5e-4)
+    assert np.abs(distance - expected).max() < 5e-4
+
+
+@pytest.mark.gpu
+def test_denoised_event_frames_fire_fewer_false_events():
+    mi = pytest.importorskip("mitsuba")
+    require_variant()
+    from sensor_sim.sensors.methods import event_log_level, ideal_event_counts
+
+    def events(spp, denoise):
+        frames = []
+        for shift in (0.0, 0.004):
+            scene = _plane_scene(mi, 128, shift)
+            try:
+                product = backend.render_rgb_products(scene, spp, 0, denoise_intensity=denoise)
+            finally:
+                release_scene(scene)
+            frames.append(product["intensity"])
+        positive, negative, _reference = ideal_event_counts(event_log_level(frames[0]), frames[1])
+        return np.stack([positive, negative])
+
+    reference = events(4096, False)
+    # At 4 spp the noise here is close to the 20 % contrast, as it is in the dark parts of a room at 32 spp.
+    raw, denoised = (np.abs(events(4, denoise) - reference).mean() for denoise in (False, True))
+    assert raw > 0.0
+    assert denoised < 0.5 * raw
+
+
 def test_event_renders_keep_one_seed_and_other_cameras_change_it():
     wrist = object.__new__(MitsubaWrist)
     wrist.scene, wrist.rgb_scene, wrist.rgb_scene_right, wrist.rgb_scene_fast = {}, {}, {}, {}
@@ -264,12 +348,13 @@ def test_event_renders_keep_one_seed_and_other_cameras_change_it():
     wrist.film_px = None
     wrist._force_eye, wrist._last_rgb_snapshot = threading.local(), {}
     wrist.apply = lambda *_args: None
-    wrist.render_rgb = lambda _scene, _spp, seed: seed
+    wrist.render_rgb = lambda _scene, _spp, seed, denoise_intensity: (seed, denoise_intensity)
 
     def seeds(camera):
         pose = {"wrist_camera": {}, "link_matrices": {}, "t_matrix": None}
         packets = [{"mitsuba_snapshot": pose, "physics_step": step, "snapshot_id": str(step)} for step in (0, 25, 50)]
         return {wrist(packet, camera=camera) for packet in packets}
 
-    assert len(seeds("intensity")) == 1
-    assert len(seeds("depth")) == 3
+    # One seed for every event frame, and only event frames are denoised.
+    assert len(seeds("intensity")) == 1 and all(denoised for _seed, denoised in seeds("intensity"))
+    assert len(seeds("depth")) == 3 and not any(denoised for _seed, denoised in seeds("depth"))

@@ -24,7 +24,7 @@ from sensor_sim.sensors.emulated import (
     stereo_offsets,
 )
 from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES
-from sensor_sim.sensors.polarization import linear_polarization, stokes_from_film
+from sensor_sim.sensors.polarization import linear_polarization, stokes_from_film, view_cosine
 from sensor_sim.utils.events import event_line
 from sensor_sim.utils.profiler import span
 
@@ -236,7 +236,7 @@ def measurements_from_products(
     sensors: tuple[str, ...] = ALL_SENSORS,
 ) -> dict:
     """Physical sensors. RGB is a render read through ``camera``; polarization is the Stokes
-    render; iToF reads depth and albedo from the RGB render; stereo has its own renders,
+    render; iToF reads depth, albedo and normals from the RGB render; stereo has its own renders,
     read through ``camera``; events have their own render.
 
     ``camera(image, physics_step, eye)`` is the camera noise model (``CameraNoise``).
@@ -288,7 +288,9 @@ def measurements_from_products(
     if "itof" in sensors:
         depth = _product(products, "itof_depth")
         with _stage(clock, "physical", "itof"):
-            taps = itof(depth, _product(products, "itof_albedo"))
+            # VisionSIM divides albedo by d². A matte surface also returns less light at a grazing angle.
+            cosine = view_cosine(_product(products, "itof_normals"), packet["mitsuba_snapshot"]["wrist_camera"])
+            taps = itof(depth, _product(products, "itof_albedo") * cosine)
             if camera is not None:
                 taps = camera.itof(taps, step)
         phase = phase_from_taps(taps)
@@ -405,15 +407,15 @@ def fast_from_products(
         measurements["itof"] = {"taps": None, "depth_m": depth, "phase": phase}
     if "events" in sensors:
         current = _product(products, "fast_event_frame")
-        previous = products.get("fast_event_prev")
         with _stage(clock, "fast", "events"):
-            counts = fast_events(current if previous is None else previous, current)
+            counts, reference = fast_events(products.get("fast_event_reference"), current)
         measurements["events"] = {
             "packet": np.zeros((0, 4), dtype=np.float64),
             "events_xy_tp": counts,
             "positive": counts[0],
             "negative": counts[1],
             "timestamp": np.zeros_like(counts[0]),
+            "reference": reference,
         }
     if "imu" in sensors:
         with _stage(clock, "fast", "imu"):
@@ -609,7 +611,7 @@ def grab_jobs(
     physical scene whenever the physical spp was 1, as in the smoke config.
 
     Each render is made once. ``rgb`` is the centre view's plain render: RGB reads
-    its colour and iToF its depth and albedo. ``fast_rgb`` also feeds fast
+    its colour and iToF its depth, albedo and normals. ``fast_rgb`` also feeds fast
     polarization (normals) and fast iToF (depth). Events keep their own render
     because its seed is fixed: new Monte Carlo noise per frame would fire as events.
     """
@@ -642,11 +644,10 @@ def products_from_rendered(
     rendered: dict,
     *,
     versions: tuple[str, ...],
-    event_prev: np.ndarray | None,
-) -> tuple[dict[str, np.ndarray], np.ndarray | None]:
+    event_reference: np.ndarray | None = None,
+) -> dict[str, np.ndarray]:
     """Map named Mitsuba films into the product dict ``paired_from_products`` expects."""
     products: dict[str, np.ndarray] = {}
-    next_prev = event_prev
 
     def center(name: str) -> dict:
         if rendered[name].get("distance_m") is None:
@@ -659,6 +660,8 @@ def products_from_rendered(
         if "rgb" in rendered:
             view = center("rgb")
             products.update(rgb=view["rgb"], itof_depth=view["distance_m"], itof_albedo=view["albedo"])
+            if view.get("normals") is not None:
+                products["itof_normals"] = view["normals"]
         if "stereo_left" in rendered:
             products["stereo_left"] = rendered["stereo_left"]["rgb"]
             products["stereo_right"] = rendered["stereo_right"]["rgb"]
@@ -675,9 +678,9 @@ def products_from_rendered(
             products["fast_stereo_right"] = rendered["fast_stereo_right"]["rgb"]
         if "fast_events" in rendered:
             products["fast_event_frame"] = rendered["fast_events"]["intensity"]
-            products["fast_event_prev"] = event_prev if event_prev is not None else products["fast_event_frame"]
-            next_prev = np.asarray(products["fast_event_frame"])
-    return products, next_prev
+            if event_reference is not None:
+                products["fast_event_reference"] = event_reference
+    return products
 
 
 def finalize_pair(
@@ -690,7 +693,7 @@ def finalize_pair(
     sensors: tuple[str, ...] = ALL_SENSORS,
 ) -> dict:
     """Encode VisionSIM products and attach per-sensor clocks for one snapshot."""
-    products, session._event_prev = products_from_rendered(rendered, versions=versions, event_prev=session._event_prev)
+    products = products_from_rendered(rendered, versions=versions, event_reference=session._event_reference)
     pair = paired_from_products(
         packet,
         products,
@@ -702,6 +705,9 @@ def finalize_pair(
         camera=session.camera,
         sensors=sensors,
     )
+    if pair["fast"] is not None and "events" in pair["fast"]:
+        # Session state, not a measurement: each pixel's log level at its last event.
+        session._event_reference = pair["fast"]["events"].pop("reference")
     # Film grabs only — encode (IMU/taps/events) is added after these sums.
     render_s = sum(value for name, value in seconds.items() if not str(name).startswith("fast_"))
     fast_render_s = sum(value for name, value in seconds.items() if str(name).startswith("fast_"))
