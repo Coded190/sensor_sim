@@ -50,3 +50,26 @@ def test_warnings_name_blank_and_invalid_inputs_only():
     ranges = {"events": good, "polarization": {**good, "blank": 6250}, "rgb": {**good, "invalid": 3}}
     found = verify_run.sensor_warnings(ranges)
     assert found == ["polarization is constant in 6250 of 6250 steps", "rgb has 3 invalid values"]
+
+
+def test_tiles_show_every_sensor_but_rgb_and_mark_removed_ones():
+    rng = np.random.default_rng(0)
+    channels = {"rgb": 3, "polarization": 3, "stereo": 3, "stereo_right": 3, "itof": 3, "events": 2}
+    inputs = {
+        step: {**{name: rng.random((count, 16, 16)) for name, count in channels.items()}, "imu": rng.random(6)}
+        for step in (0, 8)
+    }
+    tiles = verify_run.input_tiles(inputs, "physical", 16, {"stereo", "imu"})
+    assert sorted(tiles) == [0, 8]
+    assert [title for title, _, gone in tiles[8] if gone] == [
+        "Stereo left",
+        "Stereo right",
+        "IMU: acceleration",
+        "IMU: turn rate",
+    ]
+    assert len(tiles[8]) == 10
+    assert all(picture.dtype == np.uint8 and picture.shape[-1] == 3 for _, picture, _ in tiles[8])
+
+
+def test_tiles_of_an_rgb_only_policy_are_empty():
+    assert verify_run.input_tiles({0: {"rgb": np.ones((3, 8, 8))}}, "fast", 8, set()) == {0: []}

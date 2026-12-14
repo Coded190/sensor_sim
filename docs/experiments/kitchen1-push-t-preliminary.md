@@ -181,8 +181,11 @@ uv run python scripts/experiments/verify_run.py --run fourier=$RUN1 --run rtx508
 Open `outputs/verification/index.html`. It shows:
 
 - **Sensors.** For each demo set: every image sensor, fast and physical, at four steps of one demo; the IMU curves; a video of one demo; and each input's range. Inputs with invalid values, or that are constant in more than 5 % of the steps, are listed at the top.
-- **Policies.** For each eval: the first success and the first failure, with the RGB image of the last plan and the paths from above. The side view is rendered again from the recorded joint angles and T pose, so no policy runs again.
-- **Contradictions.** Every episode's recorded motion is compared with its score.
+- **Settings.** Resolution and samples per pixel of every picture, and each policy's size and training recipe.
+- **Policies.** For each eval: the first success and the first failure. Each video has a side view, the RGB image of the last plan, the paths from above, and every other sensor the policy read at that plan. The trace stores only RGB, so the other sensors are measured again from the recorded motion, with the run's settings and seeds. No policy runs again.
+- **Contradictions.** Every episode's recorded motion is compared with its score. The RGB image is measured again too and compared with the recorded one.
+
+**How exact the measured sensors are.** Measured on the first 40 steps of demo 0, against the stored demo: fast images are equal; physical RGB, stereo, polarization and iToF correlate at 0.999 or more; the IMU at 0.999, because joint angles between control steps are interpolated. Physical events show the same scene but draw new random noise.
 
 **Expected warning:** physical polarization is constant in the `camouflage` demos. Only the T polarizes light in this room ([open issue 1](../sensors.md)), and the camouflaged T is matte. So physical `stokes` in `camouflage` is a policy without vision, not a test of polarization.
 
