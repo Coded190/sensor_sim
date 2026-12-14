@@ -59,9 +59,11 @@ Successes of 30, one training seed, old gray demos, ImageNet encoders, the same 
 | | `all` physical | 21 | 23 |
 | Diffusion, 7812 steps at batch 32 against 31 250 at batch 8 | `s0_rgb` physical | 22 | 20 |
 | | `all` physical | 23 | 22 |
+| SmolVLA, 7812 steps at batch 32 against 31 250 at batch 8 | `s0_rgb` physical | 22 | 18 |
 
 - **ACT.** Pooled coverage differs by +0.1 ± 4.5 points (95 % interval over 120 start poses). The limit set before the test was a drop of 10 points. The grid uses 12 500 steps.
 - **Diffusion.** Both recipes see the same number of images. Pooled coverage at batch 32 differs by −3.4 ± 8.2 points over 60 start poses: no clear difference, but a small loss is not ruled out. Held-out error in y for `s0_rgb`: 3.36 mm at batch 32, 3.25 mm at batch 8. Training took 11 and 32 min. For `all`: 2.95 and 3.00 mm, 18 and 42 min.
+- **SmolVLA.** Coverage at batch 32 differs by +6.2 ± 7.8 points over 30 start poses. Held-out error in y: 3.46 and 3.31 mm. Training took 16 and 58 min. Only this one-camera cell was tested. The learning rate, 1e-4, is LeRobot's preset.
 - **TF32 for convolutions** adds 27 % Diffusion steps per second at batch 8 (14.7 to 18.6). The Diffusion tests above also used it for matrix products. The grid does not: there it made attention fail with CUDA errors in `tests/test_run_logs.py`.
 - The intervals cover the start poses, not another training seed.
 
@@ -105,7 +107,7 @@ The main grid is 40 cells in kitchen1 with one training seed (0): ACT on 8 condi
 - **Conditions.** `s0_rgb`, `stokes`, `stereo`, `imu`, `itof`, `events`, `stereo_imu`, `all`.
 - **Versions.** Physical: Mitsuba renders at 32 spp, VisionSIM iToF, events and IMU, and a camera noise model. Fast: the same renders (1 spp in every run before 2026-12-13) and idealized sensors. Both feed the same policy input layout.
 - **Data.** 50 successful expert demos (seeds 0–49) and 6 held-out demos (seeds 500–505) that no policy trains on, each 125 control steps at 20 Hz. T start jitter is ±2 cm in xy and ±0.17 rad in yaw, seeded.
-- **Training.** ACT: 12 500 steps at batch 8. Diffusion: 7812 steps at batch 32 and twice the learning rate. SmolVLA: 31 250 steps at batch 8, with each image encoded once by the frozen SigLIP. [Shorter training](#shorter-training-2026-12-13) has the tests. All three policies warm up and then decay the learning rate. `metrics.json` holds a hash of the demos each checkpoint saw.
+- **Training.** ACT: 12 500 steps at batch 8. Diffusion: 7812 steps at batch 32 and twice the learning rate. SmolVLA: 7812 steps at batch 32 and the same learning rate, with each image encoded once by the frozen SigLIP. [Shorter training](#shorter-training-2026-12-13) has the tests. All three policies warm up and then decay the learning rate. `metrics.json` holds a hash of the demos each checkpoint saw.
 - **Eval.** 30 episodes per cell in synchronous mode. An eval renders only the sensors that the policy reads, and only on the steps that a plan reads: 1 in 8 for ACT and SmolVLA, 2 in 8 for Diffusion. Events and IMU are measured on every step, because each reading depends on the one before. On one recorded episode (41 steps, both versions) this gave the same policy inputs as rendering everything: events, iToF and IMU were identical or within 1e-7, and images differed by at most 0.011 radiance units, as two identical full runs do. In our three 31 250-step tests, coverage differences per start pose between two policies had a standard deviation of 0.46–0.61. That gives a 95 % half-width of about 33 points with 10 episodes, 19 with 30 and 15 with 50. Eval seeds are offset by 10 000 from collect seeds.
 - **Success.** The T covers at least 80 % of the goal outline at the last step.
 - **Rendering.** Every wrist camera renders a 256 × 256 film, box-averaged to the 128 × 128 policy input. The film was 512 until 2026-12-12; it was halved to save render time.

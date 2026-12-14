@@ -43,9 +43,9 @@ train:
   batch_size: 8
   lr: 1.0e-4
   policies:
-    # 40 passes. Batch 8 with 31 250 steps gave the same success rate and took three times as long.
+    # 40 passes. Batch 8 with 31 250 steps gave no higher success rate and took two to four times as long.
     diffusion: {steps: 7812, batch_size: 32, lr: 2.0e-4}
-    smolvla: {steps: 31250}  # 40 passes
+    smolvla: {steps: 7812, batch_size: 32}
   save_every: 0
   keep_last: 3
 eval:
