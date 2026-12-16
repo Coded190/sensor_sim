@@ -45,15 +45,31 @@ def finite(value):
 
 
 class TrainLog:
-    def __init__(self, path: Path, every: int = 100) -> None:
+    def __init__(self, path: Path, every: int = 100, resume: dict | None = None) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text("", encoding="utf-8")  # a retrained cell starts a new log
+        if resume is None:
+            self.path.write_text("", encoding="utf-8")
+        else:
+            with self.path.open("r+b") as handle:
+                if self.path.stat().st_size < resume["offset"]:
+                    raise ValueError("training log shorter than restart boundary")
+                handle.truncate(resume["offset"])
         self.every = max(1, int(every))
         self._window: dict[str, list[float]] = defaultdict(list)
         self._clipped = 0
         self._mark = time.perf_counter()
         self._count = 0
+
+        if resume is not None:
+            self._window.update(resume["window"])
+            self._clipped = resume["clipped"]
+            self._count = resume["count"]
+
+    def snapshot(self):
+        return dict(
+            window=dict(self._window), clipped=self._clipped, count=self._count, offset=self.path.stat().st_size
+        )
 
     def write(self, kind: str, step: int, **fields) -> None:
         with self.path.open("a", encoding="utf-8") as handle:

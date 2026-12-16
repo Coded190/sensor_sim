@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import numpy as np
 
+from sensor_sim.envs.capture import keys
 from sensor_sim.envs.timing import CHUNK, CONTROL_TICKS
 from sensor_sim.errors import ClosedLoopError
-from sensor_sim.sensors.base import POLICY_SENSORS, SENSOR_NAMES
-from sensor_sim.sensors.measurements import require_policy_rgb, require_same_view
+from sensor_sim.sensors.base import ALL_SENSORS, SENSOR_NAMES
+from sensor_sim.sensors.measurements import require_policy_rgb, require_same_view, wrist_view
 from sensor_sim.sensors.stream import SensorSession
 from sensor_sim.sim.base import PhysicsBackend
 from sensor_sim.tasks.place_t.expert import scripted_push
@@ -37,8 +38,10 @@ def collect_episode(
     policy=None,
     expert=None,
     disturb=None,
+    versions: tuple[str, ...] = ("fast", "physical"),
+    sensors: tuple[str, ...] = ALL_SENSORS,
 ) -> tuple[list[dict], dict]:
-    """Expert-driven rollout with both sensor stacks measured at every step.
+    """Expert-driven rollout with requested sensor stacks measured at every step.
 
     ``policy(packet, pair)`` is called and timed but its action is only logged;
     ``expert(packet)`` (the task's scripted demonstrator, ``scripted_push`` by
@@ -53,14 +56,19 @@ def collect_episode(
     env.reset(seed)
     rows = []
     images: dict[str, list] = {}
-    for label in ("fast", "physical"):
-        for name in ("rgb", *POLICY_SENSORS, "stereo_right", "imu"):
-            images[f"{label}_{name}"] = []
-        images[f"{label}_events_packet"] = []
+    for stack in versions:
+        for name in sorted(keys(stack, sensors)):
+            images[name] = []
     for _step in range(steps):
         packet = env.packet()
-        pair = session.measure_pair(packet)
-        require_same_view(pair["fast"], pair["physical"])
+        if versions == ("fast", "physical") and sensors == ALL_SENSORS:
+            pair = session.measure_pair(packet)
+        else:
+            pair = session.measure_pair(packet, versions=versions, sensors=sensors)
+            for stack in versions:
+                require_same_view(pair[stack], {"view": wrist_view(packet)})
+        if len(versions) == 2:
+            require_same_view(pair["fast"], pair["physical"])
         import time
 
         started = time.perf_counter()
@@ -82,17 +90,21 @@ def collect_episode(
             raise ClosedLoopError(f"reason=physics_step ticks={ticks} expected={CONTROL_TICKS}")
         definitions = {}
         rgb_max = {}
-        for stack in ("fast", "physical"):
+        for stack in versions:
             observation = pair[stack]["policy"]
             require_policy_rgb(observation["images"]["rgb"], allow_dark=stack == "fast")
             for name, image in observation["images"].items():
                 images[f"{stack}_{name}"].append(image)
             for name, measurement in observation.get("extra", {}).items():
                 images.setdefault(f"{stack}_extra_{name}", []).append(measurement)
-            images[f"{stack}_stereo_right"].append(observation["stereo_right"])
-            images[f"{stack}_events_packet"].append(observation["event_packet"])
-            images[f"{stack}_imu"].append(observation["imu"])
-            definitions[stack] = {name: pair[stack][name]["definition"] for name in SENSOR_NAMES}
+            for name, field, sensor in (
+                ("stereo_right", "stereo_right", "stereo"),
+                ("events_packet", "event_packet", "events"),
+                ("imu", "imu", "imu"),
+            ):
+                if sensor in sensors:
+                    images[f"{stack}_{name}"].append(observation[field])
+            definitions[stack] = {name: pair[stack][name]["definition"] for name in SENSOR_NAMES if name in sensors}
             rgb_max[stack] = float(np.max(observation["images"]["rgb"]))
         rows.append(
             {

@@ -76,6 +76,8 @@ class PolicyConfig:
 
 @dataclass(frozen=True)
 class CollectConfig:
+    versions: tuple[str, ...] = ("fast", "physical")
+    conditions: tuple[str, ...] = ("all",)
     steps: int = 100  # control steps per collected episode
     episodes: int = 1
     # Keep only episodes the task scores as successful, trying new seeds until
@@ -95,6 +97,7 @@ RECIPE_KEYS = ("steps", "batch_size", "lr")  # what ``train.policies`` may set
 
 @dataclass(frozen=True)
 class TrainConfig:
+    resume: bool = False
     steps: int = 12500
     batch_size: int = 8
     lr: float = 1e-4
@@ -112,6 +115,7 @@ class TrainConfig:
 
 @dataclass(frozen=True)
 class EvalConfig:
+    device: str = "cpu"
     episodes: int = 1
     steps: int = 100
     # "stream": the policy reads the newest finished snapshot while renders run
@@ -331,6 +335,16 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
         raise ConfigError("seed must be nonnegative")
     if config.policy.version not in {"fast", "physical"}:
         raise ConfigError("policy.version must be fast or physical")
+    from sensor_sim.sensors.measurements import SENSOR_CONDITIONS
+
+    for key, choices, allowed in (
+        ("versions", config.collect.versions, {"fast", "physical"}),
+        ("conditions", config.collect.conditions, set(SENSOR_CONDITIONS)),
+    ):
+        if not choices or len(set(choices)) != len(choices) or set(choices) - allowed:
+            raise ConfigError(f"collect.{key} must contain distinct supported names")
+    if config.eval.device not in ("cpu", "cuda"):
+        raise ConfigError("eval.device must be cpu or cuda")
     if config.collect.split not in {"train", "heldout"}:
         raise ConfigError("collect.split must be train or heldout")
     if config.eval.version not in {"", "fast", "physical"}:

@@ -108,7 +108,16 @@ def test_out_of_memory_messages_are_recognized(line):
     assert grid.OOM_PATTERNS.search(line)
 
 
-def test_an_eval_is_done_only_when_newer_than_its_checkpoint(tmp_path):
+@pytest.fixture
+def scheduler_only(monkeypatch):
+    """Test ordering and process adoption independently of artifact contents."""
+    from sensor_sim.training import jobs
+
+    monkeypatch.setattr(jobs, "verify_training", lambda *args: None)
+    monkeypatch.setattr(jobs, "verify_evaluation", lambda *args: None)
+
+
+def test_an_eval_is_done_only_when_newer_than_its_checkpoint(tmp_path, scheduler_only):
     scheduler = grid.Grid(_args(tmp_path))
     job = scheduler.jobs["eval-act-imu-fast"]
     assert not scheduler.is_done(job)
@@ -128,7 +137,7 @@ def test_an_eval_is_done_only_when_newer_than_its_checkpoint(tmp_path):
     assert not scheduler.is_done(job)  # evaluated with another episode count
 
 
-def test_a_checkpoint_is_stale_after_new_demos_or_another_step_count(tmp_path):
+def test_a_checkpoint_is_stale_after_new_demos_or_another_step_count(tmp_path, scheduler_only):
     scheduler = grid.Grid(_args(tmp_path))
     job = scheduler.jobs["train-act-imu-fast"]
     metrics = scheduler.checkpoint(job) / "metrics.json"
@@ -355,7 +364,7 @@ def test_the_seed_study_can_run_diffusion_alone(tmp_path):
         grid.Grid(_args(tmp_path, study_policies="smolvla"))
 
 
-def test_a_new_driver_takes_over_a_job_that_still_runs(tmp_path):
+def test_a_new_driver_takes_over_a_job_that_still_runs(tmp_path, scheduler_only):
     first = grid.Grid(_args(tmp_path))
     name = "train-act-imu-fast"
     metrics = first.checkpoint(first.jobs[name]) / "metrics.json"
@@ -462,3 +471,33 @@ def test_a_run_must_match_the_other_machine_except_for_its_hardware(tmp_path, mo
     other.write_text(json.dumps({**mine, "demos": "e"}))
     with pytest.raises(SystemExit, match="demos: d here, e there"):
         grid.Grid(_args(run, same_as=other)).check_identity()
+
+
+def test_grid_refuses_missing_act_artifact_identity(tmp_path):
+    from sensor_sim.errors import ClosedLoopError
+
+    scheduler = grid.Grid(_args(tmp_path))
+    job = scheduler.jobs["train-act-imu-fast"]
+    path = scheduler.checkpoint(job) / "metrics.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"training_semantics": ACT_SEMANTICS, "steps": load_config(CONFIG).train.steps}))
+    with pytest.raises(ClosedLoopError, match="missing_training_identity"):
+        scheduler.is_done(job)
+
+
+def test_capture_must_cover_shared_grid(tmp_path):
+    opts = ["collect.versions=[physical]", "collect.conditions=[s0_rgb,stokes]"]
+    with pytest.raises(SystemExit, match="collect.conditions"):
+        grid.Grid(_args(tmp_path, policies="act", overrides=opts))
+    scheduler = grid.Grid(
+        _args(tmp_path, policies="act", versions="physical", conditions="s0_rgb,stokes", overrides=opts)
+    )
+    assert len([job for job in scheduler.jobs.values() if job.family == "train"]) == 2
+
+
+def test_transfer_job_finds_source_checkpoint_and_pinned_result(tmp_path):
+    overrides = ["eval.target_scene=diningroom", "eval.target_scene_sha256=" + "a" * 64]
+    scheduler = grid.Grid(_args(tmp_path, policies="act", overrides=overrides))
+    job = scheduler.jobs["eval-act-all-physical"]
+    assert job.checkpoint_key == "0"
+    assert job.eval_key == "0-room_diningroom-aaaaaaaaaaaa"

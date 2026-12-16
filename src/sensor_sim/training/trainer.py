@@ -13,12 +13,14 @@ import numpy as np
 import torch
 
 from sensor_sim.config import ExperimentConfig
+from sensor_sim.envs.capture import require_inputs
 from sensor_sim.errors import ClosedLoopError
 from sensor_sim.policies.base import ACTION, OBS_IMAGE
 from sensor_sim.policies.encoders.data import FRAME_INDEX, FRAMES
 from sensor_sim.runs import RunLayout
 from sensor_sim.sensors.policy_inputs import LAYOUT_VERSION
 from sensor_sim.training.identity import ACT_SEMANTICS, check_act_checkpoint, split_identity
+from sensor_sim.training.jobs import training_plan, weights_hash
 from sensor_sim.training.log import (
     LOG_NAME,
     TrainLog,
@@ -30,6 +32,7 @@ from sensor_sim.training.log import (
     write_model,
 )
 from sensor_sim.training.probe import Probe, run_probes
+from sensor_sim.training.restart import restore, save_boundary
 from sensor_sim.utils.events import event_line
 from sensor_sim.utils.files import write_json
 
@@ -66,6 +69,9 @@ class FirstFrames:
         return self
 
     def __exit__(self, *_exc) -> None:
+        self.close()
+
+    def close(self) -> None:
         self.arrays.close()
 
 
@@ -103,6 +109,7 @@ def _probes(config: ExperimentConfig, run: RunLayout, scene: str, policy, data: 
     require_layout(dataset_identity(folder)["input_layout"], LAYOUT_VERSION, folder)
     held_rows, observations = _load_folder(folder, scene)
     with observations:
+        require_inputs(observations, config.policy.version, config.policy.condition)
         held = policy.episode_dataset(observations, _samples(policy, held_rows), version=config.policy.version)
     return [*probes, Probe("heldout", held, held_rows)]
 
@@ -134,6 +141,7 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
                 raise ClosedLoopError(f"reason=dataset_content_mismatch artifact={summary}")
     recipe = config.recipe()
     rows, observations = load_episodes(run, scene)
+    require_inputs(observations, config.policy.version, config.policy.condition)
     if config.train.episodes:
         rows, observations = first_episodes(rows, observations, int(config.train.episodes))
     dataset = dataset_identity(run.episodes(scene))
@@ -142,7 +150,10 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     folder = run.checkpoint(
         scene, config.policy.version, config.policy.condition, config.policy.type, config.checkpoint_key
     )
-    previous_metrics = folder / "final" / "metrics.json"
+    plan = training_plan(config, run, scene, provenance)
+    restart = folder / "restart.pt"
+    destination = folder / "final"
+    previous_metrics = destination / "metrics.json"
     if previous_metrics.is_file():
         previous = json.loads(previous_metrics.read_text())
         require_provenance(
@@ -152,8 +163,17 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
             raise ClosedLoopError(f"reason=checkpoint_dataset_mismatch artifact={previous_metrics}")
         if config.policy.type == "act":
             check_act_checkpoint(previous, previous_metrics)
+            if previous.get("plan") != plan or config.train.resume:
+                raise ClosedLoopError("reason=completed_or_incompatible_training")
             if previous.get("split") != split:
                 raise ClosedLoopError("reason=checkpoint_split_mismatch")
+            if previous.get("weights_sha256") != weights_hash(destination):
+                raise ClosedLoopError("reason=training_artifact_mismatch")
+            observations.close()
+            event_line("train_reused", path=str(destination))
+            return destination
+    elif config.policy.type == "act" and destination.exists():
+        raise ClosedLoopError("reason=incomplete_final use a fresh run")
     policy = make_policy(config.policy.type, condition=config.policy.condition, **config.policy.options)
     samples = _samples(policy, rows)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -179,11 +199,20 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     sampler = torch.Generator().manual_seed(seed)
     clip = float(getattr(policy.config, "grad_clip_norm", 0.0))
     probes = _probes(config, run, scene, policy, data, rows)
-    final = folder / "final"
-    log = TrainLog(final / LOG_NAME, every=int(config.train.log_every))
+    # Publish the ACT log, weights and metadata in a single directory rename.
+    final = folder / ".training" if config.policy.type == "act" else destination
+    first, log_state = 0, None
+    if config.train.resume:
+        if not restart.exists():
+            raise ClosedLoopError("reason=missing_restart")
+        first, log_state = restore(restart, plan, policy, optimizer, schedule, sampler)
+        event_line("train_resumed", step=first)
+    elif restart.exists():
+        raise ClosedLoopError("reason=unfinished_training use train.resume=true or a fresh run")
+    log = TrainLog(final / LOG_NAME, every=int(config.train.log_every), resume=log_state)
     policy.train()
     report: dict = {}
-    for step in range(int(recipe.steps)):
+    for step in range(first, int(recipe.steps)):
         draw = torch.randint(0, count, (batch_size,), generator=sampler)
         batch = policy.gather(data, draw)
         images = batch.get(f"{OBS_IMAGE}.rgb")
@@ -218,6 +247,8 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
             _probe_line(step + 1, report)
         if config.train.save_every and (step + 1) % int(config.train.save_every) == 0:
             _save_intermediate(policy, folder, step + 1, int(config.train.keep_last), provenance)
+            if not done:
+                save_boundary(restart, plan, step + 1, policy, optimizer, schedule, sampler, log)
     require_provenance(provenance, scene_provenance(config, scene), final, required=True)
     policy.eval()
     folder = policy.save_pretrained(final)
@@ -240,6 +271,8 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
         "transitions": len(rows),
         "demos": len({row.get("episode", 0) for row in rows}),
         "dataset": dataset,
+        "plan": plan,
+        "weights_sha256": weights_hash(folder),
         "split": split,
         **({"training_semantics": ACT_SEMANTICS} if config.policy.type == "act" else {}),
         "input_layout": LAYOUT_VERSION,
@@ -260,6 +293,10 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
         "probe": report,
     }
     write_json(folder / "metrics.json", metrics, indent=2)
+    if folder != destination:
+        folder.rename(destination)
+        folder = destination
+    restart.unlink(missing_ok=True)
     event_line(
         "train",
         scene=scene,

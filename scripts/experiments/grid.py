@@ -251,12 +251,14 @@ def fingerprint(config, run: RunLayout, scene: str, recipe: dict) -> dict:
     if config.policy.options.get("pretrained_stems"):
         imagenet_weights()  # downloads once and checks the hash in the file name
         imagenet = URL.rsplit("/", 1)[-1]
+    from sensor_sim.training.jobs import code_hash
+
     # A checkout without git (a copy) has no code hash, so it never matches.
     trees = [_output("git", "rev-parse", f"HEAD:{folder}") for folder in CODE_FOLDERS]
     resolved = json.dumps({"config": asdict(config), **recipe}, sort_keys=True, default=str)
     versions = package_versions()
     return {
-        "code": hashlib.sha256(" ".join(trees).encode()).hexdigest()[:16] if all(trees) else None,
+        "code": hashlib.sha256((" ".join(trees) + code_hash()).encode()).hexdigest()[:16] if all(trees) else None,
         "config": hashlib.sha256(resolved.encode()).hexdigest()[:16],
         "demos": _demos(run.episodes(scene)),
         "heldout": _demos(run.heldout(scene)),
@@ -548,6 +550,10 @@ class Grid:
                         key,
                         key,
                     )
+                    if policy == "act":
+                        settings = self.resolved(evaluate)
+                        train.checkpoint_key = train.eval_key = evaluate.checkpoint_key = settings.checkpoint_key
+                        evaluate.eval_key = settings.eval_key
                     self.jobs[train.name] = train
                     self.jobs[evaluate.name] = evaluate
         evals = [name for name in self.jobs if name.startswith("eval-")]
@@ -563,7 +569,18 @@ class Grid:
         if self.share:
             for job in self.jobs.values():
                 job.stage = self._stage(job)
+        from sensor_sim.envs.capture import streams
+
         stages = set(self.args.stages.split(","))
+        if "train" in stages:
+            available = set(streams(self.config.collect.conditions))
+            for job in self.jobs.values():
+                if (
+                    job.family == "train"
+                    and job.policy == "act"
+                    and (job.version not in self.config.collect.versions or set(streams((job.condition,))) - available)
+                ):
+                    raise SystemExit(f"collect.versions and collect.conditions must cover {job.name}")
         for job in self.jobs.values():
             if self.is_done(job):
                 job.status = "done"
@@ -696,6 +713,15 @@ class Grid:
         resolved = load_config(self.args.config, overrides)
         require_provenance(scene_provenance(resolved, self.scene), provenance, path, required=True)
 
+    def resolved(self, job):
+        from sensor_sim.config import replace
+
+        options = [v for k, v in zip(job.argv, job.argv[1:], strict=False) if k == "--set"]
+        cfg = load_config(self.args.config, options)
+        if job.policy:
+            cfg = replace(cfg, policy={"type": job.policy, "version": job.version, "condition": job.condition})
+        return cfg
+
     def is_done(self, job: Job) -> bool:
         if job.kind == "collect":
             layout, heldout = self.layout(job), job.name.startswith("collect-heldout")
@@ -704,6 +730,9 @@ class Grid:
             path = folder / "collect_summary.json"
             summary = self._load(path)
             if summary:
+                from sensor_sim.training.jobs import verify_capture
+
+                verify_capture(self.resolved(job), folder, summary)
                 self._verify_completed_scene(job, path, summary.get("provenance"))
             return bool(summary) and int(summary.get("kept", 0)) >= wanted
         if job.policy == "act" and job.family in ("train", "eval"):
@@ -711,7 +740,11 @@ class Grid:
 
             path = self.checkpoint(job) / "metrics.json"
             if path.is_file():
-                check_act_checkpoint(self._load(path), path)
+                metrics = self._load(path)
+                check_act_checkpoint(metrics, path)
+                from sensor_sim.training.jobs import verify_training
+
+                verify_training(self.resolved(job), self.layout(job), self.scene, path.parent, metrics)
         if job.family == "train":
             path = self.checkpoint(job) / "metrics.json"
             metrics = self._load(path)
@@ -735,6 +768,10 @@ class Grid:
             if not mtime(result) >= mtime(self.checkpoint(job) / "metrics.json") > 0:
                 return False
             saved = self._load(result)
+            if job.policy == "act":
+                from sensor_sim.training.jobs import verify_evaluation
+
+                verify_evaluation(self.resolved(job), self.scene, self.checkpoint(job), saved)
             self._verify_completed_scene(job, result, (saved.get("provenance") or {}).get("source"))
             return len(saved.get("episodes", [])) == int(self.config.eval.episodes)
         if job.kind == "report":
@@ -830,6 +867,9 @@ class Grid:
         log.write(f"\n# attempt {job.attempts + 1} on GPU {gpu}: {' '.join(job.argv)}\n")
         log.flush()
         job.peers_at_start = len([j for j in self.running() if j.gpu == gpu])
+        if job.family == "train" and job.policy == "act" and (self.checkpoint(job).parent / "restart.pt").is_file():
+            if "train.resume=true" not in job.argv:
+                job.argv.extend(["--set", "train.resume=true"])
         job.process = subprocess.Popen(
             job.argv, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
         )
@@ -853,7 +893,10 @@ class Grid:
                 continue
             # Compare the arguments, not the program: collect and eval replace themselves with Isaac's Python.
             arguments = job.argv[1:]
-            found = next((p for p in processes if p[1][-len(arguments) :] == arguments), None)
+            resumed = [*arguments, "--set", "train.resume=true"]
+            found = next(
+                (p for p in processes if p[1][-len(arguments) :] == arguments or p[1][-len(resumed) :] == resumed), None
+            )
             if found is None:
                 if self.is_done(job):  # it ended after the job list was made
                     job.status = "done"
@@ -1212,8 +1255,15 @@ def main() -> int:
         parser.error("--share names its own conditions and studies")
     if shutil.which("nvidia-smi") is None and not args.dry_run:
         raise SystemExit("nvidia-smi not found")
+    from sensor_sim.utils.jobs import driver_lock
+
+    if args.max_jobs_per_gpu < 1:
+        parser.error("max-jobs-per-gpu must be positive")
     grid = Grid(args)
-    return grid.dry_run() if args.dry_run else grid.loop()
+    if args.dry_run:
+        return grid.dry_run()
+    with driver_lock(grid.run_dir):
+        return grid.loop()
 
 
 if __name__ == "__main__":

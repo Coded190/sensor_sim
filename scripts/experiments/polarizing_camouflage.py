@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -17,6 +16,7 @@ from sensor_sim.runs import RunLayout
 from sensor_sim.scenes.provenance import require_provenance, scene_provenance
 from sensor_sim.training.identity import check_act_checkpoint, trajectory_ids
 from sensor_sim.utils.files import write_json
+from sensor_sim.utils.jobs import driver_lock, run_logged
 
 SCENE = "kitchen1"
 RECIPES = (("s0_rgb", 0.0), ("stokes", 0.0), ("stokes", 0.3))
@@ -297,6 +297,13 @@ def main():
     args = parser.parse_args()
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=True)
+    with driver_lock(root) as owner_fd:
+        run_experiment(args, root, owner_fd)
+
+
+def run_experiment(args, root, owner_fd):
+    from sensor_sim.training.jobs import verify_capture, verify_evaluation, verify_training
+
     for path in (root / "checkpoints").glob("*/*/*/act/*/final/metrics.json"):
         check_act_checkpoint(read(path), path)
     assets = prepare_assets(root, read(args.material))
@@ -336,8 +343,9 @@ def main():
         call = [sys.executable, "-m", "sensor_sim", command, "--config", str(args.config), "--run-dir", str(root)]
         for setting in (*base, *settings):
             call.extend(("--set", setting))
-        print(call, flush=True)
-        subprocess.run(call, check=True)
+        cfg = load_config(args.config, (*base, *settings))
+        name = f"{command}-{cfg.policy.condition}-{cfg.eval_key}-{cfg.collect.split}"
+        run_logged(root, name, call, owner_fd=owner_fd)
 
     layout = RunLayout(root)
     for folder, count, settings in (
@@ -348,6 +356,7 @@ def main():
         if not summary.is_file() or read(summary)["kept"] < count:
             launch("collect", settings)
         require_provenance(identity, read(summary)["provenance"], summary, required=True)
+        verify_capture(load_config(args.config, (*base, *settings)), folder, read(summary))
         if read(summary)["kept"] < count:
             raise RuntimeError(f"{summary} has fewer than {count} demonstrations")
     results = {}
@@ -363,7 +372,9 @@ def main():
             cell = SCENE, "physical", condition, "act"
             checkpoint = layout.checkpoint(*cell, recipe.checkpoint_key) / "final/metrics.json"
             if not checkpoint.is_file():
-                launch("train", options)
+                restart = checkpoint.parent.parent / "restart.pt"
+                launch("train", (*options, "train.resume=true") if restart.is_file() else options)
+            verify_training(recipe, layout, SCENE, checkpoint.parent, read(checkpoint))
             require_provenance(identity, read(checkpoint)["provenance"], checkpoint, required=True)
             for removals in ((), (DROPPED,)) if condition == "stokes" else ((),):
                 evaluated = load_config(args.config, (*base, *options, *removals))
@@ -371,6 +382,7 @@ def main():
                 if not record.is_file():
                     launch("eval", (*options, *removals))
                 result = read(record)
+                verify_evaluation(evaluated, SCENE, checkpoint.parent, result)
                 require_provenance(identity, result["provenance"]["target"], record, required=True)
                 results[seed][ROLES[condition, dropout, bool(removals)]] = result
     summarize(results, root / "paired-results.json")

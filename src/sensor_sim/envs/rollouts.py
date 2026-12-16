@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from sensor_sim.config import ExperimentConfig, to_dict
+from sensor_sim.envs.capture import capture_plan, streams
 from sensor_sim.envs.closed_loop import collect_episode
 from sensor_sim.envs.factory import make_env, make_sensor_session, make_task
 from sensor_sim.envs.timing import CONTROL_TICKS, chunk_budget_s, policy_budget_s, realtime_chunk_ok, realtime_replan_ok
@@ -43,21 +44,22 @@ class CheckFailed(ClosedLoopError):
 
 
 def timing_actor(config: ExperimentConfig):
-    """An untrained policy that reads every sensor. Collect times it; the expert drives the arm."""
+    """An untrained policy that reads the first requested condition. Collect times it; the expert drives the arm."""
     from sensor_sim.policies.factory import make_policy
 
-    policy = make_policy(config.policy.type, condition="all", **config.policy.options)
+    version = "physical" if "physical" in config.collect.versions else "fast"
+    policy = make_policy(config.policy.type, condition=config.collect.conditions[0], **config.policy.options)
     policy.eval()
 
     def act(packet, pair):
-        batch = policy.observation_batch(packet, pair["physical"])
+        batch = policy.observation_batch(packet, pair[version], allow_dark=version == "fast")
         return policy.select_action(batch)[0].detach().cpu().numpy()
 
     return act
 
 
 def collect(config: ExperimentConfig, run: RunLayout, scene: str) -> None:
-    """Record expert-labelled episodes with both sensor stacks measured at every step."""
+    """Record expert-labelled episodes with requested sensor stacks measured at every step."""
     with (
         closing(make_env(config, scene)) as env,
         closing(make_sensor_session(config, scene, run=run, job=f"collect-{config.collect.split}")) as session,
@@ -136,9 +138,15 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
 
     provenance = scene_provenance(config, scene)
     folder.mkdir(parents=True, exist_ok=True)
+    plan = capture_plan(config)
     previous = folder / "collect_summary.json"
     if previous.is_file():
         record = json.loads(previous.read_text())
+        old = record.get("capture")
+        if (old and any(old.get(k) != v for k, v in plan.items())) or (
+            not old and (config.collect.versions != ("fast", "physical") or config.collect.conditions != ("all",))
+        ):
+            raise ClosedLoopError("reason=capture_mismatch")
         require_provenance(provenance, record.get("provenance"), previous, required=config.require_scene_provenance)
     actor = timing_actor(config)
     task = make_task(config)
@@ -170,6 +178,8 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
             seed=seed,
             session=session,
             policy=actor,
+            versions=config.collect.versions,
+            sensors=streams(config.collect.conditions),
             expert=task.expert_action,
             disturb=approach_shoves(config, seed),
         )
@@ -230,7 +240,8 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
         event_line("collect_short", scene=scene, kept=len(kept_images), wanted=wanted, attempts=len(summary))
         raise CheckFailed(f"reason=collect_success kept={len(kept_images)} wanted={wanted} attempts={len(summary)}")
     stored = {key: np.concatenate([images[key] for images in kept_images]) for key in kept_images[0]}
-    for label in ("fast", "physical"):
+    report["capture"] = {**plan, "present": sorted(stored)}
+    for label in config.collect.versions:
         require_policy_rgb(stored[f"{label}_rgb"])
     if any(int(row["view_matched"]) != 1 for row in all_rows):
         raise ClosedLoopError("reason=view_mismatch")
@@ -239,11 +250,13 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
     # The summary is written last: the grid and the report read it as "the demos are complete".
     require_provenance(provenance, scene_provenance(config, scene), summary_file, required=True)
     summary_file.unlink(missing_ok=True)
+    serial_start = time.perf_counter()
     write_json(destination, all_rows)
     with atomic_path(arrays) as partial:
         np.savez_compressed(partial, **stored)
     from sensor_sim.training.log import dataset_identity
 
+    event_line("collect_serialized", seconds=time.perf_counter() - serial_start)
     report["dataset_sha256"] = dataset_identity(folder)["sha256"]
     write_json(summary_file, report, indent=2)
     partial_demos.clear()
@@ -254,8 +267,7 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
         rows=len(all_rows),
         backend=config.sim.type,
         success_rate=report["success_rate"],
-        rgb_fast=float(np.max(stored["fast_rgb"])),
-        rgb_physical=float(np.max(stored["physical_rgb"])),
+        **{f"rgb_{v}": float(np.max(stored[f"{v}_rgb"])) for v in config.collect.versions},
     )
 
 

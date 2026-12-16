@@ -189,7 +189,9 @@ def evaluate(config: ExperimentConfig, run: RunLayout, scene: str) -> dict:
         raise ClosedLoopError(
             f"reason=eval_target_digest_mismatch scene={target_scene} actual={target['scene_sha256']}"
         )
-    policy = load_policy(checkpoint)
+    policy = (
+        load_policy(checkpoint) if config.eval.device == "cpu" else load_policy(checkpoint, device=config.eval.device)
+    )
     policy.set_missing(config.eval.drop_sensors)
     job = f"eval-{config.policy.type}-{condition}-{version}-seed{config.eval_key}"
     with (
@@ -422,13 +424,23 @@ def _evaluate(
         )
     set_timeline(None)
     study = "" if config.eval_key == str(config.seed) else f"_seed{config.eval_key}"
-    timeline_path = run.timeline(scene, kind, trained, f"{condition}{study}")
+    # Study readers group transfers with their source checkpoint. The key pins the target.
+    source_scene = config.scenes[0] if config.eval.target_scene else scene
+    timeline_path = run.timeline(source_scene, kind, trained, f"{condition}{study}")
     timeline.write(timeline_path)
     event_line("timeline_write", path=str(timeline_path), intervals=len(timeline.intervals))
-    trace_path = trace.write(run.trace_file(scene, trained, condition, kind, config.eval_key))
+    trace_path = trace.write(run.trace_file(source_scene, trained, condition, kind, config.eval_key))
     event_line("trace_write", path=str(trace_path), episodes=len(trace.episodes))
+    from sensor_sim.training.jobs import evaluation_plan, weights_hash
+
+    final = run.checkpoint(source_scene, trained, condition, kind, config.checkpoint_key) / "final"
+    plan = None
+    if kind == "act" and provenance and (final / "model.pt").is_file():
+        plan = evaluation_plan(config, weights_hash(final), provenance["source"], provenance["target"])
     record = {
+        "plan": plan,
         "episodes": scores,
+        "device": config.eval.device,
         "provenance": provenance,
         "backend": config.sim.type,
         "version": trained,
@@ -454,6 +466,6 @@ def _evaluate(
         "steps": int(config.eval.steps),
         "eval_seed_offset": EVAL_SEED_OFFSET,
     }
-    destination = run.eval_file(scene, trained, condition, kind, config.eval_key)
+    destination = run.eval_file(source_scene, trained, condition, kind, config.eval_key)
     write_json(destination, record)
     return record
