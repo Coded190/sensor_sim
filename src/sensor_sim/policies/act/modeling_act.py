@@ -135,12 +135,18 @@ class ACTNet(nn.Module):
             if parameter.dim() > 1:
                 nn.init.xavier_uniform_(parameter)
 
-    def latent(self, state: torch.Tensor, action: torch.Tensor | None) -> tuple[torch.Tensor, ...]:
+    def latent(
+        self, state: torch.Tensor, action: torch.Tensor | None, pad: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, ...]:
         batch = state.shape[0]
         size = int(self.config.latent_dim)
         if action is None or not self.training:
             zero = torch.zeros(batch, size, device=state.device)
             return zero, zero, zero
+        padding = None
+        if pad is not None:
+            action = action.masked_fill(pad.bool().unsqueeze(-1), 0)
+            padding = F.pad(pad.bool(), (2, 0), value=False)
         tokens = torch.cat(
             [
                 self.vae_cls.weight.expand(batch, -1).unsqueeze(1),
@@ -150,19 +156,23 @@ class ACTNet(nn.Module):
             dim=1,
         ).transpose(0, 1)
         for layer in self.vae_layers:
-            tokens = layer(tokens, pos=self.vae_pos)
+            tokens = layer(tokens, pos=self.vae_pos, padding=padding)
         params = self.vae_latent(tokens[0])
         mu, log_sigma_x2 = params[:, :size], params[:, size:]
         sample = mu + (log_sigma_x2 / 2).exp() * torch.randn_like(mu)
         return sample, mu, log_sigma_x2
 
     def forward(
-        self, inputs: dict[str, torch.Tensor], action: torch.Tensor | None = None, dropout: float = 0.0
+        self,
+        inputs: dict[str, torch.Tensor],
+        action: torch.Tensor | None = None,
+        dropout: float = 0.0,
+        pad: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         state = inputs["state"][:, -1]
         batch = state.shape[0]
         device = state.device
-        latent, mu, log_sigma_x2 = self.latent(state, action)
+        latent, mu, log_sigma_x2 = self.latent(state, action, pad)
         names = (*self.image_names, "imu") if self.use_imu else self.image_names
         keep = modality_keep(
             batch,
@@ -220,9 +230,11 @@ class ACTPolicy(SensorPolicy):
     def forward(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, dict]:
         inputs = self.inputs(batch)
         target = self.normalize_action(batch[ACTION])
-        prediction, mu, log_sigma_x2 = self.model(inputs, target, dropout=float(self.config.modality_dropout))
         # Copies past the episode end do not count (LeRobot masks them the same way).
         pad = batch.get(ACTION_IS_PAD)
+        if pad is not None:
+            target = target.masked_fill(pad.bool().unsqueeze(-1), 0)
+        prediction, mu, log_sigma_x2 = self.model(inputs, target, dropout=float(self.config.modality_dropout), pad=pad)
         valid = torch.ones_like(target[..., 0]) if pad is None else (~pad.bool()).float()
         l1 = (torch.abs(prediction - target) * valid.unsqueeze(-1)).sum() / (valid.sum() * target.shape[-1]).clamp_min(
             1.0

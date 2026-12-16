@@ -706,6 +706,12 @@ class Grid:
             if summary:
                 self._verify_completed_scene(job, path, summary.get("provenance"))
             return bool(summary) and int(summary.get("kept", 0)) >= wanted
+        if job.policy == "act" and job.family in ("train", "eval"):
+            from sensor_sim.training.identity import check_act_checkpoint
+
+            path = self.checkpoint(job) / "metrics.json"
+            if path.is_file():
+                check_act_checkpoint(self._load(path), path)
         if job.family == "train":
             path = self.checkpoint(job) / "metrics.json"
             metrics = self._load(path)

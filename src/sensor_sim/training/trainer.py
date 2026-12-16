@@ -18,6 +18,7 @@ from sensor_sim.policies.base import ACTION, OBS_IMAGE
 from sensor_sim.policies.encoders.data import FRAME_INDEX, FRAMES
 from sensor_sim.runs import RunLayout
 from sensor_sim.sensors.policy_inputs import LAYOUT_VERSION
+from sensor_sim.training.identity import ACT_SEMANTICS, check_act_checkpoint, split_identity
 from sensor_sim.training.log import (
     LOG_NAME,
     TrainLog,
@@ -137,6 +138,22 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
         rows, observations = first_episodes(rows, observations, int(config.train.episodes))
     dataset = dataset_identity(run.episodes(scene))
     require_layout(dataset["input_layout"], LAYOUT_VERSION, run.episodes(scene))
+    split = split_identity(rows, run.heldout(scene))
+    folder = run.checkpoint(
+        scene, config.policy.version, config.policy.condition, config.policy.type, config.checkpoint_key
+    )
+    previous_metrics = folder / "final" / "metrics.json"
+    if previous_metrics.is_file():
+        previous = json.loads(previous_metrics.read_text())
+        require_provenance(
+            provenance, previous.get("provenance"), previous_metrics, required=config.require_scene_provenance
+        )
+        if config.require_scene_provenance and previous.get("dataset") != dataset:
+            raise ClosedLoopError(f"reason=checkpoint_dataset_mismatch artifact={previous_metrics}")
+        if config.policy.type == "act":
+            check_act_checkpoint(previous, previous_metrics)
+            if previous.get("split") != split:
+                raise ClosedLoopError("reason=checkpoint_split_mismatch")
     policy = make_policy(config.policy.type, condition=config.policy.condition, **config.policy.options)
     samples = _samples(policy, rows)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -154,17 +171,6 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     optimizer = policy.make_optimizer(float(recipe.lr))
     total = int(recipe.steps)
     schedule = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: policy.lr_factor(step, total))
-    folder = run.checkpoint(
-        scene, config.policy.version, config.policy.condition, config.policy.type, config.checkpoint_key
-    )
-    previous_metrics = folder / "final" / "metrics.json"
-    if previous_metrics.is_file():
-        previous = json.loads(previous_metrics.read_text())
-        require_provenance(
-            provenance, previous.get("provenance"), previous_metrics, required=config.require_scene_provenance
-        )
-        if config.require_scene_provenance and previous.get("dataset") != dataset:
-            raise ClosedLoopError(f"reason=checkpoint_dataset_mismatch artifact={previous_metrics}")
     count = int(data[ACTION].shape[0])
     batch_size = min(int(recipe.batch_size), count)
     started = time.perf_counter()
@@ -234,6 +240,8 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
         "transitions": len(rows),
         "demos": len({row.get("episode", 0) for row in rows}),
         "dataset": dataset,
+        "split": split,
+        **({"training_semantics": ACT_SEMANTICS} if config.policy.type == "act" else {}),
         "input_layout": LAYOUT_VERSION,
         "provenance": provenance,
         "chunks": len(samples),

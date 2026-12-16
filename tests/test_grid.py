@@ -16,6 +16,7 @@ import pytest
 
 from sensor_sim.config import load_config
 from sensor_sim.paths import repo_path
+from sensor_sim.training.identity import ACT_SEMANTICS
 
 CONFIG = repo_path("configs", "experiments", "push-t-kitchen1-prelim.yaml")
 
@@ -113,7 +114,7 @@ def test_an_eval_is_done_only_when_newer_than_its_checkpoint(tmp_path):
     assert not scheduler.is_done(job)
     metrics = scheduler.checkpoint(job) / "metrics.json"
     metrics.parent.mkdir(parents=True)
-    metrics.write_text("{}")
+    metrics.write_text(json.dumps({"training_semantics": ACT_SEMANTICS}))
     result = scheduler.run.eval_file(scheduler.scene, "fast", "imu", "act", 0)
     result.parent.mkdir(parents=True)
     episodes = load_config(CONFIG).eval.episodes
@@ -133,13 +134,17 @@ def test_a_checkpoint_is_stale_after_new_demos_or_another_step_count(tmp_path):
     metrics = scheduler.checkpoint(job) / "metrics.json"
     metrics.parent.mkdir(parents=True)
     steps = load_config(CONFIG).train.steps
-    metrics.write_text(json.dumps({"steps": steps - 1}))
+    metrics.write_text(json.dumps({"training_semantics": ACT_SEMANTICS, "steps": steps - 1}))
     assert not scheduler.is_done(job)
-    metrics.write_text(json.dumps({"steps": steps}))
+    metrics.write_text(json.dumps({"training_semantics": ACT_SEMANTICS, "steps": steps}))
     assert scheduler.is_done(job)
-    metrics.write_text(json.dumps({"steps": steps, "hyperparameters": {"batch_size": 3, "lr": 1e-4}}))
+    metrics.write_text(
+        json.dumps(
+            {"training_semantics": ACT_SEMANTICS, "steps": steps, "hyperparameters": {"batch_size": 3, "lr": 1e-4}}
+        )
+    )
     assert not scheduler.is_done(job)  # trained with another batch size
-    metrics.write_text(json.dumps({"steps": steps}))
+    metrics.write_text(json.dumps({"training_semantics": ACT_SEMANTICS, "steps": steps}))
     summary = scheduler.run.episodes(scheduler.scene) / "collect_summary.json"
     summary.parent.mkdir(parents=True)
     summary.write_text("{}")
@@ -379,7 +384,7 @@ def test_a_new_driver_takes_over_a_job_that_still_runs(tmp_path):
 
         steps = load_config(CONFIG).train.steps
         metrics.parent.mkdir(parents=True)
-        metrics.write_text(json.dumps({"steps": steps}))
+        metrics.write_text(json.dumps({"training_semantics": ACT_SEMANTICS, "steps": steps}))
         process.stdin.close()
         process.wait()
         second.reap(cards)

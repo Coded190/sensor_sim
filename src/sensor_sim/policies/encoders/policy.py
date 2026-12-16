@@ -9,6 +9,7 @@ import torch
 
 from sensor_sim.policies.base import ACTION, OBS_IMU, OBS_STATE, Policy
 from sensor_sim.policies.encoders.data import (
+    ACTION_IS_PAD,
     FRAMES,
     IMU_DIM,
     POLICY_CHANNELS,
@@ -87,7 +88,12 @@ class SensorPolicy(Policy):
             frames = data[FRAMES + key]
             self.normalizer.fit(key, frames, channel_dim=-1 if key == OBS_IMU else 1)
         self.normalizer.fit(OBS_STATE, data[OBS_STATE], channel_dim=-1)
-        self.normalizer.fit(ACTION, data[ACTION], channel_dim=-1)
+        actions = data[ACTION]
+        if self.name == "act" and ACTION_IS_PAD in data:
+            actions = actions[~data[ACTION_IS_PAD].bool()]
+            if not actions.numel():
+                raise ValueError("No valid ACT targets")
+        self.normalizer.fit(ACTION, actions, channel_dim=-1)
 
     def stats(self) -> dict[str, list[float]]:
         return self.normalizer.stats()
