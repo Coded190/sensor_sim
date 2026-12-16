@@ -11,6 +11,7 @@ from __future__ import annotations
 import gc
 import json
 import threading
+from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -47,6 +48,8 @@ def _is_right_eye(packet: dict, offset) -> bool:
 class MitsubaWrist:
     """Stokes scene plus a path-traced copy. Each camera is a separate render."""
 
+    light_scale: Callable[[int], float] | None = None
+
     def __init__(
         self,
         scene: str,
@@ -61,7 +64,13 @@ class MitsubaWrist:
         room_colors: bool = False,
     ) -> None:
         from sensor_sim.scenes.bundle import bundle_dir, write_triangle_ply
-        from sensor_sim.scenes.challenges import dim_lighting, require_challenge, surface_bsdf
+        from sensor_sim.scenes.challenges import (
+            dim_lighting,
+            light_transition,
+            material_challenge,
+            require_challenge,
+            surface_bsdf,
+        )
         from sensor_sim.scenes.goal_outline import GOAL_OUTLINE_COLOR, goal_outline
         from sensor_sim.scenes.layout import load_setup_tee, write_centered_obj
         from sensor_sim.scenes.lighting import apply_lighting, load_lighting
@@ -81,12 +90,14 @@ class MitsubaWrist:
         self.stereo_shared_film = bool(stereo_shared_film)
         self.film_px = None if film_px is None else int(film_px)
         require_challenge(challenge)
+        self.light_scale = light_transition if challenge == "light-transition" else None
         bundle = bundle_dir(data_root(), scene)
         self.scene = load_kitchen_scene(bundle, bundle / "geometry", [], room_colors=room_colors)
         enable_distance_aov(self.scene)
         tee = load_setup_tee(data_root(), scene)
-        obj = write_centered_obj(tee, cache_root() / "tee" / f"{scene}.obj")
-        tee_bsdf = scene_materials(bundle)["tee"]
+        mesh_digest = sha256(tee["vertices"].tobytes() + repr(tee["faces"]).encode()).hexdigest()
+        obj = write_centered_obj(tee, cache_root() / "tee" / f"{scene}-{mesh_digest}.obj")
+        tee_bsdf = material_challenge(challenge) or scene_materials(bundle)["tee"]
         if challenge == "camouflage":
             placement = json.loads(placement_path(scene).read_text(encoding="utf-8"))
             support = placement["support_snap"]["t_position_m"]
@@ -220,11 +231,15 @@ class MitsubaWrist:
         # render would read as change: at 1 spp, 59% of a static frame fired.
         seed_step = 0 if camera == "intensity" else int(packet["physics_step"])
         seed = render_seed(self.seed, seed_step, right_eye=_is_right_eye(packet, offset))
+        scale = self.light_scale(int(packet["physics_step"])) if self.light_scale else 1.0
         if camera == "polarization":
             with span("apply_snapshot"):
                 self.apply(self.scene, payload)
             path = self.folder / f"{packet['snapshot_id']}-stokes.exr"
-            return self.render_stokes(self.scene, path, samples, seed)
+            products = self.render_stokes(self.scene, path, samples, seed)
+            if scale != 1.0:
+                products["stokes"] *= scale
+            return products
         # The right-eye twin scene is used when parallel stereo sets _force_eye.
         eye = getattr(self._force_eye, "value", "left")
         use_right = eye == "right"
@@ -251,7 +266,11 @@ class MitsubaWrist:
             with span("apply_snapshot"):
                 self.apply(rgb_scene, payload)
             self._last_rgb_snapshot[id(rgb_scene)] = snap_id
-        return self.render_rgb(rgb_scene, samples, seed, denoise_intensity=camera == "intensity")
+        products = self.render_rgb(rgb_scene, samples, seed, denoise_intensity=camera == "intensity")
+        if scale != 1.0:
+            products["rgb"] *= scale
+            products["intensity"] *= scale
+        return products
 
 
 def build_session(scene: str, *, spp: int, sensors, seed: int = 0, frames_dir: Path | None = None):

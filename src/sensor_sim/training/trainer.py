@@ -30,6 +30,7 @@ from sensor_sim.training.log import (
 )
 from sensor_sim.training.probe import Probe, run_probes
 from sensor_sim.utils.events import event_line
+from sensor_sim.utils.files import write_json
 
 
 def load_episodes(run: RunLayout, scene: str) -> tuple[list[dict], np.lib.npyio.NpzFile]:
@@ -119,7 +120,17 @@ def _probe_line(step: int, report: dict) -> None:
 def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     """Fit ``config.policy`` on ``config.policy.version`` sensors; return the checkpoint directory."""
     from sensor_sim.policies.factory import make_policy
+    from sensor_sim.scenes.provenance import require_provenance, scene_provenance
 
+    provenance = scene_provenance(config, scene)
+    for folder in (run.episodes(scene), run.heldout(scene)):
+        summary = folder / "collect_summary.json"
+        if summary.is_file() or folder == run.episodes(scene):
+            record = json.loads(summary.read_text()) if summary.is_file() else {}
+            require_provenance(provenance, record.get("provenance"), summary, required=config.require_scene_provenance)
+            recorded_content = record.get("dataset_sha256")
+            if recorded_content and dataset_identity(folder)["sha256"] != recorded_content:
+                raise ClosedLoopError(f"reason=dataset_content_mismatch artifact={summary}")
     recipe = config.recipe()
     rows, observations = load_episodes(run, scene)
     if config.train.episodes:
@@ -146,6 +157,14 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     folder = run.checkpoint(
         scene, config.policy.version, config.policy.condition, config.policy.type, config.checkpoint_key
     )
+    previous_metrics = folder / "final" / "metrics.json"
+    if previous_metrics.is_file():
+        previous = json.loads(previous_metrics.read_text())
+        require_provenance(
+            provenance, previous.get("provenance"), previous_metrics, required=config.require_scene_provenance
+        )
+        if config.require_scene_provenance and previous.get("dataset") != dataset:
+            raise ClosedLoopError(f"reason=checkpoint_dataset_mismatch artifact={previous_metrics}")
     count = int(data[ACTION].shape[0])
     batch_size = min(int(recipe.batch_size), count)
     started = time.perf_counter()
@@ -192,7 +211,8 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
             log.write("probe", step + 1, seconds=round(time.perf_counter() - probe_started, 2), **report)
             _probe_line(step + 1, report)
         if config.train.save_every and (step + 1) % int(config.train.save_every) == 0:
-            _save_intermediate(policy, folder, step + 1, int(config.train.keep_last))
+            _save_intermediate(policy, folder, step + 1, int(config.train.keep_last), provenance)
+    require_provenance(provenance, scene_provenance(config, scene), final, required=True)
     policy.eval()
     folder = policy.save_pretrained(final)
     summary = write_model(
@@ -215,6 +235,7 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
         "demos": len({row.get("episode", 0) for row in rows}),
         "dataset": dataset,
         "input_layout": LAYOUT_VERSION,
+        "provenance": provenance,
         "chunks": len(samples),
         "rgb_max": rgb_max,
         "parameters": summary["parameters"],
@@ -230,7 +251,7 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
         "environment": environment(),
         "probe": report,
     }
-    (folder / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
+    write_json(folder / "metrics.json", metrics, indent=2)
     event_line(
         "train",
         scene=scene,
@@ -243,9 +264,11 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     return folder
 
 
-def _save_intermediate(policy, folder: Path, step: int, keep_last: int) -> None:
+def _save_intermediate(policy, folder: Path, step: int, keep_last: int, provenance: dict) -> None:
     """``<checkpoint>/steps/<step>``; only the newest ``keep_last`` are kept."""
-    policy.save_pretrained(folder / "steps" / f"{step:08d}")
+    step_dir = folder / "steps" / f"{step:08d}"
+    policy.save_pretrained(step_dir)
+    write_json(step_dir / "metrics.json", {"provenance": provenance, "input_layout": LAYOUT_VERSION})
     saved = sorted((folder / "steps").iterdir())
     for old in saved[: max(0, len(saved) - keep_last)]:
         shutil.rmtree(old)

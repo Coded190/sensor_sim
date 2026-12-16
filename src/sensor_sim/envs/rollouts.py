@@ -96,13 +96,13 @@ class PartialDemos:
     attempts made with other settings are never reused.
     """
 
-    def __init__(self, config: ExperimentConfig, folder: Path) -> None:
+    def __init__(self, config: ExperimentConfig, folder: Path, provenance: dict | None = None) -> None:
         settings = to_dict(config)
         for key in ("name", "train", "eval"):
             settings.pop(key, None)
         for key in ("episodes", "max_attempts"):
             settings["collect"].pop(key)
-        text = json.dumps([LAYOUT_VERSION, settings], sort_keys=True, default=str)
+        text = json.dumps([LAYOUT_VERSION, settings, provenance], sort_keys=True, default=str)
         self.folder = folder / sha256(text.encode()).hexdigest()[:16]
 
     def load(self, attempt: int) -> tuple[dict, list[dict], dict | None] | None:
@@ -132,13 +132,20 @@ class PartialDemos:
 def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBackend, session: SensorSession) -> None:
     """Collect until ``collect.episodes`` episodes are kept; with ``require_success`` failures are dropped."""
     folder = run.heldout(scene) if config.collect.split == "heldout" else run.episodes(scene)
+    from sensor_sim.scenes.provenance import require_provenance, scene_provenance
+
+    provenance = scene_provenance(config, scene)
     folder.mkdir(parents=True, exist_ok=True)
+    previous = folder / "collect_summary.json"
+    if previous.is_file():
+        record = json.loads(previous.read_text())
+        require_provenance(provenance, record.get("provenance"), previous, required=config.require_scene_provenance)
     actor = timing_actor(config)
     task = make_task(config)
     wanted = int(config.collect.episodes)
     require = bool(config.collect.require_success)
     attempts = int(config.collect.max_attempts) or 3 * wanted
-    partial_demos = PartialDemos(config, run.root / "collect_partial" / folder.parent.name / scene)
+    partial_demos = PartialDemos(config, run.root / "collect_partial" / folder.parent.name / scene, provenance)
     all_rows: list[dict] = []
     kept_images: list[dict] = []
     summary = []
@@ -206,6 +213,7 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
     report = {
         "scene": scene,
         "input_layout": LAYOUT_VERSION,
+        "provenance": provenance,
         "require_success": int(require),
         "steps": int(config.collect.steps),
         "wanted": wanted,
@@ -229,10 +237,14 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
     destination = folder / "transitions.json"
     arrays = folder / "observations.npz"
     # The summary is written last: the grid and the report read it as "the demos are complete".
+    require_provenance(provenance, scene_provenance(config, scene), summary_file, required=True)
     summary_file.unlink(missing_ok=True)
     write_json(destination, all_rows)
     with atomic_path(arrays) as partial:
         np.savez_compressed(partial, **stored)
+    from sensor_sim.training.log import dataset_identity
+
+    report["dataset_sha256"] = dataset_identity(folder)["sha256"]
     write_json(summary_file, report, indent=2)
     partial_demos.clear()
     event_line(

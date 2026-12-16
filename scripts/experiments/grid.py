@@ -75,7 +75,7 @@ sys.path.insert(0, str(REPO / "src"))
 from sensor_sim.config import load_config  # noqa: E402
 from sensor_sim.paths import isaac_python, lerobot_python, output_root  # noqa: E402
 from sensor_sim.runs import RunLayout  # noqa: E402
-from sensor_sim.scenes.challenges import CHALLENGES  # noqa: E402
+from sensor_sim.scenes.challenges import PRELIMINARY_CHALLENGES as CHALLENGES  # noqa: E402
 from sensor_sim.sensors.measurements import condition_spec  # noqa: E402
 
 POLL_S = 5.0
@@ -686,16 +686,31 @@ class Grid:
         layout = self.layout(job)
         return layout.checkpoint(self.scene, job.version, job.condition, job.policy, job.checkpoint_key) / "final"
 
+    def _verify_completed_scene(self, job: Job, path: Path, provenance: dict | None) -> None:
+        if not self.config.require_scene_provenance:
+            return
+        from sensor_sim.config import load_config
+        from sensor_sim.scenes.provenance import require_provenance, scene_provenance
+
+        overrides = [value for arg, value in zip(job.argv, job.argv[1:], strict=False) if arg == "--set"]
+        resolved = load_config(self.args.config, overrides)
+        require_provenance(scene_provenance(resolved, self.scene), provenance, path, required=True)
+
     def is_done(self, job: Job) -> bool:
         if job.kind == "collect":
             layout, heldout = self.layout(job), job.name.startswith("collect-heldout")
             folder = layout.heldout(self.scene) if heldout else layout.episodes(self.scene)
             wanted = HELDOUT_DEMOS if heldout else int(self.config.collect.episodes)
-            summary = self._load(folder / "collect_summary.json")
+            path = folder / "collect_summary.json"
+            summary = self._load(path)
+            if summary:
+                self._verify_completed_scene(job, path, summary.get("provenance"))
             return bool(summary) and int(summary.get("kept", 0)) >= wanted
         if job.family == "train":
             path = self.checkpoint(job) / "metrics.json"
             metrics = self._load(path)
+            if metrics:
+                self._verify_completed_scene(job, path, metrics.get("provenance"))
             recipe = self.config.recipe(job.policy)
             trained = metrics.get("hyperparameters", {})
             if not metrics or int(metrics.get("steps", -1)) != recipe.steps:
@@ -713,7 +728,9 @@ class Grid:
             result = self.layout(job).eval_file(self.scene, job.version, job.condition, job.policy, job.eval_key)
             if not mtime(result) >= mtime(self.checkpoint(job) / "metrics.json") > 0:
                 return False
-            return len(self._load(result).get("episodes", [])) == int(self.config.eval.episodes)
+            saved = self._load(result)
+            self._verify_completed_scene(job, result, (saved.get("provenance") or {}).get("source"))
+            return len(saved.get("episodes", [])) == int(self.config.eval.episodes)
         if job.kind == "report":
             return False
         return False

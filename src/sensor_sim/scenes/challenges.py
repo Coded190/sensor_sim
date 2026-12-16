@@ -20,12 +20,14 @@ import numpy as np
 
 from sensor_sim.errors import ClosedLoopError
 
-CHALLENGES = ("camouflage", "dim")
+MATERIAL_CHALLENGES = ("matte", "glossy", "clear")
+PRELIMINARY_CHALLENGES = ("camouflage", "dim")
+CHALLENGES = (*PRELIMINARY_CHALLENGES, "light-transition", *MATERIAL_CHALLENGES)
 DIM_FACTOR = 0.005
 DIM_MAX_E_PER_UNIT = 2000.0
 """Longest camera exposure in the dim room: about 3 electrons per film pixel from the counter (assumed)."""
 PATCH_M = 0.1
-EVAL_ONLY = ("camouflage",)
+EVAL_ONLY = ("camouflage", "light-transition", *MATERIAL_CHALLENGES)
 """Challenges that a policy trained in the nominal scene can be shown. ``dim`` is not one: images are
 in radiance units, so its inputs would be 200 times smaller, which tests the scaling, not the sensor."""
 
@@ -94,3 +96,20 @@ def _texture_color(ply: Path, image: Path, position: np.ndarray) -> list[float]:
     if not colors:
         raise ClosedLoopError(f"reason=camouflage_surface_missing mesh={ply.name} position={position.tolist()}")
     return [round(float(value), 4) for value in np.mean(colors, axis=0)]
+
+
+def material_challenge(name: str) -> dict | None:
+    albedo = {"type": "rgb", "value": [0.8, 0.35, 0.1]}
+    return {
+        "matte": {"type": "diffuse", "reflectance": albedo},
+        "glossy": {"type": "pplastic", "diffuse_reflectance": albedo, "alpha": 0.04, "int_ior": 1.5},
+        "clear": {"type": "dielectric", "int_ior": 1.5, "ext_ior": 1.0},
+    }.get(name)
+
+
+def light_transition(physics_step: int) -> float:
+    """Scale scene radiance from 1 to 0.1 during control steps 20–24."""
+    from sensor_sim.envs.timing import CONTROL_TICKS
+
+    fraction = min(1.0, max(0.0, (physics_step / CONTROL_TICKS - 20) / 4))
+    return 1.0 - 0.9 * fraction

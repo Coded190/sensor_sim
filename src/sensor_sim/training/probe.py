@@ -169,3 +169,58 @@ def run_probes(policy, probes: list[Probe]) -> dict:
             return {probe.name: probe.measure(policy, sensitivity=probe is probes[-1]) for probe in probes}
     finally:
         policy.train(training)
+
+
+def pose_errors(predicted: np.ndarray, target: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Planar error in mm and wrapped yaw error in degrees for x, y, sin(yaw), cos(yaw)."""
+    xy = 1000.0 * np.linalg.norm(predicted[:, :2] - target[:, :2], axis=1)
+    angles = np.arctan2(predicted[:, 2], predicted[:, 3]) - np.arctan2(target[:, 2], target[:, 3])
+    yaw = np.degrees(np.abs(np.arctan2(np.sin(angles), np.cos(angles))))
+    return xy, yaw
+
+
+def ridge_pose_probe(train, valid, test) -> dict:
+    """Fit feature normalization and the ridge model on train, select alpha on valid."""
+
+    def arrays(split):
+        features, target, episodes, *_ = split
+        return np.asarray(features, dtype=np.float64), np.asarray(target), np.asarray(episodes)
+
+    features, labels, _ = arrays(train)
+    validation, validation_labels, validation_episodes = arrays(valid)
+    test_features, targets, test_episodes = arrays(test)
+    mean, std = features.mean(axis=0), features.std(axis=0).clip(1e-6)
+    design = (features - mean) / std
+    center = labels.mean(axis=0)
+    # Normalize the dot product by channel count so the alpha grid has comparable meaning across inputs.
+    gram = (design @ design.T) / design.shape[1]
+    eigvals, eigvecs = np.linalg.eigh(gram)
+    proj = eigvecs.T @ (labels - center)
+    valid_kernel = ((validation - mean) / std) @ design.T / design.shape[1]
+    test_kernel = ((test_features - mean) / std) @ design.T / design.shape[1]
+    candidates = {}
+    for alpha in (0.1, 1.0, 10.0):
+        coeff = eigvecs @ (proj / (eigvals.clip(0)[:, None] + alpha))
+        xy, yaw = pose_errors(valid_kernel @ coeff + center, validation_labels)
+        error = xy + yaw
+        candidates[alpha] = (
+            float(np.mean([error[validation_episodes == ep].mean() for ep in np.unique(validation_episodes)])),
+            coeff,
+        )
+    alpha = min(candidates, key=lambda key: candidates[key][0])
+    xy, yaw = pose_errors(test_kernel @ candidates[alpha][1] + center, targets)
+    rows = []
+    touched = np.asarray(test[3], dtype=bool)
+    for phase, subset in (("all", np.ones(len(test_episodes), dtype=bool)), ("approach", ~touched), ("push", touched)):
+        for episode in np.unique(test_episodes[subset]):
+            keep = subset & (test_episodes == episode)
+            rows.append(
+                {
+                    "episode": int(episode),
+                    "phase": phase,
+                    "frames": int(keep.sum()),
+                    "position_mm": float(xy[keep].mean()),
+                    "yaw_deg": float(yaw[keep].mean()),
+                }
+            )
+    return {"alpha": alpha, "episodes": rows}

@@ -122,6 +122,8 @@ class EvalConfig:
     # Study settings. Each one adds to the eval file's name (``eval_key``); the checkpoint stays the same.
     version: str = ""  # sensors to evaluate on, when they differ from policy.version (trained on fast, run on physical)
     drop_sensors: tuple[str, ...] = ()  # sensors that are missing during the eval
+    target_scene: str = ""
+    target_scene_sha256: str = ""
     challenge: str = ""  # perceptual challenge shown only at eval
 
 
@@ -134,6 +136,7 @@ class ExperimentConfig:
     robot: RobotConfig = field(default_factory=RobotConfig)
     task: TaskConfig = field(default_factory=TaskConfig)
     scene_source: str = "blender_layout"
+    require_scene_provenance: bool = False
     sensors: SensorConfig = field(default_factory=SensorConfig)
     policy: PolicyConfig = field(default_factory=PolicyConfig)
     collect: CollectConfig = field(default_factory=CollectConfig)
@@ -169,6 +172,8 @@ class ExperimentConfig:
             key += f"-without_{'+'.join(sorted(self.eval.drop_sensors))}"
         if self.eval.challenge:
             key += f"-in_{self.eval.challenge}"
+        if self.eval.target_scene:
+            key += f"-room_{self.eval.target_scene}-{self.eval.target_scene_sha256[:12]}"
         return key
 
 
@@ -314,6 +319,14 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
             raise ConfigError("scenes must include at least one room")
         if any(not name or name in {".", ".."} or "/" in name or "\\" in name for name in names):
             raise ConfigError(f"{kind} must contain valid names")
+    target = config.eval.target_scene
+    target_hash = config.eval.target_scene_sha256
+    if target and (len(config.scenes) != 1 or not target.isidentifier()):
+        raise ConfigError("eval.target_scene needs a valid room name and exactly one source scene")
+    if bool(target) != bool(target_hash) or (
+        target_hash and (len(target_hash) != 64 or any(char not in "0123456789abcdef" for char in target_hash))
+    ):
+        raise ConfigError("eval.target_scene requires a pinned SHA-256 digest")
     if config.seed < 0:
         raise ConfigError("seed must be nonnegative")
     if config.policy.version not in {"fast", "physical"}:

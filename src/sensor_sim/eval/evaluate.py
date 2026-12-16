@@ -170,20 +170,43 @@ def evaluate(config: ExperimentConfig, run: RunLayout, scene: str) -> dict:
     version = config.policy.version
     condition = config.policy.condition
     checkpoint = run.checkpoint(scene, version, condition, config.policy.type, config.checkpoint_key)
+    from sensor_sim.scenes.provenance import require_provenance, scene_provenance
+
     check_layout(checkpoint)
+    source = scene_provenance(config, scene)
+    metrics = checkpoint / "final" / "metrics.json"
+    stored = json.loads(metrics.read_text()) if metrics.is_file() else {}
+    target_scene = config.eval.target_scene or scene
+    require_provenance(
+        source,
+        stored.get("provenance"),
+        metrics,
+        required=(config.require_scene_provenance or bool(config.eval.target_scene)),
+    )
+    shown = replace(config, sensors={"challenge": config.eval.challenge}) if config.eval.challenge else config
+    target = scene_provenance(shown, target_scene)
+    if config.eval.target_scene and target["scene_sha256"] != config.eval.target_scene_sha256:
+        raise ClosedLoopError(
+            f"reason=eval_target_digest_mismatch scene={target_scene} actual={target['scene_sha256']}"
+        )
     policy = load_policy(checkpoint)
     policy.set_missing(config.eval.drop_sensors)
-    shown = replace(config, sensors={"challenge": config.eval.challenge}) if config.eval.challenge else config
     job = f"eval-{config.policy.type}-{condition}-{version}-seed{config.eval_key}"
     with (
-        closing(make_env(config, scene)) as env,
-        closing(make_sensor_session(shown, scene, run=run, job=job)) as session,
+        closing(make_env(config, target_scene)) as env,
+        closing(make_sensor_session(shown, target_scene, run=run, job=job)) as session,
     ):
-        return _evaluate(config, run, scene, policy, env, session)
+        return _evaluate(config, run, target_scene, policy, env, session, {"source": source, "target": target})
 
 
 def _evaluate(
-    config: ExperimentConfig, run: RunLayout, scene: str, policy: Policy, env: PhysicsBackend, session: SensorSession
+    config: ExperimentConfig,
+    run: RunLayout,
+    scene: str,
+    policy: Policy,
+    env: PhysicsBackend,
+    session: SensorSession,
+    provenance: dict | None = None,
 ) -> dict:
     trained = config.policy.version
     version = config.eval.version or trained  # the sensor stack that is measured
@@ -406,6 +429,7 @@ def _evaluate(
     event_line("trace_write", path=str(trace_path), episodes=len(trace.episodes))
     record = {
         "episodes": scores,
+        "provenance": provenance,
         "backend": config.sim.type,
         "version": trained,
         "sensor_version": version,
