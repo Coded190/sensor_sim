@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from directional_screen import capture, episode_data
+from directional_screen import episode_data
 from kitchen1_screen import geometry_range
 from scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt
 from verify_run import SensorReplay
@@ -15,35 +15,50 @@ from sensor_sim.paths import data_root
 from sensor_sim.scenes.goal_outline import goal_outline
 from sensor_sim.scenes.layout import load_setup_tee
 from sensor_sim.scenes.placement import load_placement
-from sensor_sim.scenes.reduced import CELLS, WIDTH
+from sensor_sim.scenes.reduced import PAIRED, WIDTH
 from sensor_sim.sensors.measurements import _fit_map
 from sensor_sim.sensors.policy_inputs import polarization_input
 
 
 def screen(trace, output):
-    records = json.loads(trace.read_text())["episodes"]
-    if [e["seed"] for e in records] != list(range(20000, 20032)):
-        raise ValueError("expected development traces")
+    if trace:
+        records = json.loads(trace.read_text())["episodes"]
+        if [e["seed"] for e in records] != list(range(20000, 20032)):
+            raise ValueError("expected development traces")
+    else:
+        from contextlib import closing
+
+        from sensor_sim.envs.factory import make_env
+
+        cfg = load_config(Path("configs/experiments/kitchen1-raised.yaml"))
+        records = []
+        with closing(make_env(cfg, "kitchen1", backend="fake")) as env:
+            for seed in range(27000, 27128):
+                p = env.reset(seed)
+                records.append(dict(seed=seed, packet=p, goal=p["goal"], goal_yaw=p["goal_yaw"]))
     tee = load_setup_tee(data_root(), "kitchen1")
     room = load_placement("kitchen1")
     with output.open("x") as out:
-        for cell in CELLS:
+        for cell in PAIRED:
             cfg = load_config(Path("configs/experiments/kitchen1-raised.yaml"), [f"sensors.challenge={cell}"])
             renderer = SensorReplay(cfg)
             try:
                 session = renderer.session
                 for e in records:
                     seed = e["seed"]
-                    ep, spline, steps = episode_data(e)
+                    if trace:
+                        ep, spline, steps = episode_data(e)
+                        packets = [renderer.packet(ep, spline, step) for step in steps[:2]]
+                    else:
+                        packets = [e["packet"]]
                     outline = goal_outline(
                         dict(room, goal_position_m=e["goal"], goal_yaw_rad=e["goal_yaw"], outline_width_m=WIDTH), tee
                     )
-                    for stage, step in enumerate(steps[:2]):
-                        p = renderer.packet(ep, spline, step)
+                    for stage, p in enumerate(packets):
                         snap = session.view_packet(p)["mitsuba_snapshot"]
                         cam = snap["wrist_camera"]
                         session.begin_episode(seed)
-                        session.render.seed = seed
+                        session.render.seed = cfg.seed
                         m = session.measure_pair(p, versions=("physical",), sensors=("rgb", "polarization", "itof"))[
                             "physical"
                         ]
@@ -55,7 +70,12 @@ def screen(trace, output):
                             raise ValueError("invalid Stokes reduction")
                         rgb = np.moveaxis(images["rgb"], 0, -1)
                         pol = np.moveaxis(images["polarization"][1:], 0, -1)
-                        repeat = capture(renderer, p, seed + 100000)[1]
+                        session.begin_episode(seed + 100000)
+                        session.render.seed = 100000
+                        measurement = session.measure_pair(
+                            p, versions=("physical",), sensors=("rgb", "polarization", "itof")
+                        )["physical"]
+                        repeat = np.moveaxis(measurement["policy"]["images"]["polarization"][1:], 0, -1)
                         green = (rgb[:, :, 1] > 1.35 * np.maximum(rgb[:, :, 0], rgb[:, :, 2])) & (rgb[:, :, 1] > 0.1)
                         goal = np.isfinite(
                             geometry_range(cam, np.eye(4), outline["vertices"], outline["faces"], (128, 128))
@@ -85,4 +105,4 @@ def screen(trace, output):
 
 
 if __name__ == "__main__":
-    screen(Path(sys.argv[1]), Path(sys.argv[2]))
+    screen(None if sys.argv[1] == "--resets" else Path(sys.argv[1]), Path(sys.argv[2]))

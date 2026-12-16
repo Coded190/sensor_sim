@@ -12,7 +12,7 @@ task:
   type: place_t
   sampler: kitchen1-directional-v1
 sensors:
-  challenge: raised-plastic-nominal
+  challenge: raised-plastic-plus80
   room_colors: true
   renderer: mitsuba
   spp: 32

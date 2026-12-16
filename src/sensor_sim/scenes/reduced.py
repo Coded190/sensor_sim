@@ -3,7 +3,20 @@
 import numpy as np
 
 CELLS = tuple(f"raised-{m}-{v}" for m in ("matte", "plastic") for v in ("nominal", "oblique"))
+VIEWS = ("minus100", "plus80")
+PAIRED = tuple(f"raised-{m}-{v}" for m in ("matte", "plastic") for v in VIEWS)
+CELLS += PAIRED
 WIDTH = 0.005
+
+
+def lateral(camera, view):
+    forward = np.subtract(camera["target_m"], camera["origin_m"])
+    side = np.cross(forward, [0.0, 0.0, 1.0])
+    length = np.linalg.norm(side)
+    if not length:
+        raise ValueError("vertical wrist axis")
+    offset = {"minus100": -0.1, "plus80": 0.08}[view]
+    return dict(camera, origin_m=(np.asarray(camera["origin_m"]) + offset * side / length).tolist())
 
 
 def oblique(camera):

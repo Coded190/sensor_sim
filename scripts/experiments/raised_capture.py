@@ -18,7 +18,7 @@ from sensor_sim.envs.rollouts import _collect
 from sensor_sim.envs.timing import CONTROL_TICKS
 from sensor_sim.runs import RunLayout
 from sensor_sim.scenes.provenance import require_provenance, scene_provenance
-from sensor_sim.scenes.reduced import CELLS
+from sensor_sim.scenes.reduced import PAIRED
 from sensor_sim.training.log import dataset_identity
 from sensor_sim.utils.files import write_json
 
@@ -66,8 +66,12 @@ def audit(cfg, folder, seeds):
     )
 
 
-def execute(bank, root, dev):
+def execute(bank, root, dev, screens=None):
+    from raised_gate import screen_hashes
+
     frozen = json.loads((bank / "bank.json").read_text())
+    if not dev and frozen.get("screens") != screen_hashes(screens):
+        raise ValueError("screen drift")
     if frozen["identity"] != identity(dev):
         raise ValueError("bank mismatch")
     splits = (
@@ -79,7 +83,7 @@ def execute(bank, root, dev):
         bank=digest(bank / "bank.json"),
         driver=digest(Path(__file__)),
         collector=digest(Path("src/sensor_sim/envs/rollouts.py")),
-        cells=list(CELLS),
+        cells=list(PAIRED),
         splits=splits,
     )
     path = root / "plan.json"
@@ -93,7 +97,7 @@ def execute(bank, root, dev):
         if len(seeds) != {"train_pool": 50, "probe_validation": 10, "probe_test": 20, "screen_dev": 2}[key]:
             raise ValueError("split size")
         reference = None
-        for cell in CELLS:
+        for cell in PAIRED:
             start = time.monotonic()
             run = RunLayout(root / cell)
             args = [
@@ -124,9 +128,10 @@ if __name__ == "__main__":
     parser.add_argument("bank", type=Path)
     parser.add_argument("root", type=Path)
     parser.add_argument("--dev", action="store_true")
+    parser.add_argument("--screens", type=Path)
     args = parser.parse_args()
     args.root.mkdir(parents=True, exist_ok=True)
     with (args.bank / "queue.lock").open("a") as lock, (args.root / "queue.lock").open("a") as dest:
         for file in (lock, dest):
             fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        execute(args.bank, args.root, args.dev)
+        execute(args.bank, args.root, args.dev, args.screens)

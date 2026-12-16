@@ -12,6 +12,8 @@ import yaml
 from sensor_sim.config import load_config, to_dict
 from sensor_sim.envs.capture import capture_plan, streams
 from sensor_sim.runs import RunLayout
+from sensor_sim.scenes.provenance import scene_provenance
+from sensor_sim.scenes.reduced import VIEWS
 from sensor_sim.sensors.base import ALL_SENSORS
 from sensor_sim.sim.directional import SPLITS, VERSION
 from sensor_sim.utils.files import write_json
@@ -20,13 +22,14 @@ CONFIG = Path("configs/experiments/kitchen1-directional.yaml")
 
 
 def workload(spec, config=CONFIG):
+    raised = config.name == "kitchen1-raised.yaml"
     cfg = load_config(config, spec["overrides"])
     recipes = [(r["condition"], r["modality_dropout"]) for r in spec["recipes"]]
     if (
         spec["start_ids"] != {k: list(v) for k, v in SPLITS.items()}
         or spec["training_seeds"] != [0, 1, 2]
         or spec["materials"] != ["matched-matte", "polarizing-plastic"]
-        or spec["views"] != ["nominal", "oblique"]
+        or spec["views"] != (list(VIEWS) if raised else ["nominal", "oblique"])
         or spec["capture"] != "full"
         or recipes != [("s0_rgb", 0), ("stokes", 0), ("stokes", 0.3)]
         or spec["replan_steps"] != 8
@@ -59,16 +62,33 @@ def workload(spec, config=CONFIG):
     ):
         raise ValueError("recipe mismatch")
     jobs = []
+    cells = {}
     for material, view in product(spec["materials"], spec["views"]):
-        run = RunLayout(Path(material) / view)
+        base = []
+        if raised:
+            name = "matte" if material == "matched-matte" else "plastic"
+            run = RunLayout(Path(f"raised-{name}-{view}"))
+            base = [f"sensors.challenge={run.root}", "eval.device=cuda"]
+            cc = load_config(config, [*spec["overrides"], *base])
+            if cc.task.development_starts or cc.sim.type != "isaac" or cc.sensors.renderer != "mitsuba":
+                raise ValueError("invalid production config")
+            identity = scene_provenance(cc, "kitchen1")
+            cells[str(run.root)] = {k: v for k, v in identity.items() if k.endswith("_sha256")}
+        else:
+            run = RunLayout(Path(material) / view)
         for split, n in (("train", 50), ("probe_validation", 10), ("heldout", 20)):
-            args = [f"collect.split={split}", f"collect.episodes={n}"]
+            args = [*base, f"collect.split={split}", f"collect.episodes={n}"]
             if split != "train":
                 args.append("collect.require_success=false")
             c = load_config(config, [*spec["overrides"], *args])
-            jobs.append(dict(cell=str(run.root), stage="collect", collect=to_dict(c)["collect"]))
+            jobs.append(dict(cell=str(run.root), stage="collect", overrides=args, collect=to_dict(c)["collect"]))
         for seed, (condition, p) in product(spec["training_seeds"], recipes):
-            args = [f"train.seed={seed}", f"policy.condition={condition}", f"policy.options.modality_dropout={p}"]
+            args = [
+                *base,
+                f"train.seed={seed}",
+                f"policy.condition={condition}",
+                f"policy.options.modality_dropout={p}",
+            ]
             c = load_config(config, [*spec["overrides"], *args])
             key = ("kitchen1", "physical", condition, "act")
             checkpoint = str(run.checkpoint(*key, c.checkpoint_key))
@@ -95,16 +115,18 @@ def workload(spec, config=CONFIG):
         capture=capture_plan(cfg),
         splits=SPLITS,
         jobs=jobs,
+        cells=cells,
+        eval_ids=list(range(SPLITS["eval"][0], SPLITS["eval"][1] + 1)),
         config_sha256=hashlib.sha256(config.read_bytes()).hexdigest(),
     )
 
 
-def prepare(defaults, folder):
+def prepare(defaults, folder, config=CONFIG):
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / "workload.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         raw = defaults.read_bytes()
-        plan = workload(yaml.safe_load(raw))
+        plan = workload(yaml.safe_load(raw), config)
         plan["defaults_sha256"] = hashlib.sha256(raw).hexdigest()
         path = folder / "dry-run.json"
         if path.exists() and json.loads(path.read_text()) != json.loads(json.dumps(plan)):
@@ -116,5 +138,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("defaults", type=Path)
     parser.add_argument("folder", type=Path)
+    parser.add_argument("--raised", action="store_true")
     args = parser.parse_args()
-    prepare(args.defaults, args.folder)
+    prepare(args.defaults, args.folder, CONFIG.with_name("kitchen1-raised.yaml") if args.raised else CONFIG)

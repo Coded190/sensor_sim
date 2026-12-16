@@ -428,12 +428,15 @@ class SensorSession:
         return iter(readings)
 
     def view_packet(self, packet):
-        if not getattr(self.render, "oblique", False):
+        view = getattr(self.render, "raised_view", "")
+        if not view or view == "nominal":
             return packet
-        from sensor_sim.scenes.reduced import oblique
+        from sensor_sim.scenes.reduced import lateral, oblique
 
         snap = packet["mitsuba_snapshot"]
-        return dict(packet, mitsuba_snapshot=dict(snap, wrist_camera=oblique(snap["wrist_camera"])))
+        camera = snap["wrist_camera"]
+        adjusted = oblique(camera) if view == "oblique" else lateral(camera, view)
+        return dict(packet, mitsuba_snapshot=dict(snap, wrist_camera=adjusted))
 
     def measure_pair(
         self,

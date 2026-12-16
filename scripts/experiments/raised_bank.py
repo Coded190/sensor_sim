@@ -81,7 +81,10 @@ def save_trial(env, task, seed, folder):
     return result
 
 
-def bank(folder, dev):
+def bank(folder, dev, screens=None):
+    from raised_gate import screen_hashes
+
+    checks = {} if dev else screen_hashes(screens)
     key = identity(dev)
     pin = folder / "identity.json"
     if pin.exists() and json.loads(pin.read_text()) != key:
@@ -116,7 +119,7 @@ def bank(folder, dev):
             manifest[split] = dict(attempts=attempts, kept=kept)
     if identity(dev) != key:
         raise ValueError("physics drift")
-    write_json(folder / "bank.json", dict(identity=key, splits=manifest), indent=2)
+    write_json(folder / "bank.json", dict(identity=key, splits=manifest, screens=checks), indent=2)
 
 
 class Replay:
@@ -155,8 +158,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--dev", action="store_true")
+    parser.add_argument("--screens", type=Path)
     args = parser.parse_args()
     args.folder.mkdir(parents=True, exist_ok=True)
     with (args.folder / "queue.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        bank(args.folder, args.dev)
+        bank(args.folder, args.dev, args.screens)

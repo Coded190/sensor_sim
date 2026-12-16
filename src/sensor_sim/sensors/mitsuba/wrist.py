@@ -92,7 +92,7 @@ class MitsubaWrist:
         from sensor_sim.scenes.reduced import CELLS, WIDTH, configure_raised
 
         require_challenge(challenge)
-        self.oblique = challenge in CELLS and challenge.endswith("-oblique")
+        self.raised_view = challenge.split("-")[-1] if challenge in CELLS else ""
         self.light_scale = light_transition if challenge == "light-transition" else None
         bundle = bundle_dir(data_root(), scene)
         self.scene = load_kitchen_scene(bundle, bundle / "geometry", [], room_colors=room_colors)
