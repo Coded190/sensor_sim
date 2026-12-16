@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import gc
+import sys
 import threading
 import weakref
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -77,6 +79,45 @@ def test_denoise_guides_keep_the_stokes_order():
     assert no_albedo is None and no_normals is None
 
 
+@pytest.mark.parametrize("guided", [False, True])
+def test_denoiser_only_changes_beauty_rgb(monkeypatch, guided):
+    from sensor_sim.sensors.mitsuba import variant
+
+    calls = []
+
+    def denoise(block, *guides):
+        assert block.min() >= 0
+        calls.append(len(guides))
+        return block + 1
+
+    fake = SimpleNamespace(
+        OptixDenoiser=lambda *args, **kwargs: denoise,
+        ScalarVector2u=lambda w, h: (w, h),
+        TensorXf=np.asarray,
+    )
+    monkeypatch.setitem(sys.modules, "mitsuba", fake)
+    monkeypatch.setattr(variant, "require_variant", lambda: None)
+    film = np.arange(90, dtype=np.float32).reshape(2, 3, 15) - 10
+    original = film.copy()
+    guides = dict(albedo=film[..., :3], normals=film[..., :3], to_sensor=object()) if guided else {}
+    result = backend.denoise_stokes_image(film, **guides)
+
+    assert calls == [3 if guided else 0]
+    np.testing.assert_array_equal(film, original)
+    np.testing.assert_array_equal(result[..., :3], original[..., :3] + 1)
+    np.testing.assert_array_equal(result[..., 3:], original[..., 3:])
+
+
+@pytest.mark.gpu
+def test_optix_preserves_signed_stokes_channels():
+    film = np.random.default_rng(0).standard_normal((128, 128, 15), dtype=np.float32)
+    film[..., :6] = np.abs(film[..., :6])
+    expected = film[..., 3:].copy()
+    result = backend.denoise_stokes_image(film)
+    np.testing.assert_array_equal(result[..., 3:], expected)
+    assert np.any(result[..., :3] != film[..., :3])
+
+
 def test_dark_albedo_pixels_become_white():
 
     albedo = np.zeros((2, 2, 3), dtype=np.float32)
@@ -93,6 +134,7 @@ def test_material_colors_match_the_urdf():
     assert material_rgb("sts3215") == (0.1, 0.1, 0.1)
 
 
+@pytest.mark.gpu
 def test_panda_visual_instances_and_one_visual_matrix():
     if not Path(PANDA_URDF).is_file():
         pytest.skip(f"Panda URDF not found: {PANDA_URDF}")
@@ -112,6 +154,7 @@ def test_panda_visual_instances_and_one_visual_matrix():
     assert scene["grp_dyn_t_stem"]["mesh"]["bsdf"]["material"] == "Cu"
 
 
+@pytest.mark.gpu
 def test_instance_move_changes_the_image_and_the_copper_t_has_s1():
     mi = pytest.importorskip("mitsuba")
     require_variant()

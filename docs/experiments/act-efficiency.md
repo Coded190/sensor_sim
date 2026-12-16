@@ -55,7 +55,7 @@ The fixed-input comparison warms up for 10 calls and repeats the same 100 frames
 
 ## Kitchen1 pilot decisions, 2026-12-16 HST
 
-Five scripted demos at 32 spp took 496–498 s for full capture, 84–87 s for physical RGB, 131–135 s for dual RGB and 165–169 s for physical RGB with polarization. The RGB subsets passed the repeat comparison twice. Polarization exceeded the mean difference limit in both repeats. Use full capture for scientific comparisons and restrict selective capture to explicit development runs.
+Five scripted demos at 32 spp took 496–498 s for full capture, 84–87 s for physical RGB, 131–135 s for dual RGB and 165–169 s for physical RGB with polarization. The RGB subsets passed the repeat comparison twice. Polarization exceeded the mean difference limit in both repeats. The renderer now denoises beauty RGB separately and keeps all Stokes channels raw. Two new subset confirmations passed the five-full-run variation limits capped at the original thresholds. One development run still exceeded the new limits. Recollect demos and train matching checkpoints when changing observation revisions. Use full capture for scientific comparisons and restrict selective capture to explicit development runs.
 
 On a single RTX 5080, two concurrent physical RGB evaluations completed 758–763 episodes/h. One worker completed 423–426 episodes/h. Each trial paired one CPU policy with one CUDA policy on the same five starts. For offline runs with this workload, explicitly pass `--max-jobs-per-gpu 2`. Pass `--max-jobs-per-gpu 1` for latency measurements and unmeasured workloads. The existing grid limit can be higher. The measurements cover neither concurrent training nor other sensor mixes.
 

@@ -395,7 +395,7 @@ def render_wrist(scene: dict, exr_path: Path, spp: int, seed: int) -> np.ndarray
 
 
 def render_wrist_products(scene: dict, exr_path: Path, spp: int, seed: int) -> dict:
-    """Denoised 15-channel Stokes film plus ``depth.T`` when the AOV is enabled.
+    """RGB-denoised 15-channel Stokes film plus ``depth.T`` when the AOV is enabled.
 
     ``distance_m`` is None when the loaded integrator has no depth channel.
     The closed loop treats that as ``reason=distance_missing``.
@@ -483,7 +483,7 @@ def fill_dark_albedo(albedo: np.ndarray, threshold: float = ALBEDO_DARK) -> tupl
 
 
 def denoise_wrist_render(loaded, image: np.ndarray) -> np.ndarray:
-    """Denoise RGB and S0. The returned array is the 15 linear Stokes channels."""
+    """Denoise beauty RGB only. The returned array is the 15 linear Stokes channels."""
 
     names = film_channel_names(loaded)
     stokes, albedo, normals = split_stokes_and_guides(image, names)
@@ -503,11 +503,11 @@ def denoise_stokes_image(
     normals: np.ndarray | None = None,
     to_sensor=None,
 ) -> np.ndarray:
-    """Shift each RGB triplet so OptiX sees non-negative values, then shift back.
+    """Denoise beauty RGB while keeping the four Stokes triplets together.
 
-    Albedo and shading normals guide that denoise when both are present. S1, S2,
-    and S3 stay raw. Denoising them independently of S0 spreads one specular
-    spike over the frame and makes DoLP larger than 1 everywhere.
+    The policy divides box-averaged S1 and S2 by S0. Filtering only S0
+    changes that sample support and propagates OptiX variation into both
+    ratios. Leave S0 through S3 on the same raw polarized paths.
     """
     import mitsuba as mi
 
@@ -524,18 +524,11 @@ def denoise_stokes_image(
     denoised = np.array(image, dtype=np.float32, copy=True)
     albedo_tensor = mi.TensorXf(np.ascontiguousarray(albedo, dtype=np.float32)) if guided else None
     normal_tensor = mi.TensorXf(np.ascontiguousarray(normals, dtype=np.float32)) if guided else None
-    for start in (0, 3):
-        block = np.ascontiguousarray(image[:, :, start : start + 3], dtype=np.float32)
-        offset = np.minimum(block.min(axis=(0, 1)), 0.0).astype(np.float32)
-        shifted = np.ascontiguousarray(block - offset, dtype=np.float32)
-        if guided:
-            restored = np.asarray(
-                denoiser(mi.TensorXf(shifted), albedo_tensor, normal_tensor, to_sensor),
-                dtype=np.float32,
-            )
-        else:
-            restored = np.asarray(denoiser(mi.TensorXf(shifted)), dtype=np.float32)
-        denoised[:, :, start : start + 3] = restored + offset
+    block = denoised[:, :, :3]
+    offset = np.minimum(block.min(axis=(0, 1)), 0.0).astype(np.float32)
+    shifted = mi.TensorXf(np.ascontiguousarray(block - offset, dtype=np.float32))
+    restored = denoiser(shifted, albedo_tensor, normal_tensor, to_sensor) if guided else denoiser(shifted)
+    block[:] = np.asarray(restored, dtype=np.float32) + offset
     if not np.isfinite(denoised).all():
         raise MitsubaStepError("reason=stokes_nonfinite")
     return denoised
