@@ -237,7 +237,14 @@ def main():
         "--polarizing-camouflage", action="store_true", help="replay the paired counter-color T variants"
     )
     parser.add_argument("--diagnostics", action="store_true", help="use the reserved Phase 3 replay split")
+    parser.add_argument("--directional", action="store_true")
+    parser.add_argument("--material", action="append")
+    parser.add_argument("--dev-count", type=int, choices=(8, 32), default=8)
     args = parser.parse_args()
+    if args.directional:
+        from directional_screen import screen
+
+        return screen(args, SensorReplay, geometry_range)
     if args.diagnostics and any(args.output.glob("*-seed*")):
         parser.error("use a fresh output directory for diagnostics")
     args.output.mkdir(parents=True, exist_ok=True)

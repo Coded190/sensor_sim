@@ -115,7 +115,9 @@ class MitsubaWrist:
         install_tee_mesh(self.rgb_scene_fast, obj, tee_bsdf)
         room_path = placement_path(scene)
         if room_path.is_file():
-            outline = goal_outline(json.loads(room_path.read_text(encoding="utf-8")), tee)
+            authored = json.loads(room_path.read_text(encoding="utf-8"))
+            self.authored = authored
+            outline = goal_outline(authored, tee)
             if outline is not None:
                 points = outline["vertices"]
                 faces = np.asarray(outline["faces"], dtype=np.int32)
@@ -205,6 +207,10 @@ class MitsubaWrist:
             raise RuntimeError("reason=wrist_closed")
         snapshot = packet["mitsuba_snapshot"]
         payload = {key: snapshot[key] for key in ("wrist_camera", "link_matrices", "t_matrix")}
+        if packet.get("episode_start") is not None:
+            from sensor_sim.scenes.goal_outline import goal_transform
+
+            payload["goal_transform"] = goal_transform(self.authored, packet["goal"], packet["goal_yaw"])
         if offset is not None:
             shift = np.asarray(offset, dtype=np.float64).reshape(3)
             camera_pose = payload["wrist_camera"]
@@ -253,14 +259,7 @@ class MitsubaWrist:
         if self.stereo_shared_film and self._last_rgb_snapshot.get(id(rgb_scene)) == snap_id and offset is not None:
             # Same snapshot, only the eye moved: rebind the camera without a full mesh update.
             with span("apply_snapshot"):
-                self.apply(
-                    rgb_scene,
-                    {
-                        "wrist_camera": payload["wrist_camera"],
-                        "link_matrices": payload["link_matrices"],
-                        "t_matrix": payload["t_matrix"],
-                    },
-                )
+                self.apply(rgb_scene, payload)
             event_line("stereo_shared_film", snapshot_id=snap_id, eye=eye)
         else:
             with span("apply_snapshot"):

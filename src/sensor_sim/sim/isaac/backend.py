@@ -130,9 +130,12 @@ class IsaacFrankaEnv:
         start_jitter_yaw_rad: float = 0.0,
         hand_jitter_xyz_m: float = 0.0,
         hand_jitter_yaw_rad: float = 0.0,
+        directional: bool = False,
     ) -> None:
         self.start_jitter_xy_m = float(start_jitter_xy_m)
         self.start_jitter_yaw_rad = float(start_jitter_yaw_rad)
+        self.directional = directional
+        self.episode_start = None
         self.hand_jitter_xyz_m = float(hand_jitter_xyz_m)
         self.hand_jitter_yaw_rad = float(hand_jitter_yaw_rad)
         self.goal = np.asarray(goal, dtype=np.float64)
@@ -349,6 +352,7 @@ class IsaacFrankaEnv:
                 vt=Vt,
             )
             mesh = UsdGeom.Mesh.Get(stage, path)
+            self.goal_points = mesh.GetPointsAttr()
             mesh.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
             mesh.CreateDisplayColorAttr([Gf.Vec3f(*GOAL_OUTLINE_COLOR)])
         vertices = np.asarray(self.tee["vertices"], dtype=np.float64)
@@ -358,6 +362,12 @@ class IsaacFrankaEnv:
         # corners swinging with the yaw jitter (35 mm reach x 0.17 rad = 6 mm).
         margin = SUPPORT_MARGIN_M + (self.start_jitter_xy_m + 0.01 if self.start_jitter_xy_m > 0.0 else 0.0)
         box = support_under_tee(vertices, self.t_position, self.t_yaw, margin, goal=self.goal, goal_yaw=self.goal_yaw)
+        if self.directional:
+            from sensor_sim.sim.directional import HIGH, LOW
+
+            box["min_xy"], box["max_xy"] = LOW, HIGH
+            box["center"][:2] = (LOW + HIGH) / 2
+            box["size"][:2] = HIGH - LOW
         base_xy = self.base[:2, 3]
         if not support_clears_base(box, base_xy):
             raise ClosedLoopError(f"reason=support_hits_base center={box['center'].tolist()} base={base_xy.tolist()}")
@@ -640,6 +650,7 @@ class IsaacFrankaEnv:
             "pose_history": np.stack(history),
             "t_position": self.t_position.copy(),
             "t_yaw": float(self.t_yaw),
+            **({"episode_start": self.episode_start} if self.directional else {}),
             "goal": self.goal.copy(),
             "goal_yaw": float(self.goal_yaw),
             "gripper_open": bool(self.gripper > 0.5),
@@ -669,7 +680,21 @@ class IsaacFrankaEnv:
         start, yaw = jittered_start(
             seed, self._spawn_t0, self._t_yaw0, self.start_jitter_xy_m, self.start_jitter_yaw_rad
         )
-        if self.start_jitter_xy_m > 0.0 or self.start_jitter_yaw_rad > 0.0:
+        chosen = None
+        if self.directional:
+            from sensor_sim.scenes.goal_outline import goal_outline
+            from sensor_sim.sim.directional import sample
+
+            chosen = sample(seed, self.model, self._joints0, self.base)
+            self.goal, self.goal_yaw = np.array(chosen.goal), chosen.goal_yaw
+            start, yaw = np.array(chosen.t), chosen.yaw
+            start[2] = self._spawn_t0[2]
+            outline = goal_outline(
+                dict(goal_position_m=self.goal, goal_yaw_rad=self.goal_yaw, goal_outline_surface_z_m=0.002289), self.tee
+            )
+            assert outline is not None
+            self.goal_points.Set(outline["vertices"].tolist())
+        if chosen or self.start_jitter_xy_m > 0.0 or self.start_jitter_yaw_rad > 0.0:
             state = [*start.tolist(), *_yaw_quat_wxyz(yaw), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
             self._tee.write_root_state_to_sim(
                 self._torch.tensor(state, device=self._tee.device, dtype=self._torch.float32).view(1, 13)
@@ -694,14 +719,22 @@ class IsaacFrankaEnv:
         )
         self._contacted = False
         self._seat_robot_base()
-        self._start_joints = jittered_joints(
-            self.model, self._joints0, self.base, seed, self.hand_jitter_xyz_m, self.hand_jitter_yaw_rad
+        self._start_joints = (
+            np.array(chosen.joints)
+            if chosen
+            else jittered_joints(
+                self.model, self._joints0, self.base, seed, self.hand_jitter_xyz_m, self.hand_jitter_yaw_rad
+            )
         )
         self._write_joints(self._start_joints, self._gripper0)
         self._settle_spawn()
         self.hand = hand_pose(self.model, self.joints, self.base)
         self.poses = [self.hand.copy()]
         self._read_t()
+        if chosen:
+            from sensor_sim.sim.directional import settled
+
+            self.episode_start = settled(self, chosen)
         return self.packet()
 
     def _read_t(self) -> None:
@@ -922,6 +955,7 @@ class IsaacFrankaEnv:
             raise ClosedLoopError("reason=isaac_unavailable")
         robot = self._robot.data
         return {
+            **({"episode_start": self.episode_start} if self.directional else {}),
             "backend": "isaac",
             "physics_step": self.physics_step,
             "robot_root": robot.root_state_w.detach().cpu().numpy().copy(),
@@ -941,6 +975,8 @@ class IsaacFrankaEnv:
         """Write back public PhysX state. PhysX solver caches are outside the snapshot."""
         if self._sim is None or self._robot is None or self._tee is None:
             raise ClosedLoopError("reason=isaac_unavailable")
+        if state.get("episode_start") != self.episode_start:
+            raise ValueError("reason=episode_start_mismatch")
         if state.get("backend") != "isaac":
             raise ValueError("expected an Isaac physics snapshot")
         robot = self._robot

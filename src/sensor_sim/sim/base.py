@@ -69,6 +69,7 @@ def room_pose(room: dict) -> dict:
     from sensor_sim.robots.franka.placement import base_matrix
 
     return {
+        "directional": bool(room.get("directional")),
         "goal": np.asarray(room["goal_position_m"], dtype=np.float64),
         "base": base_matrix(room["base_position_m"], float(room["base_yaw_rad"])),
         "joints": np.asarray(room["joints_rad"], dtype=np.float64),

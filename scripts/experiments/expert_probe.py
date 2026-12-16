@@ -28,7 +28,15 @@ def main() -> None:
     parser.add_argument("--jitter-yaw", type=float, default=0.17)
     parser.add_argument("--config", type=Path, help="take the task and collect settings from this config instead")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument(
+        "--controls", type=Path, help="Use the first 16 expert starts as an action library on the next 16"
+    )
     args = parser.parse_args()
+    library = []
+    if args.controls:
+        library = json.loads(args.controls.read_text())["episodes"][:16]
+        if args.seed != 20016 or args.episodes != 32 or [r["seed"] for r in library] != list(range(20000, 20016)):
+            parser.error("expected two controls on development starts 20016 through 20031")
 
     from sensor_sim.config import load_config
     from sensor_sim.envs.closed_loop import clip_policy_action
@@ -50,14 +58,23 @@ def main() -> None:
     episodes = []
     try:
         for episode in range(args.episodes):
-            seed = args.seed + episode
+            seed = args.seed + (episode % 16 if library else episode)
             started = time.perf_counter()
             packet = env.reset(seed)
+            reference = None
+            if library:
+                reference = (
+                    library[0]
+                    if episode < 16
+                    else min(library, key=lambda r: np.linalg.norm(packet["state"] - r["trace"][0]["state"]))
+                )
             rows = []
             disturb = approach_shoves(config, seed)
             for step in range(args.steps):
                 label = clip_policy_action(task.expert_action(packet))
                 action = label if disturb is None else clip_policy_action(disturb(step, packet, label))
+                if reference:
+                    action = np.asarray(reference["trace"][step]["action"])
                 nxt = env.step(action)
                 pose = env.predicate_pose()
                 rows.append(
@@ -80,6 +97,8 @@ def main() -> None:
             pose = env.predicate_pose()
             record = {
                 "seed": seed,
+                "start": packet.get("episode_start"),
+                "source": reference["seed"] if reference else None,
                 "success": int(task.success(pose)),
                 "completion_step": completion_step(rows, task, pose),
                 "t_start": rows[0]["t_position"],

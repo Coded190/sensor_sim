@@ -36,6 +36,7 @@ class RobotConfig:
 @dataclass(frozen=True)
 class TaskConfig:
     type: str = "place_t"
+    sampler: str = ""
     # Seeded per-episode jitter of the T start: uniform +-xy per axis and +-yaw.
     start_jitter_xy_m: float = 0.0
     start_jitter_yaw_rad: float = 0.0

@@ -61,6 +61,15 @@ def scene_provenance(config: ExperimentConfig, scene: str) -> dict:
         "challenge_model": _file_digest(Path(__file__).with_name("challenges.py")),
         "files": files,
     }
+    if config.task.sampler:
+        from sensor_sim.sim import directional
+
+        scene_fields["sampler"] = {
+            "splits": directional.SPLITS,
+            "implementation": _file_digest(Path(directional.__file__)),
+        }
+    else:
+        scene_fields["task"].pop("sampler", None)
     model = visionsim_root() / "visionsim/emulate/dvs/v2e/emulator.py"
     sensor_fields = {
         "layout": LAYOUT_VERSION,

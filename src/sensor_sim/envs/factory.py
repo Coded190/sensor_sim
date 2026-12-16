@@ -19,6 +19,24 @@ def make_env(config: ExperimentConfig, scene: str, *, backend: str | None = None
     room["start_jitter_yaw_rad"] = float(config.task.start_jitter_yaw_rad)
     room["hand_jitter_xyz_m"] = float(config.task.hand_jitter_xyz_m)
     room["hand_jitter_yaw_rad"] = float(config.task.hand_jitter_yaw_rad)
+    if config.task.sampler:
+        from sensor_sim.paths import data_root
+        from sensor_sim.scenes.bundle import bundle_meshes
+        from sensor_sim.sim.base import room_pose
+        from sensor_sim.sim.directional import VERSION, validate_support
+
+        if (
+            scene != "kitchen1"
+            or config.task.sampler != VERSION
+            or any(
+                room[key]
+                for key in ("start_jitter_xy_m", "start_jitter_yaw_rad", "hand_jitter_xyz_m", "hand_jitter_yaw_rad")
+            )
+            or config.task.start_view
+        ):
+            raise ValueError("reason=invalid_sampler_settings")
+        validate_support(bundle_meshes(data_root(), scene), room_pose(room)["base"])
+        room["directional"] = True
     if config.task.start_view:
         from sensor_sim.robots.franka.control import panda_model
         from sensor_sim.robots.franka.placement import base_matrix

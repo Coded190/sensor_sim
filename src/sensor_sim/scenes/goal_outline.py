@@ -72,3 +72,13 @@ def goal_outline(room: dict, tee: dict) -> dict | None:
         j = (i + 1) % count
         triangles.extend(([i, i + count, j + count], [i, j + count, j]))
     return {"vertices": points, "faces": triangles}
+
+
+def goal_transform(room, goal, yaw):
+    """Rigid transform of the authored tabletop marking into this trial."""
+    angle = yaw - room["goal_yaw_rad"]
+    c, s = np.cos(angle), np.sin(angle)
+    out = np.eye(4)
+    out[:2, :2] = [[c, -s], [s, c]]
+    out[:2, 3] = np.asarray(goal)[:2] - out[:2, :2] @ np.asarray(room["goal_position_m"])[:2]
+    return out

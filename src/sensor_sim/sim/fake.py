@@ -69,9 +69,12 @@ class FakeFrankaEnv:
         start_jitter_yaw_rad: float = 0.0,
         hand_jitter_xyz_m: float = 0.0,
         hand_jitter_yaw_rad: float = 0.0,
+        directional: bool = False,
     ) -> None:
         self.start_jitter_xy_m = float(start_jitter_xy_m)
         self.start_jitter_yaw_rad = float(start_jitter_yaw_rad)
+        self.directional = directional
+        self.episode_start = None
         self.hand_jitter_xyz_m = float(hand_jitter_xyz_m)
         self.hand_jitter_yaw_rad = float(hand_jitter_yaw_rad)
         self.goal = np.zeros(3, dtype=np.float64) if goal is None else np.asarray(goal, dtype=np.float64)
@@ -105,6 +108,15 @@ class FakeFrankaEnv:
         self.t_position, self.t_yaw = jittered_start(
             self.seed, self.t_position, 0.0, self.start_jitter_xy_m, self.start_jitter_yaw_rad
         )
+        if self.directional:
+            from sensor_sim.sim.directional import sample, settled
+
+            s = sample(seed, self.model, self._joints0, self.base)
+            self.goal, self.goal_yaw = np.array(s.goal), s.goal_yaw
+            self.t_position, self.t_yaw = np.array(s.t), s.yaw
+            self.joints = np.array(s.joints)
+            self.hand = hand_pose(self.model, self.joints, self.base)
+            self.episode_start = settled(self, s)
         self.poses = [self.hand.copy()]
         self.park_offset_m = float(DEFAULT_PARK_OFFSET_M)
         self._force_peak_n = {"tee": 0.0, "fingers": 0.0}
@@ -130,6 +142,7 @@ class FakeFrankaEnv:
             "pose_history": np.stack(history),
             "t_position": self.t_position.copy(),
             "t_yaw": float(self.t_yaw),
+            **({"episode_start": self.episode_start} if self.directional else {}),
             "goal": self.goal.copy(),
             "goal_yaw": float(self.goal_yaw),
             "gripper_open": bool(self.gripper > 0.5),
@@ -196,6 +209,7 @@ class FakeFrankaEnv:
 
     def get_state(self) -> dict:
         return {
+            **({"episode_start": self.episode_start} if self.directional else {}),
             "backend": "fake",
             "seed": self.seed,
             "physics_step": self.physics_step,
@@ -209,6 +223,8 @@ class FakeFrankaEnv:
         }
 
     def set_state(self, state: dict) -> None:
+        if state.get("episode_start") != self.episode_start:
+            raise ValueError("reason=episode_start_mismatch")
         if state.get("backend") != "fake":
             raise ValueError("expected a fake physics snapshot")
         self.seed = state["seed"]

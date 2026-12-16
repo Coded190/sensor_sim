@@ -284,6 +284,18 @@ def apply_snapshot(scene: dict, snapshot: dict) -> dict:
 
     try:
         require_variant()
+        if "goal_transform" in snapshot:
+            if "grp_goal" not in scene:
+                if id(scene) in _BOUND:
+                    raise MitsubaStepError("reason=stale_goal_scene")
+                scene["grp_goal"] = {"type": "shapegroup", "mesh": scene.pop("goal_outline")}
+            scene["goal_outline"] = {
+                "type": "instance",
+                "shapegroup": {"type": "ref", "id": "grp_goal"},
+                "to_world": mi.ScalarTransform4f(snapshot["goal_transform"]),
+            }
+        elif "grp_goal" in scene:
+            raise MitsubaStepError("reason=missing_dynamic_goal")
         wrist = snapshot["wrist_camera"]
         scene["sensor"] = {
             "type": "perspective",
@@ -797,6 +809,8 @@ def _push_pose(scene: dict, snapshot: dict) -> None:
     if bound is None:
         return
     params = bound[1]
+    if "goal_transform" in snapshot:
+        params["goal_outline.to_world"] = mi.Transform4f(snapshot["goal_transform"])
     wrist = snapshot["wrist_camera"]
     params["sensor.to_world"] = mi.Transform4f.look_at(
         origin=list(wrist["origin_m"]),

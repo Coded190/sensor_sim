@@ -57,6 +57,10 @@ EVAL_MODES = ("stream", "sync")
 
 
 def eval_seed(config: ExperimentConfig, episode: int) -> int:
+    if config.task.sampler:
+        from sensor_sim.sim.directional import split_seed
+
+        return split_seed("eval", episode)
     return int(config.seed) + EVAL_SEED_OFFSET + int(episode)
 
 
@@ -231,7 +235,7 @@ def _evaluate(
     set_timeline(timeline)
     for episode in range(int(config.eval.episodes)):
         seed = eval_seed(config, episode)
-        env.reset(seed)
+        initial = env.reset(seed)
         policy.reset(seed)
         session.begin_episode(seed)
         stream = SensorStream(session, versions=("fast", "physical"))
@@ -379,6 +383,7 @@ def _evaluate(
         scores.append(
             {
                 "episode": episode,
+                **({"start": initial["episode_start"]} if config.task.sampler else {}),
                 "seed": seed,
                 "eval_mode": mode,
                 "sync_snapshots": sync_snapshots,
@@ -464,7 +469,7 @@ def _evaluate(
         "stream": "same_step_sync" if sync else "continuous_same_snapshot",
         "eval_mode": mode,
         "steps": int(config.eval.steps),
-        "eval_seed_offset": EVAL_SEED_OFFSET,
+        "eval_seed_offset": eval_seed(config, 0) - int(config.seed),
     }
     destination = run.eval_file(source_scene, trained, condition, kind, config.eval_key)
     write_json(destination, record)

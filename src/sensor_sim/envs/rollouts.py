@@ -161,6 +161,10 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
         if len(kept_images) == wanted:
             break
         seed = config.seed + attempt
+        if config.task.sampler:
+            from sensor_sim.sim.directional import split_seed
+
+            seed = split_seed("probe_test" if config.collect.split == "heldout" else "train_pool", attempt)
         saved = partial_demos.load(attempt)
         if saved is not None:
             entry, rows, images = saved
@@ -191,6 +195,7 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
         episode = len(kept_images) if keep else None
         summary.append(
             {
+                **({"start": env.episode_start} if config.task.sampler else {}),
                 "attempt": attempt,
                 "seed": seed,
                 "episode": episode,

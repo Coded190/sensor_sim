@@ -251,7 +251,7 @@ def top_view(episode: dict, step: int) -> Image.Image:
 
 
 class Replay:
-    """Renders recorded joint angles and T poses from a fixed camera beside the counter."""
+    """Renders recorded joint angles and T poses from the fixed kitchen1 review camera."""
 
     def __init__(self, challenge: str, spp: int) -> None:
         from sensor_sim.robots.franka.control import panda_model
@@ -276,19 +276,22 @@ class Replay:
         pose = mitsuba_snapshot(
             self.model, episode["state"][step][:7], self.base, episode["t_m"][step], float(episode["t_yaw_rad"][step])
         )
-        middle = (episode["t_m"][0] + episode["goal_m"]) / 2 + [0, 0, 0.03]
-        along = episode["goal_m"][:2] - episode["t_m"][0][:2]
-        along = along / np.linalg.norm(along)
-        across = np.array([along[1], -along[0]])
-        origin = middle + [*(0.42 * across + 0.22 * along), 0.30]
+        # World-space pose of the right view selected from the kitchen1 contact sheet.
         pose["wrist_camera"] = {
             **pose["wrist_camera"],
-            "origin_m": origin.tolist(),
-            "target_m": middle.tolist(),
+            "origin_m": [-3.1401567719708177, 0.5544859665789129, 0.5582886381826637],
+            "target_m": [-2.3347822427749634, 0.18520034849643707, 0.15828863818266364],
             "up": [0.0, 0.0, 1.0],
-            "fov_deg": 42.0,
+            "fov_deg": 65.0,
         }
-        packet = {"mitsuba_snapshot": pose, "snapshot_id": f"replay-{step}", "physics_step": step}
+        packet = {
+            "episode_start": True,
+            "goal": episode["goal_m"],
+            "goal_yaw": episode["goal_yaw_rad"],
+            "mitsuba_snapshot": pose,
+            "snapshot_id": f"replay-{step}",
+            "physics_step": step,
+        }
         rgb = self.camera(packet, "rgb", spp=self.spp)["rgb"]
         if not self.white:
             self.white = max(float(np.percentile(rgb, 97)), 1e-6)
@@ -328,6 +331,7 @@ class SensorReplay:
 
         self.model = panda_model()
         self.base = np.asarray(room_pose(dict(load_placement(SCENE)))["base"], dtype=np.float64)
+        self.dynamic_goal = bool(config.task.sampler)
         self.session = make_sensor_session(config, SCENE)
 
     def close(self) -> None:
@@ -342,6 +346,11 @@ class SensorReplay:
         now = step * CONTROL_TICKS
         ticks = range(now - CONTROL_TICKS + 1, now + 1) if step else [0] * 4
         return {
+            **(
+                {"episode_start": True, "goal": episode["goal_m"], "goal_yaw": episode["goal_yaw_rad"]}
+                if self.dynamic_goal
+                else {}
+            ),
             "snapshot_id": f"replay-{step}",
             "physics_step": now,
             "time_s": now * PHYSICS_DT,
