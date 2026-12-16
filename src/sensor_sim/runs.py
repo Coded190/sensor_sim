@@ -5,6 +5,7 @@
   config.yaml                  resolved experiment config of the first command
   episodes/<scene>/            transitions.json + observations.npz (both sensor stacks)
   episodes_heldout/<scene>/    the same files for demos that no policy trains on (optional)
+  probe-validation/<scene>/    independent validation episodes for the directional pose probe
   collect_partial/             finished demos of a collect that has not ended; deleted at its end
   checkpoints/<scene>/<version>/<condition>/<policy>/seed<k>/
     final/                     config.json, model.pt, stats.json, metrics.json, run.json,
@@ -36,6 +37,9 @@ class RunLayout:
 
     def heldout(self, scene: str) -> Path:
         return self.root / "episodes_heldout" / scene
+
+    def probe_validation(self, scene: str) -> Path:
+        return self.root / "probe-validation" / scene
 
     def checkpoint(self, scene: str, version: str, condition: str, policy: str, seed: int | str) -> Path:
         return self.root / "checkpoints" / scene / version / condition / policy / f"seed{seed}"

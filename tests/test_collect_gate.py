@@ -138,3 +138,24 @@ def test_attempts_made_with_other_settings_are_not_reused(tmp_path):
 
     assert folder() == folder("collect.episodes=7")
     assert len({folder(), folder("collect.steps=9"), folder("sensors.challenge=camouflage"), folder("seed=5")}) == 4
+
+
+def test_directional_probe_partitions(tmp_path, monkeypatch):
+    monkeypatch.setattr(rollouts, "collect_episode", _fake_episode)
+    monkeypatch.setattr(rollouts, "timing_actor", lambda config: None)
+    layout = RunLayout(tmp_path)
+    env = _Env()
+    env.episode_start = {}
+    base = ["sim.type=fake", "task.sampler=kitchen1-directional-v1", "collect.steps=4"]
+    for split, n, seed, path in (
+        ("probe_validation", 10, 23000, layout.probe_validation),
+        ("heldout", 20, 24000, layout.heldout),
+    ):
+        config = load_config(None, [*base, f"collect.split={split}", f"collect.episodes={n}"])
+        rollouts._collect(config, layout, "kitchen1", env, _Session())
+        rows = json.loads((path("kitchen1") / "transitions.json").read_text())
+        assert {r["seed"] for r in rows} == set(range(seed, seed + n))
+    assert not layout.episodes("kitchen1").exists()
+    for arg in ("collect.episodes=11", "collect.require_success=true", "task.sampler=other"):
+        with pytest.raises(ValueError, match="probe_validation"):
+            load_config(None, [*base, "collect.split=probe_validation", arg])

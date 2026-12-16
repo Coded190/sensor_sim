@@ -346,7 +346,12 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
             raise ConfigError(f"collect.{key} must contain distinct supported names")
     if config.eval.device not in ("cpu", "cuda"):
         raise ConfigError("eval.device must be cpu or cuda")
-    if config.collect.split not in {"train", "heldout"}:
+    if config.collect.split == "probe_validation":
+        if config.task.sampler != "kitchen1-directional-v1":
+            raise ConfigError("probe_validation requires kitchen1-directional-v1")
+        if config.collect.require_success or not 1 <= config.collect.episodes <= 10:
+            raise ConfigError("probe_validation requires 1 to 10 unfiltered episodes")
+    elif config.collect.split not in {"train", "heldout"}:
         raise ConfigError("collect.split must be train or heldout")
     if config.eval.version not in {"", "fast", "physical"}:
         raise ConfigError("eval.version must be empty, fast or physical")

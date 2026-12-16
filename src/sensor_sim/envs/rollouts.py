@@ -133,7 +133,9 @@ class PartialDemos:
 
 def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBackend, session: SensorSession) -> None:
     """Collect until ``collect.episodes`` episodes are kept; with ``require_success`` failures are dropped."""
-    folder = run.heldout(scene) if config.collect.split == "heldout" else run.episodes(scene)
+    folder = {"train": run.episodes, "heldout": run.heldout, "probe_validation": run.probe_validation}[
+        config.collect.split
+    ](scene)
     from sensor_sim.scenes.provenance import require_provenance, scene_provenance
 
     provenance = scene_provenance(config, scene)
@@ -164,7 +166,8 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
         if config.task.sampler:
             from sensor_sim.sim.directional import split_seed
 
-            seed = split_seed("probe_test" if config.collect.split == "heldout" else "train_pool", attempt)
+            split = {"train": "train_pool", "heldout": "probe_test", "probe_validation": "probe_validation"}
+            seed = split_seed(split[config.collect.split], attempt)
         saved = partial_demos.load(attempt)
         if saved is not None:
             entry, rows, images = saved

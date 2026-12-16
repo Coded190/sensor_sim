@@ -1,0 +1,120 @@
+"""Build and validate the Phase 2 dry run. No launch until optical qualification."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+from itertools import product
+from pathlib import Path
+
+import yaml
+
+from sensor_sim.config import load_config, to_dict
+from sensor_sim.envs.capture import capture_plan, streams
+from sensor_sim.runs import RunLayout
+from sensor_sim.sensors.base import ALL_SENSORS
+from sensor_sim.sim.directional import SPLITS, VERSION
+from sensor_sim.utils.files import write_json
+
+CONFIG = Path("configs/experiments/kitchen1-directional.yaml")
+
+
+def workload(spec, config=CONFIG):
+    cfg = load_config(config, spec["overrides"])
+    recipes = [(r["condition"], r["modality_dropout"]) for r in spec["recipes"]]
+    if (
+        spec["start_ids"] != {k: list(v) for k, v in SPLITS.items()}
+        or spec["training_seeds"] != [0, 1, 2]
+        or spec["materials"] != ["matched-matte", "polarizing-plastic"]
+        or spec["views"] != ["nominal", "oblique"]
+        or spec["capture"] != "full"
+        or recipes != [("s0_rgb", 0), ("stokes", 0), ("stokes", 0.3)]
+        or spec["replan_steps"] != 8
+        or spec["policy_px"] != 128
+        or spec["steps_per_episode"] != 125
+    ):
+        raise ValueError("study specification mismatch")
+    ids = [i for lo, hi in SPLITS.values() for i in range(lo, hi + 1)]
+    if len(set(ids)) != len(ids):
+        raise ValueError("overlapping starts")
+    if (
+        cfg.scenes != ("kitchen1",)
+        or cfg.task.sampler != VERSION
+        or not cfg.require_scene_provenance
+        or (cfg.policy.type, cfg.policy.version) != ("act", "physical")
+        or cfg.policy.options.get("dropout_rgb") is not False
+        or not cfg.policy.options.get("pretrained_stems")
+        or streams(("stokes",)) != ("rgb", "polarization")
+        or streams(("s0_rgb",)) != ("rgb",)
+        or streams(cfg.collect.conditions) != ALL_SENSORS
+        or cfg.collect.versions != ("fast", "physical")
+        or not cfg.collect.require_success
+        or cfg.collect.episodes != 50
+        or cfg.collect.steps != 125
+        or cfg.eval.steps != 125
+        or cfg.eval.mode != "sync"
+        or cfg.eval.episodes != 128
+        or (cfg.sensors.spp, cfg.sensors.film_px) != (32, 256)
+        or (cfg.recipe().steps, cfg.recipe().batch_size, cfg.recipe().lr) != (12500, 8, 0.0001)
+    ):
+        raise ValueError("recipe mismatch")
+    jobs = []
+    for material, view in product(spec["materials"], spec["views"]):
+        run = RunLayout(Path(material) / view)
+        for split, n in (("train", 50), ("probe_validation", 10), ("heldout", 20)):
+            args = [f"collect.split={split}", f"collect.episodes={n}"]
+            if split != "train":
+                args.append("collect.require_success=false")
+            c = load_config(config, [*spec["overrides"], *args])
+            jobs.append(dict(cell=str(run.root), stage="collect", collect=to_dict(c)["collect"]))
+        for seed, (condition, p) in product(spec["training_seeds"], recipes):
+            args = [f"train.seed={seed}", f"policy.condition={condition}", f"policy.options.modality_dropout={p}"]
+            c = load_config(config, [*spec["overrides"], *args])
+            key = ("kitchen1", "physical", condition, "act")
+            checkpoint = str(run.checkpoint(*key, c.checkpoint_key))
+            jobs.append(dict(stage="train", checkpoint=checkpoint, overrides=args))
+            for drop in [[], ["polarization"]] if condition == "stokes" else [[]]:
+                overrides = [*args, f"eval.drop_sensors={json.dumps(drop)}", f"eval.conditions=[{condition}]"]
+                e = load_config(config, [*spec["overrides"], *overrides])
+                jobs.append(
+                    dict(
+                        stage="eval",
+                        checkpoint=checkpoint,
+                        output=str(run.eval_file(*key, e.eval_key)),
+                        overrides=overrides,
+                    )
+                )
+    if (
+        len({j["output"] for j in jobs if j["stage"] == "eval"}) != 60
+        or len({j["checkpoint"] for j in jobs if j["stage"] == "train"}) != 36
+    ):
+        raise ValueError("job collision")
+    return dict(
+        status="blocked-unqualified-optics",
+        config=to_dict(cfg),
+        capture=capture_plan(cfg),
+        splits=SPLITS,
+        jobs=jobs,
+        config_sha256=hashlib.sha256(config.read_bytes()).hexdigest(),
+    )
+
+
+def prepare(defaults, folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / "workload.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        raw = defaults.read_bytes()
+        plan = workload(yaml.safe_load(raw))
+        plan["defaults_sha256"] = hashlib.sha256(raw).hexdigest()
+        path = folder / "dry-run.json"
+        if path.exists() and json.loads(path.read_text()) != json.loads(json.dumps(plan)):
+            raise ValueError("workload drift")
+        write_json(path, plan, indent=2)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("defaults", type=Path)
+    parser.add_argument("folder", type=Path)
+    args = parser.parse_args()
+    prepare(args.defaults, args.folder)

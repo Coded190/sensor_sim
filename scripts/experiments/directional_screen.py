@@ -20,6 +20,8 @@ MATERIALS = {
     "plastic": (0.55, 0.2, 1.5),
     "rough": (0.58, 0.5, 1.4),
     "film": (0.55, 0, 0),
+    "white": (0.98, 0, 0),
+    "whiteplastic": (0.98, 0.45, 1.4),
     "low": (0.54, 0.35, 1.3),
 }
 
@@ -36,7 +38,10 @@ def configure(wrist, material):
         def diffuse(v):
             return {"type": "diffuse", "reflectance": {"type": "rgb", "value": [v] * 3}}
 
-        scene["group_mesh_25_room"]["mesh"]["bsdf"] = {"type": "twosided", "bsdf": diffuse(0.55)}
+        scene["group_mesh_25_room"]["mesh"]["bsdf"] = {
+            "type": "twosided",
+            "bsdf": diffuse(0.98 if material.startswith("white") else 0.55),
+        }
         scene["grp_dyn_t_stem"]["mesh"]["bsdf"] = (
             override_bsdf(diffuse(value), {"bsdf": "pplastic", "roughness": roughness, "ior": ior})
             if ior
