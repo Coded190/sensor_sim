@@ -208,3 +208,29 @@ def test_study_tables_pair_each_row_with_its_own_reference(tmp_path):
     assert seeds["itof"]["gain_by_training_seed"] == pytest.approx([0.1, -0.1])
     text = (run.report / "results.md").read_text()
     assert "| act | itof | physical | 2 | 2/6" in text and "+10, -10" in text
+
+
+@pytest.mark.parametrize(
+    "suffix,field,table", [("dropout0.3", {"modality_dropout": 0.3}, "dropout"), ("demos5", {"demos": 5}, "samples")]
+)
+def test_control_is_same_training_seed(tmp_path, suffix, field, table):
+    run = RunLayout(tmp_path)
+    _eval(run, "act", "itof", "physical", [0.8])
+    _study(run, "itof", "physical", "1", [0.2], train_seed=1)
+    _study(run, "itof", "physical", "1-" + suffix, [0.5], train_seed=1, **field)
+    write_results(load_config(None, ["scenes=[kitchen1]"]), run)
+    row = json.loads((run.report / "results.json").read_text())["studies"]["tables"][table][0]
+    assert row["coverage_change"] == pytest.approx(0.3)
+    assert row["train_seed"] == 1
+
+
+def test_room_and_challenge_labels(tmp_path):
+    run = RunLayout(tmp_path)
+    _eval(run, "act", "s0_rgb", "physical", [0.8])
+    _study(run, "s0_rgb", "physical", "0-room_diningroom-123456789012", [0.3])
+    _study(run, "s0_rgb", "physical", "0-in_light-transition", [0.5], challenge="light-transition")
+    write_results(load_config(None, ["scenes=[kitchen1]"]), run)
+    payload = json.loads((run.report / "results.json").read_text())["studies"]
+    assert payload["tables"]["room"][0]["target_room"] == "diningroom"
+    assert "light-transition" in (run.report / "results.md").read_text()
+    assert not payload["tables"]["cross"]

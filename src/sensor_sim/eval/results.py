@@ -127,6 +127,18 @@ def cell_result(
     episodes = record.get("episodes") or []
     if not episodes:
         return None
+    starts = [str(row.get("seed")) for row in episodes]
+    identified = any(start != "None" for start in starts)
+    if identified and ("None" in starts or len(set(starts)) != len(starts)):
+        raise ValueError(f"Missing or duplicate start in {scene}/{policy}/{version}/{condition}/seed{seed}")
+    provenance = record.get("provenance") or {}
+    source = (provenance.get("source") or {}).get("scene", {})
+    target = (provenance.get("target") or {}).get("scene", {})
+    study = record.get("study", {})
+    challenge = target.get("challenge") or study.get("challenge", "")
+    follow = _json(run.root / "follow-up.json")
+    if follow.get("material", {}).get("type") == "pplastic" and follow.get("provenance") == provenance.get("target"):
+        challenge = "polarizing-camouflage"
     successes = sum(int(episode["success"]) for episode in episodes)
     coverage = np.array([float(episode.get("coverage", np.nan)) for episode in episodes])
     low, high = wilson_interval(successes, len(episodes))
@@ -136,7 +148,21 @@ def cell_result(
         run.checkpoint(scene, version, condition, policy, seed if checkpoint is None else checkpoint) / "final"
     )
     metrics = summary["metrics"]
+    train_seed = int(str(seed).split("-")[0])
+    if record.get("sensor_version", version) != version and "-on_" not in str(seed):
+        raise ValueError(f"Unexpected sensor transfer for {seed}")
+    if (
+        study.get("train_seed", train_seed) != train_seed
+        or metrics.get("hyperparameters", {}).get("seed", train_seed) != train_seed
+    ):
+        raise ValueError(f"Training seed mismatch for {seed}")
     return {
+        "train_seed": train_seed,
+        "source_room": source.get("room", scene),
+        "target_room": target.get("room", str(seed).partition("-room_")[2].split("-")[0] or scene),
+        "scenario": challenge or "nominal",
+        "dataset_sha256": (metrics.get("dataset") or {}).get("sha256"),
+        "training_semantics": metrics.get("training_semantics", "legacy"),
         "policy": policy,
         "condition": condition,
         "version": version,
@@ -160,10 +186,11 @@ def cell_result(
         "train_seconds": metrics.get("train_seconds"),
         "parameters": metrics.get("parameters"),
         "sensitivity": ((metrics.get("probe") or {}).get("heldout") or {}).get("sensitivity"),
-        "coverage_by_seed": {
-            str(episode.get("seed", index)): float(value)
-            for index, (episode, value) in enumerate(zip(episodes, coverage, strict=True))
-        },
+        "source_sha256": (provenance.get("source") or {}).get("scene_sha256"),
+        "target_sha256": (provenance.get("target") or {}).get("scene_sha256"),
+        "split": metrics.get("split"),
+        "split_sha256": (metrics.get("split") or {}).get("sha256"),
+        "coverage_by_seed": {start: float(value) for start, value in zip(starts, coverage, strict=True) if identified},
     }
 
 
@@ -174,9 +201,27 @@ def found_cells(run: RunLayout, scene: str, seed: int) -> list[tuple[str, str, s
     return [(path.parts[-2], path.parts[-3], path.parts[-4]) for path in files]
 
 
-def paired(first: dict, second: dict) -> dict | None:
+def paired(first: dict, second: dict, *, intervention: str = "") -> dict | None:
     """Mean coverage of ``first`` minus ``second`` over the start poses both ran."""
-    seeds = sorted(set(first["coverage_by_seed"]) & set(second["coverage_by_seed"]))
+    if first["coverage_by_seed"].keys() != second["coverage_by_seed"].keys():
+        raise ValueError("Unpaired evaluation starts")
+    match = ["train_seed", "source_room", "source_sha256", "dataset_sha256", "training_semantics"]
+    if intervention not in ("room", "camouflage"):
+        match.extend(["target_room", "target_sha256", "scenario"])
+    if intervention == "samples" and first.get("split") and second.get("split"):
+        subset, full = first["split"], second["split"]
+        if (
+            subset["validation"] != full["validation"]
+            or not subset["training"]
+            or subset["training"] != full["training"][: len(subset["training"])]
+        ):
+            raise ValueError("Unmatched sample subset")
+    else:
+        match.append("split_sha256")
+    for key in match:
+        if first.get(key) != second.get(key):
+            raise ValueError(f"Unmatched {key} in comparison")
+    seeds = sorted(first["coverage_by_seed"])
     if not seeds:
         return None
     change = np.array([first["coverage_by_seed"][s] - second["coverage_by_seed"][s] for s in seeds])
@@ -226,6 +271,8 @@ def _change(row: dict) -> str:
 def markdown(scene: str, cells: list[dict], compared: dict, dataset: dict | None) -> str:
     lines = [
         f"# Results: {scene}",
+        "",
+        f"Training seed {cells[0]['train_seed']} · {cells[0]['scenario']} · {cells[0]['source_room']} → {cells[0]['target_room']}",
         "",
         "Success and coverage have 95 % intervals over the eval start poses. They do not include the spread",
         "between training seeds. Success needs 80 % coverage. Held-out error is the xy action error on demos",
