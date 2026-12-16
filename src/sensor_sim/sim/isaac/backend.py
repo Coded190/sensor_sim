@@ -131,10 +131,12 @@ class IsaacFrankaEnv:
         hand_jitter_xyz_m: float = 0.0,
         hand_jitter_yaw_rad: float = 0.0,
         directional: bool = False,
+        outline_width_m: float | None = None,
     ) -> None:
         self.start_jitter_xy_m = float(start_jitter_xy_m)
         self.start_jitter_yaw_rad = float(start_jitter_yaw_rad)
         self.directional = directional
+        self.outline_width_m = outline_width_m
         self.episode_start = None
         self.hand_jitter_xyz_m = float(hand_jitter_xyz_m)
         self.hand_jitter_yaw_rad = float(hand_jitter_yaw_rad)
@@ -690,7 +692,13 @@ class IsaacFrankaEnv:
             start, yaw = np.array(chosen.t), chosen.yaw
             start[2] = self._spawn_t0[2]
             outline = goal_outline(
-                dict(goal_position_m=self.goal, goal_yaw_rad=self.goal_yaw, goal_outline_surface_z_m=0.002289), self.tee
+                dict(
+                    goal_position_m=self.goal,
+                    goal_yaw_rad=self.goal_yaw,
+                    goal_outline_surface_z_m=0.002289,
+                    **({"outline_width_m": self.outline_width_m} if self.outline_width_m is not None else {}),
+                ),
+                self.tee,
             )
             assert outline is not None
             self.goal_points.Set(outline["vertices"].tolist())

@@ -19,10 +19,11 @@ from pathlib import Path
 import numpy as np
 
 from sensor_sim.errors import ClosedLoopError
+from sensor_sim.scenes.reduced import CELLS
 
 MATERIAL_CHALLENGES = ("matte", "glossy", "clear")
 PRELIMINARY_CHALLENGES = ("camouflage", "dim")
-CHALLENGES = (*PRELIMINARY_CHALLENGES, "light-transition", *MATERIAL_CHALLENGES)
+CHALLENGES = (*CELLS, *PRELIMINARY_CHALLENGES, "light-transition", *MATERIAL_CHALLENGES)
 DIM_FACTOR = 0.005
 DIM_MAX_E_PER_UNIT = 2000.0
 """Longest camera exposure in the dim room: about 3 electrons per film pixel from the counter (assumed)."""

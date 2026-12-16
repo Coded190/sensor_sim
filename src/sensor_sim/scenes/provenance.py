@@ -61,9 +61,17 @@ def scene_provenance(config: ExperimentConfig, scene: str) -> dict:
         "challenge_model": _file_digest(Path(__file__).with_name("challenges.py")),
         "files": files,
     }
+    if not config.task.development_starts:
+        scene_fields["task"].pop("development_starts", None)
     if config.task.sampler:
+        from sensor_sim.scenes.reduced import CELLS
         from sensor_sim.sim import directional
 
+        if config.sensors.challenge in CELLS:
+            scene_fields["raised"] = {
+                name: _file_digest(Path(__file__).with_name(name)) for name in ("reduced.py", "goal_outline.py")
+            }
+            sensor_sources += ("stream.py",)
         scene_fields["sampler"] = {
             "splits": directional.SPLITS,
             "implementation": _file_digest(Path(directional.__file__)),

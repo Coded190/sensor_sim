@@ -37,6 +37,10 @@ def make_env(config: ExperimentConfig, scene: str, *, backend: str | None = None
             raise ValueError("reason=invalid_sampler_settings")
         validate_support(bundle_meshes(data_root(), scene), room_pose(room)["base"])
         room["directional"] = True
+        from sensor_sim.scenes.reduced import CELLS, WIDTH
+
+        if config.sensors.challenge in CELLS:
+            room["outline_width_m"] = WIDTH
     if config.task.start_view:
         from sensor_sim.robots.franka.control import panda_model
         from sensor_sim.robots.franka.placement import base_matrix

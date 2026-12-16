@@ -1,0 +1,88 @@
+"""Development gate for the reduced-contrast push task, with the production sensor session."""
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+from directional_screen import capture, episode_data
+from kitchen1_screen import geometry_range
+from scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt
+from verify_run import SensorReplay
+
+from sensor_sim.config import load_config
+from sensor_sim.paths import data_root
+from sensor_sim.scenes.goal_outline import goal_outline
+from sensor_sim.scenes.layout import load_setup_tee
+from sensor_sim.scenes.placement import load_placement
+from sensor_sim.scenes.reduced import CELLS, WIDTH
+from sensor_sim.sensors.measurements import _fit_map
+from sensor_sim.sensors.policy_inputs import polarization_input
+
+
+def screen(trace, output):
+    records = json.loads(trace.read_text())["episodes"]
+    if [e["seed"] for e in records] != list(range(20000, 20032)):
+        raise ValueError("expected development traces")
+    tee = load_setup_tee(data_root(), "kitchen1")
+    room = load_placement("kitchen1")
+    with output.open("x") as out:
+        for cell in CELLS:
+            cfg = load_config(Path("configs/experiments/kitchen1-raised.yaml"), [f"sensors.challenge={cell}"])
+            renderer = SensorReplay(cfg)
+            try:
+                session = renderer.session
+                for e in records:
+                    seed = e["seed"]
+                    ep, spline, steps = episode_data(e)
+                    outline = goal_outline(
+                        dict(room, goal_position_m=e["goal"], goal_yaw_rad=e["goal_yaw"], outline_width_m=WIDTH), tee
+                    )
+                    for stage, step in enumerate(steps[:2]):
+                        p = renderer.packet(ep, spline, step)
+                        snap = session.view_packet(p)["mitsuba_snapshot"]
+                        cam = snap["wrist_camera"]
+                        session.begin_episode(seed)
+                        session.render.seed = seed
+                        m = session.measure_pair(p, versions=("physical",), sensors=("rgb", "polarization", "itof"))[
+                            "physical"
+                        ]
+                        images = m["policy"]["images"]
+                        raw = np.stack([m["polarization"]["stokes"][k] for k in ("s0", "s1", "s2")])
+                        if not np.isfinite(raw).all() or not np.array_equal(
+                            polarization_input(_fit_map(raw)), images["polarization"]
+                        ):
+                            raise ValueError("invalid Stokes reduction")
+                        rgb = np.moveaxis(images["rgb"], 0, -1)
+                        pol = np.moveaxis(images["polarization"][1:], 0, -1)
+                        repeat = capture(renderer, p, seed + 100000)[1]
+                        green = (rgb[:, :, 1] > 1.35 * np.maximum(rgb[:, :, 0], rgb[:, :, 2])) & (rgb[:, :, 1] > 0.1)
+                        goal = np.isfinite(
+                            geometry_range(cam, np.eye(4), outline["vertices"], outline["faces"], (128, 128))
+                        )
+                        mask = np.isfinite(
+                            geometry_range(cam, snap["t_matrix"], tee["vertices"], tee["faces"], (128, 128))
+                        )
+                        inside = binary_erosion(mask, iterations=2)
+                        ring = binary_dilation(mask, iterations=8) & ~binary_dilation(mask, iterations=2)
+                        a, b = [np.median(rgb[r], 0) for r in (inside, ring)]
+                        gap = np.linalg.norm(np.median(pol[inside], 0) - np.median(pol[ring], 0))
+                        noise = np.sqrt(np.mean((pol - repeat)[inside] ** 2) / 2)
+                        row = dict(
+                            cell=cell,
+                            seed=seed,
+                            stage=stage,
+                            goal_pixels=int(goal.sum()),
+                            goal_miss=int((distance_transform_edt(~green)[goal] > 1).sum()),
+                            inside=int(inside.sum()),
+                            contrast=float(np.linalg.norm(a - b) / np.linalg.norm(b)),
+                            gap=float(gap),
+                            noise=float(noise),
+                        )
+                        print(json.dumps(row, allow_nan=False), file=out, flush=True)
+            finally:
+                renderer.close()
+
+
+if __name__ == "__main__":
+    screen(Path(sys.argv[1]), Path(sys.argv[2]))

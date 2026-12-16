@@ -159,3 +159,34 @@ def test_directional_probe_partitions(tmp_path, monkeypatch):
     for arg in ("collect.episodes=11", "collect.require_success=true", "task.sampler=other"):
         with pytest.raises(ValueError, match="probe_validation"):
             load_config(None, [*base, "collect.split=probe_validation", arg])
+
+
+def test_frozen_trajectory_order_and_restart(tmp_path, monkeypatch):
+    env = _Env()
+    env.episode_start = {}
+    cfg = load_config(
+        "configs/experiments/kitchen1-raised.yaml", ["sim.type=fake", "collect.episodes=2", "collect.steps=4"]
+    )
+    monkeypatch.setattr(rollouts, "timing_actor", lambda config: None)
+    calls = []
+
+    def worker(env, *, seed, **kwargs):
+        calls.append(seed)
+        if len(calls) == 2:
+            raise RuntimeError("interrupt")
+        return _fake_episode(env, seed=seed, **kwargs)
+
+    monkeypatch.setattr(rollouts, "collect_episode", worker)
+
+    def run(seeds):
+        rollouts._collect(cfg, RunLayout(tmp_path), "kitchen1", env, _Session(), frozen_seeds=seeds)
+
+    for seeds in ((22000, 22000), (22000, 23000), (22000,)):
+        with pytest.raises(ValueError, match="invalid frozen split"):
+            run(seeds)
+    with pytest.raises(RuntimeError, match="interrupt"):
+        run((22004, 22002))
+    run((22004, 22002))
+    assert calls == [22004, 22002, 22002]
+    with np.load(tmp_path / "episodes/kitchen1/observations.npz") as frames:
+        assert frames["seed"].tolist() == [22004] * 4 + [22002] * 4

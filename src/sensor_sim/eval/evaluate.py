@@ -60,7 +60,10 @@ def eval_seed(config: ExperimentConfig, episode: int) -> int:
     if config.task.sampler:
         from sensor_sim.sim.directional import split_seed
 
-        return split_seed("eval", episode)
+        return split_seed(
+            "screen_dev" if config.task.development_starts else "eval",
+            episode + (16 if config.task.development_starts else 0),
+        )
     return int(config.seed) + EVAL_SEED_OFFSET + int(episode)
 
 

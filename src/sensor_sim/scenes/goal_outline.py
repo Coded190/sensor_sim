@@ -60,7 +60,7 @@ def goal_outline(room: dict, tee: dict) -> dict | None:
     )
     edges = np.roll(inner, -1, axis=0) - inner
     normals = np.column_stack([edges[:, 1], -edges[:, 0]]) / np.linalg.norm(edges, axis=1)[:, None]
-    outer = inner + OUTLINE_WIDTH_M * (normals + np.roll(normals, 1, axis=0))
+    outer = inner + room.get("outline_width_m", OUTLINE_WIDTH_M) * (normals + np.roll(normals, 1, axis=0))
     yaw = float(room["goal_yaw_rad"])
     cosine, sine = np.cos(yaw), np.sin(yaw)
     rotation = np.array([[cosine, -sine], [sine, cosine]])

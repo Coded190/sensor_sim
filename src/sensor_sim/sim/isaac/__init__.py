@@ -39,6 +39,7 @@ def build_isaac(scene: str, room: dict, robot: RobotSpec):
         meshes=bundle_meshes(data_root(), scene),
         tee=tee,
         goal_outline=goal_outline(room, tee),
+        outline_width_m=room.get("outline_width_m"),
         gripper=float(room.get("gripper_m", 0.0)) / 0.04,
     )
     try:

@@ -66,7 +66,10 @@ def collect_episode(
         else:
             pair = session.measure_pair(packet, versions=versions, sensors=sensors)
             for stack in versions:
-                require_same_view(pair[stack], {"view": wrist_view(packet)})
+                require_same_view(
+                    pair[stack],
+                    {"view": wrist_view(session.view_packet(packet) if isinstance(session, SensorSession) else packet)},
+                )
         if len(versions) == 2:
             require_same_view(pair["fast"], pair["physical"])
         import time

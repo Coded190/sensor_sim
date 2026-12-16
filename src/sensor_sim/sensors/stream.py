@@ -60,7 +60,7 @@ class SensorStream:
 
     def submit(self, packet: dict) -> None:
         """Freeze ``packet`` and either start it or replace the pending newest slot."""
-        frozen = freeze_packet(packet)
+        frozen = freeze_packet(self.session.view_packet(packet))
         if self._in_flight is None:
             self._start(frozen)
             return
@@ -427,6 +427,14 @@ class SensorSession:
         )
         return iter(readings)
 
+    def view_packet(self, packet):
+        if not getattr(self.render, "oblique", False):
+            return packet
+        from sensor_sim.scenes.reduced import oblique
+
+        snap = packet["mitsuba_snapshot"]
+        return dict(packet, mitsuba_snapshot=dict(snap, wrist_camera=oblique(snap["wrist_camera"])))
+
     def measure_pair(
         self,
         packet: dict,
@@ -439,6 +447,7 @@ class SensorSession:
         the episode and the physics step, or by the sensor's own history, so leaving out other sensors
         changes nothing. ``HISTORY_SENSORS`` must then be measured at every control step.
         """
+        packet = self.view_packet(packet)
         seconds: dict[str, float] = {}
         rendered: dict[str, dict] = {}
         for name, camera, spp, offset in grab_jobs(packet, spp=self.spp, versions=versions, sensors=sensors):

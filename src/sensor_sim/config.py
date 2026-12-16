@@ -37,6 +37,7 @@ class RobotConfig:
 class TaskConfig:
     type: str = "place_t"
     sampler: str = ""
+    development_starts: bool = False
     # Seeded per-episode jitter of the T start: uniform +-xy per axis and +-yaw.
     start_jitter_xy_m: float = 0.0
     start_jitter_yaw_rad: float = 0.0
@@ -310,8 +311,18 @@ def replace(config: ExperimentConfig, **changes: Any) -> ExperimentConfig:
 
 def _validate(config: ExperimentConfig) -> ExperimentConfig:
     from sensor_sim.scenes.challenges import CHALLENGES, EVAL_ONLY
+    from sensor_sim.scenes.reduced import CELLS
     from sensor_sim.sensors.base import SENSOR_NAMES
 
+    if config.task.development_starts and config.sensors.challenge not in CELLS:
+        raise ConfigError("development starts require a raised study cell")
+    if config.sensors.challenge in CELLS and (
+        config.task.sampler != "kitchen1-directional-v1"
+        or config.scenes != ("kitchen1",)
+        or config.eval.challenge
+        or config.eval.target_scene
+    ):
+        raise ConfigError("raised study requires directional Kitchen1 without transfer")
     for kind, names in (
         ("name", (config.name,)),
         ("scenes", config.scenes),

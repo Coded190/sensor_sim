@@ -1,0 +1,45 @@
+# Reduced contrast, with visible edges. Select the cell through sensors.challenge.
+name: kitchen1-raised
+seed: 0
+require_scene_provenance: true
+scenes: [kitchen1]
+
+sim:
+  type: isaac
+robot:
+  type: franka_panda
+task:
+  type: place_t
+  sampler: kitchen1-directional-v1
+sensors:
+  challenge: raised-plastic-nominal
+  room_colors: true
+  renderer: mitsuba
+  spp: 32
+  film_px: 256
+
+policy:
+  type: act
+  condition: all
+  version: physical
+  options:
+    pretrained_stems: true
+    dropout_rgb: false
+
+collect:
+  steps: 125
+  episodes: 50
+  require_success: true
+  max_attempts: 100
+  disturb_m: 0.0
+train:
+  steps: 12500
+  batch_size: 8
+  lr: 1.0e-4
+  save_every: 0
+  keep_last: 3
+eval:
+  episodes: 128
+  mode: sync
+  steps: 125
+  conditions: [s0_rgb, stokes]

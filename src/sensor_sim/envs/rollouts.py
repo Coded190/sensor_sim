@@ -131,7 +131,15 @@ class PartialDemos:
         shutil.rmtree(self.folder, ignore_errors=True)
 
 
-def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBackend, session: SensorSession) -> None:
+def _collect(
+    config: ExperimentConfig,
+    run: RunLayout,
+    scene: str,
+    env: PhysicsBackend,
+    session: SensorSession,
+    *,
+    frozen_seeds: tuple[int, ...] | None = None,
+) -> None:
     """Collect until ``collect.episodes`` episodes are kept; with ``require_success`` failures are dropped."""
     folder = {"train": run.episodes, "heldout": run.heldout, "probe_validation": run.probe_validation}[
         config.collect.split
@@ -156,6 +164,22 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
     require = bool(config.collect.require_success)
     attempts = int(config.collect.max_attempts) or 3 * wanted
     partial_demos = PartialDemos(config, run.root / "collect_partial" / folder.parent.name / scene, provenance)
+    if frozen_seeds is not None:
+        from sensor_sim.sim.directional import SPLITS
+
+        key = {"train": "train_pool", "heldout": "probe_test", "probe_validation": "probe_validation"}[
+            config.collect.split
+        ]
+        lo, hi = SPLITS["screen_dev" if config.task.development_starts else key]
+        if (
+            not config.task.sampler
+            or len(frozen_seeds) != wanted
+            or len(set(frozen_seeds)) != wanted
+            or any(not lo <= i <= hi for i in frozen_seeds)
+        ):
+            raise ValueError("invalid frozen split")
+        attempts = wanted
+        partial_demos.folder /= sha256(json.dumps(frozen_seeds).encode()).hexdigest()[:16]
     all_rows: list[dict] = []
     kept_images: list[dict] = []
     summary = []
@@ -167,10 +191,14 @@ def _collect(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsB
             from sensor_sim.sim.directional import split_seed
 
             split = {"train": "train_pool", "heldout": "probe_test", "probe_validation": "probe_validation"}
-            seed = split_seed(split[config.collect.split], attempt)
+            seed = split_seed("screen_dev" if config.task.development_starts else split[config.collect.split], attempt)
+        if frozen_seeds is not None:
+            seed = frozen_seeds[attempt]
         saved = partial_demos.load(attempt)
         if saved is not None:
             entry, rows, images = saved
+            if entry["seed"] != seed:
+                raise ClosedLoopError("reason=partial_seed_mismatch")
             summary.append(entry)
             if images is not None:
                 all_rows.extend(dict(row, episode=entry["episode"], seed=seed) for row in rows)

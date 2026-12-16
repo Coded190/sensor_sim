@@ -89,7 +89,10 @@ class MitsubaWrist:
         self.stereo_policy_res = bool(stereo_policy_res)
         self.stereo_shared_film = bool(stereo_shared_film)
         self.film_px = None if film_px is None else int(film_px)
+        from sensor_sim.scenes.reduced import CELLS, WIDTH, configure_raised
+
         require_challenge(challenge)
+        self.oblique = challenge in CELLS and challenge.endswith("-oblique")
         self.light_scale = light_transition if challenge == "light-transition" else None
         bundle = bundle_dir(data_root(), scene)
         self.scene = load_kitchen_scene(bundle, bundle / "geometry", [], room_colors=room_colors)
@@ -116,6 +119,8 @@ class MitsubaWrist:
         room_path = placement_path(scene)
         if room_path.is_file():
             authored = json.loads(room_path.read_text(encoding="utf-8"))
+            if challenge in CELLS:
+                authored["outline_width_m"] = WIDTH
             self.authored = authored
             outline = goal_outline(authored, tee)
             if outline is not None:
@@ -135,6 +140,8 @@ class MitsubaWrist:
                 }
                 for render_scene in (self.scene, self.rgb_scene, self.rgb_scene_right, self.rgb_scene_fast):
                     render_scene["goal_outline"] = marking
+        if challenge in CELLS:
+            configure_raised(self, challenge)
         if challenge == "dim":
             lighting = load_lighting(bundle.parent, room_colors)
             if lighting is None:
