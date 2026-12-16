@@ -235,7 +235,9 @@ def calibrate(scene: str, room_colors: bool = False) -> dict:
             },
         },
     }
-    lighting_path(scene, room_colors).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    (data_root() / "scenes" / scene / lighting_path(scene, room_colors).name).write_text(
+        json.dumps(record, indent=2) + "\n", encoding="utf-8"
+    )
     after = record["calibration"]["views"]["wrist"]["after"]
     event_line(
         "scene_light",

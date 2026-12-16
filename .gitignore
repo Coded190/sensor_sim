@@ -32,3 +32,7 @@ __pycache__/
 
 # Machine-specific Claude Code settings (paths on this host).
 .claude/settings.local.json
+
+# Local Blender snapshots and the per-room selection pointer.
+/data/scenes/*/.versions/
+/data/scenes/*/current

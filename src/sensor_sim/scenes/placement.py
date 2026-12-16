@@ -35,7 +35,9 @@ def load_placement(scene: str) -> dict:
 
 
 def write_placement(scene: str, record: dict) -> Path:
-    path = placement_path(scene)
+    from sensor_sim.paths import data_root
+
+    path = data_root() / "scenes" / scene / "placement.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     return path

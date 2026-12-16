@@ -8,12 +8,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-import numpy as np
-
 from sensor_sim.config import load_config
+from sensor_sim.paired import ROLES, summarize
+from sensor_sim.paired import validated as validated
 from sensor_sim.paths import data_root
 from sensor_sim.runs import RunLayout
 from sensor_sim.scenes.provenance import require_provenance, scene_provenance
+from sensor_sim.scenes.versions import resolved
 from sensor_sim.training.identity import check_act_checkpoint, trajectory_ids
 from sensor_sim.utils.files import write_json
 from sensor_sim.utils.jobs import driver_lock, run_logged
@@ -38,9 +39,11 @@ def prepare_assets(root, tee):
     if not assets.exists():
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             staged = Path(tmp) / "scene-data"
-            original = source / "scenes" / SCENE
+            original = resolved(source / "scenes" / SCENE)
             target = staged / "scenes" / SCENE
-            shutil.copytree(original, target, ignore=shutil.ignore_patterns("*.blend", "*.blend1"))
+            shutil.copytree(
+                original, target, ignore=shutil.ignore_patterns("*.blend", "*.blend1", ".versions", "current")
+            )
             shutil.copytree(source / "robots", staged / "robots")
             placement = read(target / "placement.json")
             support = placement["support_snap"]["t_position_m"]["mesh"]
@@ -59,15 +62,6 @@ def prepare_assets(root, tee):
     if colors[support] != {"albedo": reflectance["value"]} or read(room / "materials.json")["tee"] != tee:
         raise ValueError("The renderer's support and T materials differ from the optical pilot")
     return assets
-
-
-ROLES = {
-    ("s0_rgb", 0.0, False): "rgb",
-    ("stokes", 0.0, False): "polarization",
-    ("stokes", 0.3, False): "dropout",
-    ("stokes", 0.0, True): "polarization_removed",
-    ("stokes", 0.3, True): "dropout_polarization_removed",
-}
 
 
 def require_fields(path, actual, **fields):
@@ -191,96 +185,6 @@ def recover(root, destination):
         raise ValueError(f"Unexpected evaluations: {extra}")
     destination.mkdir(parents=True, exist_ok=False)
     summarize(results, destination / "paired-results.json")
-
-
-def validated(rows, label):
-    values = {}
-    for row in rows:
-        start = row.get("seed")
-        coverage = row.get("coverage")
-        if type(start) is not int or start in values or start not in range(10000, 10030):
-            raise ValueError(f"{label}: invalid or duplicate seed {start}")
-        if row.get("success") not in (0, 1) or not isinstance(coverage, (int, float)) or not 0 <= coverage <= 1:
-            raise ValueError(f"{label}: invalid success or coverage at {start}")
-        values[start] = (int(row["success"]), coverage)
-    if len(values) != 30:
-        raise ValueError(f"{label}: missing starts")
-    return values
-
-
-def summarize(results, destination):
-    if set(results) != {0, 1, 2}:
-        raise ValueError("Expected training seeds 0, 1, 2")
-    lines = [
-        "# Polarizing camouflage | ACT",
-        "",
-        "Paired differences in percentage points with within-seed 95% percentile intervals. 10,000 draws per seed. Recovery and regression counts refer to success.",
-        "",
-    ]
-    summaries = []
-    for seed, records in sorted(results.items()):
-        if set(records) != set(ROLES.values()):
-            raise ValueError(f"seed {seed}: mismatched roles {set(records) ^ set(ROLES.values())}")
-        series = {
-            key: validated(record["episodes"], f"{record.get('path', '')} {seed}/{key}")
-            for key, record in records.items()
-        }
-        starts = sorted(series["rgb"])
-        lines += [f"## Training seed {seed}", "", "| Role | Success | Coverage |", "|---|---|---|"]
-        for role, rows in series.items():
-            lines.append(
-                f"| {role} | {sum(v[0] for v in rows.values())}/30 | {100 * np.mean([v[1] for v in rows.values()]):.2f}% |"
-            )
-        lines += ["", "| Comparison | Success pp | Coverage pp | Recovered | Regressed |", "|---|---|---|---|---|"]
-        values = {key: np.array([rows[start] for start in starts]) for key, rows in series.items()}
-        boot = np.random.default_rng(seed).integers(len(starts), size=(10_000, len(starts)))
-        comparisons = {}
-        for key, left, right in (
-            ("polarization_gain", "rgb", "polarization"),
-            ("polarization_gain_with_dropout", "rgb", "dropout"),
-            ("dropout_gain_intact", "polarization", "dropout"),
-            ("dropout_gain_without_polarization", "polarization_removed", "dropout_polarization_removed"),
-        ):
-            delta = 100 * (values[right] - values[left])
-            intervals = np.quantile(delta[boot].mean(axis=1), (0.025, 0.975), axis=0)
-            comparisons[key] = {
-                metric: {"delta_pp": float(delta[:, i].mean()), "interval_95_pp": intervals[:, i].tolist()}
-                for i, metric in enumerate(("success", "coverage"))
-            }
-            changes = delta[:, 0]
-            up, down = int((changes > 0).sum()), int((changes < 0).sum())
-            comparisons[key].update(recoveries=up, regressions=down)
-            cells = [
-                f"{mean:+.2f} [{low:+.2f}, {high:+.2f}]"
-                for mean, (low, high) in zip(delta.mean(axis=0), intervals.T, strict=True)
-            ]
-            lines.append(f"| {key} | {cells[0]} | {cells[1]} | {up} | {down} |")
-        lines.append("")
-        summaries.append(
-            {
-                "bootstrap_rng_seed": seed,
-                "training_seed": seed,
-                "episode_starts": starts,
-                "successes": {key: int(rows[:, 0].sum()) for key, rows in values.items()},
-                "coverage_mean": {key: float(rows[:, 1].mean()) for key, rows in values.items()},
-                "comparisons": comparisons,
-            }
-        )
-    write_json(
-        destination,
-        {
-            "schema": 1,
-            "draws": 10000,
-            "interval": "within-seed paired percentile 95%",
-            "seeds": summaries,
-            "positive_success_gain_in_every_seed": {
-                key: all(row["comparisons"][key]["success"]["delta_pp"] > 0 for row in summaries)
-                for key in summaries[0]["comparisons"]
-            },
-        },
-        indent=2,
-    )
-    destination.with_suffix(".md").write_text("\n".join(lines))
 
 
 def main():

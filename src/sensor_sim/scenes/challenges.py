@@ -58,14 +58,16 @@ def surface_bsdf(scene: dict, shape_id: str, position: np.ndarray) -> dict:
         bsdf = bsdf["bsdf"]
     reflectance = bsdf.get("reflectance") or {}
     if bsdf.get("type") == "diffuse" and reflectance.get("type") == "bitmap":
-        color = _texture_color(Path(mesh["filename"]), Path(reflectance["filename"]), np.asarray(position))
+        color = _texture_color(
+            Path(mesh["filename"]), Path(reflectance["filename"]), np.asarray(position), node.get("to_world")
+        )
         return {"type": "diffuse", "reflectance": {"type": "rgb", "value": color}}
     if bsdf.get("type") != "diffuse" or reflectance.get("type") != "rgb":
         raise ClosedLoopError(f"reason=camouflage_needs_plain_diffuse shape={shape_id} bsdf={bsdf}")
     return {"type": "diffuse", "reflectance": dict(reflectance)}
 
 
-def _texture_color(ply: Path, image: Path, position: np.ndarray) -> list[float]:
+def _texture_color(ply: Path, image: Path, position: np.ndarray, transform=None) -> list[float]:
     """Mean linear color of an sRGB texture over the horizontal patch of a mesh around ``position``."""
     from PIL import Image
 
@@ -73,7 +75,11 @@ def _texture_color(ply: Path, image: Path, position: np.ndarray) -> list[float]:
 
     mesh = read_ply_mesh(ply)
     faces = np.array([[corner[0] for corner in face] for face in mesh["corners"]])
-    a, b, c = (mesh["vertices"][faces[:, i]] for i in range(3))
+    points = mesh["vertices"]
+    if transform is not None:
+        matrix = np.asarray(transform.matrix)
+        points = points @ matrix[:3, :3].T + matrix[:3, 3]
+    a, b, c = (points[faces[:, i]] for i in range(3))
     uv = mesh["texcoords"][faces]
     encoded = np.asarray(Image.open(image).convert("RGB"), dtype=np.float64) / 255.0
     linear = np.where(encoded <= 0.04045, encoded / 12.92, ((encoded + 0.055) / 1.055) ** 2.4)

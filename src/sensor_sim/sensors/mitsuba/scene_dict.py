@@ -274,12 +274,20 @@ def build_scene_dict(
         if instance.get("visible") is False:
             continue
         key = sanitize_id(instance["id"])
+        group = groups[instance["prototype_id"]]
+        if instance["id"] != instance["prototype_id"]:
+            # Keep per-instance colors and material overrides independent.
+            from copy import deepcopy
+
+            original = group
+            group = f"group_{key}_room"
+            scene[group] = deepcopy(scene[original])
         scene[key] = {
             "type": "instance",
             "to_world": mi.ScalarTransform4f(
                 np.asarray(usd_matrix_to_mitsuba(instance["world_transform"]), dtype=np.float64)
             ),
-            "shapegroup": {"type": "ref", "id": groups[instance["prototype_id"]]},
+            "shapegroup": {"type": "ref", "id": group},
         }
     if any("." in key for key in scene):
         raise UsdMitsubaError("reason=period_in_key")

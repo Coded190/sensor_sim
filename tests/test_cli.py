@@ -91,33 +91,101 @@ def test_isaac_environment_requires_configuration(monkeypatch, tmp_path):
 
 
 def test_publish_copies_only_finished_artifacts(monkeypatch, tmp_path):
-    from shutil import which
+    from sensor_sim.publication import verify
 
-    if which("rsync") is None:
-        pytest.skip("rsync is required to verify publish-run")
-    run = tmp_path / "run"
-    results = tmp_path / "results"
-    files = (
-        "run.json",
-        "config.yaml",
-        "report/charts/latency.png",
-        "checkpoints/kitchen1/physical/all/act/seed0/final/model.pt",
-        "checkpoints/kitchen1/physical/all/act/seed0/steps/00000001/model.pt",
-        "episodes/kitchen1/observations.npz",
-        "eval/kitchen1/result.json",
-        "frames/kitchen1/stokes.exr",
-    )
-    for name in files:
+    run, root = release_fixture(tmp_path)
+    monkeypatch.setenv("SENSOR_SIM_RESULTS_DIR", str(tmp_path))
+    assert cli._publish(run, "experiment", dry_run=True) == 0
+    assert not (root / "runs").exists()
+    for _ in range(2):
+        assert cli._publish(run, "experiment") == 0
+    files = verify(root / "runs/run")["files"]
+    assert len(files) == 12 and "report/charts/latency.png" in files
+    assert not any("steps" in name or "secret" in name or "observations" in name for name in files)
+
+
+def release_fixture(tmp_path):
+    import json
+
+    run = tmp_path / "source/run"
+    root = tmp_path / "experiment"
+    plan = root / "experiment/plans/date/readme.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text("original")
+    data = {
+        "run.json": {"config": {"name": "sample"}, "git": {"commit": "123"}},
+        "config.yaml": {"name": "sample"},
+        "episodes/room/collect_summary.json": {
+            "episodes": [{"episode": 0, "seed": 0}],
+            "kept": 1,
+            "provenance": {"scene": 1},
+            "dataset_sha256": "abc",
+        },
+        "report/results.md": "table",
+        "report/results.csv": "row",
+        "report/results.json": {"rows": [0]},
+        "report/charts/latency.png": "chart",
+        "report/secret.json": {"password": "bad"},
+        "episodes/observations.npz": "raw",
+        "checkpoints/room/physical/all/act/seed0/steps/1/model.pt": "old",
+    }
+    for name, value in {
+        "model.pt": "weights",
+        "config.json": {"type": "act"},
+        "stats.json": {"mean": 0},
+        "run.json": data["run.json"],
+        "metrics.json": {"policy": "act", "provenance": {"scene": 1}, "dataset": {"sha256": "abc"}},
+    }.items():
+        data["checkpoints/room/physical/all/act/seed0/final/" + name] = value
+    for name, value in data.items():
         path = run / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(name, encoding="utf-8")
-    monkeypatch.setenv("SENSOR_SIM_RESULTS_DIR", str(results))
-    assert cli._publish(run, "experiment") == 0
-    assert cli._publish(run, "experiment") == 0
-    copied = {
-        path.relative_to(results / "experiment" / "run").as_posix() for path in results.rglob("*") if path.is_file()
-    }
-    assert copied == set(files[:4])
+        path.write_text(json.dumps(value))
+    return run, root
+
+
+def test_release_interruption_retry_and_integrity(tmp_path, monkeypatch):
+    import os
+    import shutil
+
+    from sensor_sim.publication import publish, verify
+
+    run, root = release_fixture(tmp_path)
+    target = root / "runs/run"
+    original = shutil.copyfile
+
+    def corrupt(src, dst):
+        original(src, dst)
+        if dst.name == "model.pt":
+            dst.write_text("damaged")
+
+    def interrupt(src, dst):
+        raise InterruptedError
+
+    for fn, error in ((interrupt, InterruptedError), (corrupt, ValueError)):
+        with monkeypatch.context() as mp:
+            mp.setattr(shutil, "copyfile", fn)
+            with pytest.raises(error):
+                publish(run, root, plan="date")
+        assert not target.exists()
+    publish(run, root, plan="date")
+    report = run / "report/results.md"
+    stat = report.stat()
+    report.write_text('"other"')
+    os.utime(report, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    with pytest.raises(FileExistsError):
+        publish(run, root, plan="date")
+    assert (root / "experiment/plans/date/readme.md").read_text() == "original"
+    verify(target)
+    report.write_text("password: abc")
+    with pytest.raises(ValueError, match="secret"):
+        publish(run, root, plan="date")
+    report.unlink()
+    with pytest.raises(FileNotFoundError):
+        publish(run, root, plan="date")
+    (target / "report/results.md").unlink()
+    with pytest.raises(ValueError, match="checksum"):
+        verify(target)
 
 
 def test_checks_do_not_replace_the_latest_collection(monkeypatch, tmp_path):

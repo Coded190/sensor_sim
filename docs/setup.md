@@ -171,10 +171,9 @@ SENSOR_SIM_ISAAC_VENV=/path/to/your/isaacsim-venv
 ```
 
 - Scratch has no snapshots and may be cleaned. Hologram is snapshotted nightly.
-- Runs in progress (episodes, checkpoints, logs) live on scratch. Copy finished
-  runs with `make publish-run RUN=<run dir>`: it uses `rsync -rlt` (the NAS cannot
-  keep file owners). It copies the report directory, final checkpoints, and
-  run metadata, then checks that a second sync has nothing to copy.
+- Keep running jobs on scratch. Use the [ACT release and restore procedure](act-publication.md)
+  to check a finished run with `publish-run --dry-run` and stage a verified immutable package.
+  The experiment owns its plans separately from the run packages.
 - Never leave the only copy of a result on scratch.
 - Names on the NAS are lowercase-with-hyphens; follow `/mnt/hologram/AGENTS.md`.
 - Data from workflows removed in December 2026 is packed under

@@ -111,7 +111,9 @@ def data_root() -> Path:
 
 def scene_root(scene: str) -> Path:
     """One room: ``placement.json``, ``bundle/``, ``layout_mesh/``, ``arm_fit.json``, local ``*.blend``."""
-    return data_root() / "scenes" / scene
+    from sensor_sim.scenes.versions import resolved
+
+    return resolved(data_root() / "scenes" / scene)
 
 
 def output_root() -> Path:

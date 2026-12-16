@@ -16,7 +16,9 @@ SCENES = ("kitchen1", "diningroom", "ultramodern")
 
 
 def bundle_dir(root: Path, scene: str) -> Path:
-    return Path(root) / "scenes" / scene / "bundle"
+    from sensor_sim.scenes.versions import resolved
+
+    return resolved(Path(root) / "scenes" / scene) / "bundle"
 
 
 def require_bundle(root: Path, scene: str) -> dict:
@@ -102,7 +104,7 @@ def write_bundle(
 
     ``dynamic_role`` is ``panda_hand``, another ``panda_*`` name, or ``t``.
     """
-    folder = bundle_dir(root, scene)
+    folder = Path(root) / "scenes" / scene / "bundle"
     geometry = folder / "geometry"
     geometry.mkdir(parents=True, exist_ok=True)
     for stale in geometry.glob("proto_*.ply"):  # an earlier export may have had more meshes
@@ -192,7 +194,7 @@ def write_colors(root: Path, scene: str, images: dict[str, np.ndarray], glass: d
     """
     from PIL import Image
 
-    folder = bundle_dir(root, scene)
+    folder = Path(root) / "scenes" / scene / "bundle"
     textures = folder / "textures"
     textures.mkdir(exist_ok=True)
     for stale in textures.glob("*.jpg"):
@@ -237,7 +239,7 @@ def bundle_meshes(root: Path, scene: str) -> list[dict]:
         faces = [[int(corner[0]) for corner in face] for face in mesh["corners"]]
         transform = np.asarray(instance["world_transform"], dtype=np.float64)
         homogeneous = np.concatenate([vertices, np.ones((len(vertices), 1))], axis=1)
-        world = (transform @ homogeneous.T).T[:, :3]
+        world = (homogeneous @ transform)[:, :3]
         records.append({"id": instance["id"], "role": role, "vertices": world, "faces": faces})
     event_line(
         "bundle_meshes", scene=scene, count=len(records), roles=",".join(sorted({item["role"] for item in records}))

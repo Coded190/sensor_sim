@@ -6,8 +6,7 @@ Run with Blender:
 
 Every object that Blender would render is exported. Objects above ``TARGET_FACES`` triangles are simplified
 with the Decimate modifier. It can fold thin parts over, so an object keeps more triangles until its
-surface area and its normals survive. The ``MAX_MESHES`` most detailed objects stay
-separate and all smaller ones are joined into one last mesh, so nothing is left out.
+surface area and its normals survive. Each visible occurrence keeps its own identity.
 
 ``bake_colors.py`` bakes the color of every object. An object of one color keeps its vertices and gets
 that color; the others get texture coordinates and an image. The glass faces of an object become
@@ -16,6 +15,7 @@ meshes of their own, after all the others.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -24,14 +24,13 @@ import bpy
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))  # Blender does not add the script's folder
-from bake_colors import bake, pack
+from bake_colors import bake
 
 MARKER_PREFIX = "place_t_"
 SURFACES = {"MESH", "CURVE", "SURFACE", "FONT", "META"}
 TARGET_FACES = 5000
 MAX_AREA_CHANGE = 0.03
 MAX_WRONG_NORMALS = 0.02
-MAX_MESHES = 39
 
 
 def _is_marker(obj) -> bool:
@@ -151,17 +150,46 @@ def _is_solid(vertices: np.ndarray, faces: np.ndarray) -> bool:
     return bool(closed and np.einsum("ij,ij->i", a, np.cross(b, c)).sum() > 0.0)
 
 
-def _joined(meshes: list[dict]) -> dict:
-    offsets = np.cumsum([0] + [len(item["vertices"]) for item in meshes[:-1]])
-    image, uvs = pack([(item["image"], item["uv"]) for item in meshes])
-    return {
-        "image": image,
-        "uv": np.concatenate(uvs),
-        "name": "joined:" + ",".join(item["name"] for item in meshes),
-        "vertices": np.concatenate([item["vertices"] for item in meshes]),
-        "normals": np.concatenate([item["normals"] for item in meshes]),
-        "faces": np.concatenate([item["faces"] + offset for item, offset in zip(meshes, offsets, strict=True)]),
-    }
+def _occurrences():
+    # Depsgraph iterator entries expire immediately. Snapshot before bake changes scenes.
+    graph = bpy.context.evaluated_depsgraph_get()
+    if bpy.context.scene.unit_settings.scale_length != 1:
+        raise ValueError("reason=unsupported_units expected=meters")
+    records = {}
+    for entry in graph.object_instances:
+        obj = entry.object.original
+        parent = entry.parent.original if entry.parent else None
+        if obj.hide_render or _is_marker(obj) or (parent and (parent.hide_render or _is_marker(parent))):
+            continue
+        if not entry.is_instance and not obj.visible_get():
+            continue
+        if obj.type in {"EMPTY", "LIGHT", "CAMERA", "ARMATURE", "LATTICE", "SPEAKER", "LIGHT_PROBE"}:
+            continue
+        if obj.type not in SURFACES:
+            raise ValueError(f"reason=unsupported_object name={obj.name} type={obj.type}")
+        name = obj.name_full
+        if entry.is_instance:
+            name = f"{parent.name_full}/{name}/{tuple(entry.persistent_id)}"
+        if name in records:
+            raise ValueError(f"reason=duplicate_occurrence name={name}")
+        records[name] = (obj, entry.matrix_world.copy(), entry.is_instance)
+    for name, (obj, matrix, instanced) in sorted(records.items()):
+        if not instanced:
+            yield name, obj, None
+            continue
+        graph = bpy.context.evaluated_depsgraph_get()
+        data = bpy.data.meshes.new_from_object(obj.evaluated_get(graph), depsgraph=graph)
+        copy = bpy.data.objects.new("occurrence", data)
+        for index, slot in enumerate(obj.material_slots):
+            data.materials[index] = slot.material
+        bpy.context.scene.collection.objects.link(copy)
+        copy.matrix_world = matrix
+        bpy.context.view_layer.update()
+        if not np.allclose(copy.matrix_world, matrix, atol=1e-5):
+            raise ValueError(f"reason=unsupported_shear name={name}")
+        yield name, copy, np.asarray(matrix).tolist()
+        bpy.data.objects.remove(copy, do_unlink=True)
+        bpy.data.meshes.remove(data)
 
 
 def main() -> None:
@@ -170,16 +198,13 @@ def main() -> None:
     out = Path(destination)
     out.mkdir(parents=True, exist_ok=True)
     meshes, glass_parts = [], []
-    for obj in list(bpy.data.objects):
-        if obj.type not in SURFACES:
-            continue
-        marker, hidden = _is_marker(obj), obj.hide_render or not obj.visible_get()
-        if marker or hidden:
-            print(f"event=object_omitted name={obj.name!r} marker={int(marker)} hidden={int(hidden)}", flush=True)
-            continue
+    for name, obj, transform in _occurrences():
         item = _world_mesh(obj)
         if item is None:
-            continue
+            if obj.type == "MESH" and not obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.vertices:
+                print(f"event=empty_mesh name={name!r} vertices=0")
+                continue
+            raise ValueError(f"reason=empty_geometry name={name}")
         source_faces = len(item[2])
         ratio = 1.0
         if source_faces > TARGET_FACES:
@@ -195,31 +220,31 @@ def main() -> None:
             opaque &= ~mask
             part = _part(vertices, normals, faces[mask], uv)
             material["solid"] = _is_solid(part["vertices"], part["faces"])
-            glass_parts.append({"name": f"glass:{obj.name}:{number}", **part, "image": image, "glass": material})
+            glass_parts.append(
+                {"name": f"glass:{name}:{number}", "transform": transform, **part, "image": image, "glass": material}
+            )
         if opaque.any():
             part = _part(vertices, normals, faces[opaque], uv)
-            meshes.append({"name": obj.name, **part, "image": image, "source_faces": source_faces})
+            meshes.append({"name": name, "transform": transform, **part, "image": image, "source_faces": source_faces})
     if not meshes:
         raise SystemExit(f"reason=no_visible_meshes blend={blend}")
-    # A curve's own mesh counts as an instance of itself, and it is exported above.
-    instances = sum(
-        item.is_instance and item.parent.name != item.object.name
-        for item in bpy.context.evaluated_depsgraph_get().object_instances
-    )
-    if instances:
-        print(f"event=instances_not_exported count={instances}", flush=True)
-    meshes.sort(key=lambda item: -item["source_faces"])
-    if len(meshes) > MAX_MESHES:
-        meshes = [*meshes[:MAX_MESHES], _joined(meshes[MAX_MESHES:])]
     payload = []
-    for index, item in enumerate([*meshes, *glass_parts]):
-        stem = f"mesh_{index}"
+    for item in sorted(meshes + glass_parts, key=lambda m: m["name"]):
+        stem = "mesh_" + hashlib.sha256(item["name"].encode()).hexdigest()[:20]
         for key in ("vertices", "normals", "faces", "uv", "image"):
             np.save(out / f"{stem}_{key}.npy", item[key])
-        payload.append({"id": stem, "name": item["name"], "role": "room", "glass": item.get("glass")})
+        payload.append(
+            {
+                "id": stem,
+                "name": item["name"],
+                "role": "room",
+                "transform": item["transform"],
+                "glass": item.get("glass"),
+            }
+        )
     # The manifest schema needs an arm and a T. The loop renders both from their own files.
     for name, role in (("policy_t", "t"), ("panda_hand", "panda_hand")):
-        stem = f"mesh_{len(payload)}"
+        stem = name
         np.save(out / f"{stem}_vertices.npy", np.array([[0.0, 0.0, 0.0], [0.02, 0.0, 0.0], [0.0, 0.02, 0.0]]))
         np.save(out / f"{stem}_normals.npy", np.tile([0.0, 0.0, 1.0], (3, 1)))
         np.save(out / f"{stem}_faces.npy", np.array([[0, 1, 2]], dtype=np.int32))

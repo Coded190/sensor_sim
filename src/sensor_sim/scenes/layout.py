@@ -42,7 +42,9 @@ def tee_local_vertices(vertices: np.ndarray, center, yaw: float) -> np.ndarray:
 
 def load_setup_tee(root: Path, scene: str) -> dict:
     """``tee.obj`` in the T's own frame, posed at the blend empty ``place_t_t``."""
-    folder = Path(root) / "scenes" / scene / "layout_mesh"
+    from sensor_sim.scenes.versions import resolved
+
+    folder = resolved(Path(root) / "scenes" / scene) / "layout_mesh"
     path = folder / "tee.obj"
     manifest_path = folder / "manifest.json"
     for required in (path, manifest_path):

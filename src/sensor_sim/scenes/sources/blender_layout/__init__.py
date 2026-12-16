@@ -21,10 +21,11 @@ import shutil
 import subprocess
 from functools import cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from sensor_sim.paths import blender_bin, cache_root, data_root, scene_root
+from sensor_sim.paths import blender_bin, cache_root, data_root
 from sensor_sim.scenes.base import SCENE_SOURCES, SceneSource
 from sensor_sim.utils.events import event_line
 
@@ -53,15 +54,14 @@ def build_setup(scene: str) -> Path:
     from sensor_sim.robots.franka.spec import PANDA_URDF, load_panda
     from sensor_sim.scenes.goal_outline import GOAL_OUTLINE_COLOR, goal_outline
     from sensor_sim.scenes.layout import load_obj, tee_local_vertices
-    from sensor_sim.scenes.placement import placement_path
     from sensor_sim.scenes.preview_geometry import arm_triangles, t_triangles, write_obj
 
-    folder = scene_root(scene)
+    folder = data_root() / "scenes" / scene
     room_blend = folder / "room.blend"
     if not room_blend.is_file():
         event_line("place_setup", reason="scene_missing", scene=scene, path=str(room_blend))
         raise FileNotFoundError(f"reason=scene_missing path={room_blend}")
-    record = json.loads(placement_path(scene).read_text(encoding="utf-8"))
+    record = json.loads((folder / "placement.json").read_text(encoding="utf-8"))
     model = load_panda(PANDA_URDF)
     mesh_dir = folder / "layout_mesh"
     base = base_matrix(record["base_position_m"], record["base_yaw_rad"])
@@ -110,9 +110,9 @@ def read_setup(scene: str) -> dict:
     """Read the markers from ``setup.blend``, fit the arm joints, update ``placement.json`` and ``arm_fit.json``."""
     from sensor_sim.robots.franka.placement import REACH_M, base_matrix, fit_arm_to_cloud
     from sensor_sim.robots.franka.spec import PANDA_URDF, load_panda
-    from sensor_sim.scenes.placement import placement_path, write_placement
+    from sensor_sim.scenes.placement import write_placement
 
-    folder = scene_root(scene)
+    folder = data_root() / "scenes" / scene
     blend = folder / "setup.blend"
     if not blend.is_file():
         event_line("place_setup_read", reason="setup_missing", scene=scene, path=str(blend))
@@ -122,7 +122,7 @@ def read_setup(scene: str) -> dict:
     _blender(str(blend), "--python", str(BPY / "read_markers.py"), "--", str(dumped))
     empties = json.loads(dumped.read_text(encoding="utf-8"))
     cloud = np.load(dumped.with_suffix(".npz"))["vertices"]
-    path = placement_path(scene)
+    path = folder / "placement.json"
     record = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     _apply(record, empties, load_panda(PANDA_URDF), cloud, base_matrix, fit_arm_to_cloud, REACH_M)
     # Rest the T and the goal on the room surface under them; xy and yaw stay as authored.
@@ -190,53 +190,134 @@ def _apply(record: dict, empties: dict, model, cloud: np.ndarray, base_matrix, f
     record["reason"] = ""
 
 
+def _extract(blend: Path, cache_dir: Path) -> Path:
+    """Always rebake external assets. Commit only complete, content-addressed extractions."""
+    from sensor_sim.scenes.versions import digest, fingerprint, writer
+
+    source = digest(blend)
+    with writer(cache_dir), TemporaryDirectory(dir=cache_dir) as tmp:
+        stage = Path(tmp) / "assets"
+        stage.mkdir()
+        _blender("--python", str(BPY / "export_bundle.py"), "--", str(blend), str(stage))
+        if digest(blend) != source:
+            raise ValueError("blend changed during extraction")
+        for item in json.loads((stage / "extracted.json").read_text())["meshes"]:
+            for field in ("vertices", "normals", "faces", *(("uv", "image") if item["role"] == "room" else ())):
+                array = np.load(stage / f"{item['id']}_{field}.npy")
+                if not array.size or not np.isfinite(array).all():
+                    raise ValueError(f"invalid {field} in {item['name']}")
+        key = fingerprint(stage)
+        dest = cache_dir / key
+        if not dest.exists():
+            stage.rename(dest)
+        if fingerprint(dest) != key:
+            raise ValueError(f"cache mismatch {dest}")
+        return dest
+
+
+def _assemble(extracted: Path, root: Path, scene: str) -> Path:
+    from sensor_sim.scenes.bundle import write_bundle, write_colors
+    from sensor_sim.scenes.versions import digest
+
+    payload = json.loads((extracted / "extracted.json").read_text(encoding="utf-8"))
+    meshes, normals, uvs, images, glass, transforms, names = {}, {}, {}, {}, {}, {}, {}
+    for item in payload["meshes"]:
+        key = item["id"]
+        if key in names:
+            raise ValueError(f"duplicate instance {key}")
+        names[key] = item["name"]
+        normal = np.load(extracted / f"{key}_normals.npy")
+        vertices = np.load(extracted / f"{key}_vertices.npy")
+        faces = np.load(extracted / f"{key}_faces.npy")
+        if item.get("transform") is not None:
+            # Recover local coordinates from Blender's world-space bake. USD uses row vectors.
+            matrix = np.asarray(item["transform"])
+            linear = matrix[:3, :3]
+            vertices = (vertices - matrix[:3, 3]) @ np.linalg.inv(linear).T
+            normal = normal @ linear
+            if np.linalg.det(linear) < 0:
+                faces = faces[:, ::-1]
+            transforms[key] = matrix.T.tolist()
+        normals[key] = normal
+        meshes[key] = (vertices, faces, item["role"])
+        if item["role"] == "room":
+            uvs[key] = np.load(extracted / f"{key}_uv.npy") * [1.0, -1.0] + [0.0, 1.0]
+            images[key] = np.load(extracted / f"{key}_image.npy")
+            if item.get("glass"):
+                glass[key] = item["glass"]
+    path = write_bundle(root, scene, meshes, normals, uvs)
+    write_colors(root, scene, images, glass)
+    manifest = json.loads(path.read_text())
+    unique = {}
+    for proto, instance in zip(manifest["geometry_prototypes"], manifest["instances"], strict=True):
+        key = instance["id"]
+        instance["source_object"] = proto["source_object"] = names[key]
+        if key in transforms:
+            instance["world_transform"] = instance["local_transform"] = transforms[key]
+        ply = path.parent / "geometry" / f"proto_{key}.ply"
+        proto["mesh_hash"] = digest(ply)
+        identity = (instance["dynamic_role"], proto["mesh_hash"])
+        if identity in unique:
+            instance["prototype_id"] = unique[identity]["id"]
+            ply.unlink()
+        else:
+            unique[identity] = proto
+    manifest["geometry_prototypes"] = list(unique.values())
+    path.write_text(json.dumps(manifest, indent=2, allow_nan=False) + "\n")
+    return path.parent
+
+
+def _publish_room(room: Path, extracted: Path) -> Path:
+    from sensor_sim.scenes.bundle import bundle_meshes
+    from sensor_sim.scenes.layout import load_setup_tee
+    from sensor_sim.scenes.support import RoomRaycaster, snap_to_support
+    from sensor_sim.scenes.versions import activate, fingerprint, validate_room, writer
+
+    scene = room.name
+    versions = room / ".versions"
+    versions.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=versions) as tmp:
+        root = Path(tmp)
+        stage = root / "scenes" / scene
+        _assemble(extracted, root, scene)
+        for name in ("materials.json", "lighting.json", "lighting_colors.json", "arm_fit.json"):
+            if (room / name).is_file():
+                shutil.copyfile(room / name, stage / name)
+        if (room / "layout_mesh").exists():
+            shutil.copytree(room / "layout_mesh", stage / "layout_mesh")
+        if (room / "placement.json").is_file():
+            original = json.loads((room / "placement.json").read_text())
+            tee = load_setup_tee(root, scene)
+            snapped = snap_to_support(original, RoomRaycaster(bundle_meshes(root, scene)), tee["vertices"])
+            changes = {
+                k: {"old": original.get("support_snap", {}).get(k, {}).get("mesh"), "new": v["mesh"]}
+                for k, v in snapped["support_snap"].items()
+            }
+            (stage / "support-migration.json").write_text(json.dumps(changes, indent=2))
+            (stage / "placement.json").write_text(json.dumps(snapped, indent=2, allow_nan=False))
+        validate_room(root, scene)
+        key = fingerprint(stage)
+        with writer(versions):
+            if not (versions / key).exists():
+                stage.rename(versions / key)
+        return activate(room, key) / "bundle"
+
+
 def export_bundle(scene: str) -> Path:
-    """Write ``<data>/scenes/<scene>/bundle`` from ``setup.blend``, or from ``room.blend`` without one."""
-    from sensor_sim.errors import ClosedLoopError
-    from sensor_sim.scenes.bundle import require_bundle, write_bundle, write_colors
-    from sensor_sim.scenes.placement import load_placement, placement_path, write_placement
-    from sensor_sim.scenes.support import snap_placement
+    """Publish a new snapshot without modifying current readers or the authoring files."""
     from sensor_sim.sensors.mitsuba.build import require_reuse_graph
 
-    blend = scene_root(scene) / "setup.blend"
-    if not blend.is_file():  # the markers that setup.blend adds are not exported anyway
-        blend = scene_root(scene) / "room.blend"
+    room = data_root() / "scenes" / scene
+    blend = room / "setup.blend"
     if not blend.is_file():
-        event_line("scene_bundle_missing", scene=scene, path=str(blend))
+        blend = room / "room.blend"
+    if not blend.is_file():
         raise FileNotFoundError(f"reason=scene_bundle_missing path={blend}")
-    extracted = cache_root() / "blender_extract" / scene
-    shutil.rmtree(extracted, ignore_errors=True)
-    extracted.mkdir(parents=True)
-    _blender("--python", str(BPY / "export_bundle.py"), "--", str(blend), str(extracted))
-    if not (extracted / "extracted.json").is_file():
-        event_line("scene_bundle_missing", scene=scene, path=str(extracted), detail="blend_extract_failed")
-        raise FileNotFoundError(f"reason=scene_bundle_missing path={extracted}")
-    payload = json.loads((extracted / "extracted.json").read_text(encoding="utf-8"))
-    meshes, normals, uvs, images, glass = {}, {}, {}, {}, {}
-    for item in payload["meshes"]:
-        normals[item["id"]] = np.load(extracted / f"{item['id']}_normals.npy")
-        vertices = np.load(extracted / f"{item['id']}_vertices.npy")
-        faces = np.load(extracted / f"{item['id']}_faces.npy")
-        meshes[item["id"]] = (vertices, faces, item["role"])
-        if item["role"] == "room":
-            # Blender counts v from the bottom of the image, Mitsuba from the top for PLY meshes.
-            uvs[item["id"]] = np.load(extracted / f"{item['id']}_uv.npy") * [1.0, -1.0] + [0.0, 1.0]
-            images[item["id"]] = np.load(extracted / f"{item['id']}_image.npy")
-            if item.get("glass"):
-                glass[item["id"]] = item["glass"]
-    try:
-        require_reuse_graph()
-    except ClosedLoopError as exc:
-        event_line("reuse_graph_unavailable", scene=scene, detail=str(exc))
-        raise
-    path = write_bundle(data_root(), scene, meshes, normals, uvs)
-    write_colors(data_root(), scene, images, glass)
-    require_bundle(data_root(), scene)
-    event_line("bundle_ready", scene=scene, path=str(path), meshes=len(meshes))
-    if placement_path(scene).is_file():
-        # Mesh ids change with the geometry, and the placement names the mesh under the T.
-        write_placement(scene, snap_placement(scene, load_placement(scene)))
-    return path.parent
+    require_reuse_graph()
+    extracted = _extract(blend, cache_root() / "blender_extract" / scene)
+    path = _publish_room(room, extracted)
+    event_line("bundle_ready", scene=scene, path=str(path))
+    return path
 
 
 def fit_check(scene: str, out_dir: Path) -> Path:
@@ -256,7 +337,14 @@ def fit_check(scene: str, out_dir: Path) -> Path:
     lines += [f"f {i + 1} {i + 2} {i + 3}" for i in range(0, len(triangles), 3)]
     obj.write_text("\n".join(lines) + "\n", encoding="utf-8")
     prefix = out_dir / f"fit_check_{scene}"
-    _blender(str(scene_root(scene) / "setup.blend"), "--python", str(BPY / "fit_check.py"), "--", str(obj), str(prefix))
+    _blender(
+        str(data_root() / "scenes" / scene / "setup.blend"),
+        "--python",
+        str(BPY / "fit_check.py"),
+        "--",
+        str(obj),
+        str(prefix),
+    )
     png = prefix.with_suffix(".png")
     event_line("fit_check_png", scene=scene, path=str(png), gripper_fit_m=room.get("gripper_fit_m"))
     return png

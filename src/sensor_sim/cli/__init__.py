@@ -68,7 +68,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("train", parents=[common, policy], help="train the policy on collected episodes")
     sub.add_parser("eval", parents=[common, policy], help="closed-loop evaluation")
     sub.add_parser("report", parents=[common], help="write the report tables and charts")
-    sub.add_parser("publish-run", parents=[common], help="copy a run to SENSOR_SIM_RESULTS_DIR (no raw episodes)")
+    release = sub.add_parser("publish-run", parents=[common], help="verify and publish a finished ACT run")
+    release.add_argument("--dry-run", action="store_true")
+    release.add_argument("--plan", help="dated folder under experiment/plans (required if ambiguous)")
+    release.add_argument("--recovery", type=Path, help="Phase 1 polarizing camouflage evidence")
+    release.add_argument("--experiment", help="results project directory name")
+    release.add_argument("--run-id", help="immutable release ID (defaults to source directory name)")
     profile = sub.add_parser(
         "profile", parents=[common, policy], help="time sensors, policy forwards and action consumption"
     )
@@ -189,45 +194,21 @@ def _list() -> int:
     return 0
 
 
-def _publish(run_dir: Path, experiment: str) -> int:
+def _publish(run_dir: Path, experiment: str, *, plan=None, recovery=None, dry_run=False, run_id=None) -> int:
     from sensor_sim.paths import results_root
+    from sensor_sim.publication import publish
 
-    destination = results_root() / experiment / run_dir.name
-    if not (run_dir / "run.json").is_file() or not (run_dir / "report").is_dir():
-        raise FileNotFoundError(f"publish-run requires run.json and report/ in {run_dir}")
-    destination.mkdir(parents=True, exist_ok=True)
-    rsync = shutil.which("rsync")
-    if rsync is None:
-        raise FileNotFoundError("rsync is required for publish-run")
-    # -rlt, not -a: shared NAS mounts cannot keep owners. Raw episodes and frames stay behind.
-    command = [
-        rsync,
-        "-rlt",
-        "--include=/run.json",
-        "--include=/config.yaml",
-        "--include=/report/***",
-        "--include=/checkpoints/",
-        "--exclude=/checkpoints/**/steps/***",
-        "--include=/checkpoints/**/",
-        "--include=/checkpoints/**/final/***",
-        "--include=/checkpoints/**/seed*/config.json",
-        "--include=/checkpoints/**/seed*/model.pt",
-        "--include=/checkpoints/**/seed*/stats.json",
-        "--include=/checkpoints/**/seed*/run.json",
-        "--exclude=*",
-        "--prune-empty-dirs",
-    ]
-    subprocess.run([*command, "--partial", "--info=progress2", f"{run_dir}/", f"{destination}/"], check=True)
-    check = subprocess.run(
-        [*command, "--dry-run", "--itemize-changes", f"{run_dir}/", f"{destination}/"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    if check.stdout.strip():
-        print(check.stdout)
-        raise RuntimeError("publish-run: destination differs from the run after copying")
-    print(f"event=run_published path={destination}")
+    if Path(experiment).name != experiment or experiment in {"", "..", "."}:
+        raise ValueError("invalid experiment")
+    root = results_root() / experiment
+    if not plan:
+        choices = list((root / "experiment/plans").glob("*/readme.md"))
+        if len(choices) != 1:
+            raise ValueError("specify --plan with a dated experiment plan")
+        plan = choices[0].parent.name
+    record = publish(run_dir, root, plan=plan, recovery=recovery, dry_run=dry_run, run_id=run_id)
+    event = "release_checked" if dry_run else "run_published"
+    print(f"event={event} path={root / 'runs' / record['run_id']} files={len(record['files'])}")
     return 0
 
 
@@ -287,11 +268,18 @@ def main(argv: list[str] | None = None) -> int:
     from sensor_sim.utils.run_metadata import RunRecord
     from sensor_sim.utils.seeding import seed_everything
 
+    if args.command == "publish-run":
+        return _publish(
+            args.run_dir or _run_dir(args, config),
+            args.experiment or config.name,
+            plan=args.plan,
+            recovery=args.recovery,
+            dry_run=args.dry_run,
+            run_id=args.run_id,
+        )
     run_dir = _run_dir(args, config)
     run = RunLayout(run_dir)
     print(f"event=run_dir path={run_dir}", flush=True)
-    if args.command == "publish-run":
-        return _publish(run_dir, config.name)
     _save_run_config(run_dir, config)
 
     command = f"{args.command} {getattr(args, 'action', '')}".strip()
