@@ -314,10 +314,12 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
     from sensor_sim.scenes.reduced import CELLS
     from sensor_sim.sensors.base import SENSOR_NAMES
 
+    if config.task.sampler == "kitchen1-shared-v2" and not config.task.development_starts:
+        raise ConfigError("shared hand resets require development starts")
     if config.task.development_starts and config.sensors.challenge not in CELLS:
         raise ConfigError("development starts require a raised study cell")
     if config.sensors.challenge in CELLS and (
-        config.task.sampler != "kitchen1-directional-v1"
+        config.task.sampler not in ("kitchen1-directional-v1", "kitchen1-shared-v2")
         or config.scenes != ("kitchen1",)
         or config.eval.challenge
         or config.eval.target_scene
@@ -358,7 +360,7 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
     if config.eval.device not in ("cpu", "cuda"):
         raise ConfigError("eval.device must be cpu or cuda")
     if config.collect.split == "probe_validation":
-        if config.task.sampler != "kitchen1-directional-v1":
+        if config.task.sampler not in ("kitchen1-directional-v1", "kitchen1-shared-v2"):
             raise ConfigError("probe_validation requires kitchen1-directional-v1")
         if config.collect.require_success or not 1 <= config.collect.episodes <= 10:
             raise ConfigError("probe_validation requires 1 to 10 unfiltered episodes")

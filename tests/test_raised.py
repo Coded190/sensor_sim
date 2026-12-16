@@ -106,6 +106,7 @@ def test_optical_gate(tmp_path):
         rows[1:],
         rows + [rows[0]],
         rows[:-1] + [dict(rows[-1], gap=0)],
+        rows[:-1] + [dict(rows[-1], inside=0, gap=None)],
         rows[:-1] + [dict(rows[-1], noise=float("nan"))],
     ]:
         with pytest.raises(ValueError):

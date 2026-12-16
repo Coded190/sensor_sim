@@ -85,6 +85,26 @@ def screen(trace, output):
                         )
                         inside = binary_erosion(mask, iterations=2)
                         ring = binary_dilation(mask, iterations=8) & ~binary_dilation(mask, iterations=2)
+                        if not inside.any() or not ring.any():
+                            print(
+                                json.dumps(
+                                    dict(
+                                        cell=cell,
+                                        seed=seed,
+                                        stage=stage,
+                                        goal_pixels=int(goal.sum()),
+                                        goal_miss=int((distance_transform_edt(~green)[goal] > 1).sum()),
+                                        inside=int(inside.sum()),
+                                        contrast=None,
+                                        gap=None,
+                                        noise=None,
+                                        failure="empty_region",
+                                    )
+                                ),
+                                file=out,
+                                flush=True,
+                            )
+                            continue
                         a, b = [np.median(rgb[r], 0) for r in (inside, ring)]
                         gap = np.linalg.norm(np.median(pol[inside], 0) - np.median(pol[ring], 0))
                         noise = np.sqrt(np.mean((pol - repeat)[inside] ** 2) / 2)

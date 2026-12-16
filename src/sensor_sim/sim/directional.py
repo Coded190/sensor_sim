@@ -12,6 +12,7 @@ from sensor_sim.sim.start_pose import solve_hand
 from sensor_sim.tasks.place_t.expert import pinch_world
 
 VERSION = "kitchen1-directional-v1"
+SHARED = "kitchen1-shared-v2"
 SPLITS = {
     "screen_dev": (20000, 20031),
     "screen_reserved": (21000, 21127),
@@ -156,12 +157,19 @@ def check_view(model, q, base, s):
             raise ClosedLoopError("reason=reset_frustum")
 
 
-def sample(seed, model, q0, base):
+def sample(seed, model, q0, base, *, shared=False):
     from dataclasses import replace
 
     rejects = []
     for i in range(64):
         s = proposal(seed, i)
+        if shared:
+            rng = np.random.default_rng([seed // 4, 411])
+            pinch = rng.uniform([-2.315, 0.273, 0.175], [-2.285, 0.281, 0.195])
+            axis = np.array([np.sin(s.goal_yaw), -np.cos(s.goal_yaw), 0.0])
+            distance = np.random.default_rng([seed, i, 413]).uniform(0.10, 0.125)
+            s = replace(s, goal=tuple(np.asarray(s.t) + distance * axis))
+            s = replace(s, pinch=tuple(pinch), hand_yaw=float(rng.uniform(0.08, 0.14)), version=SHARED)
         try:
             geometry(s, base)
             q = solve_hand(model, q0, base, np.array(s.pinch), s.hand_yaw)

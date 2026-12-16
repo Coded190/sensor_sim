@@ -23,11 +23,11 @@ def make_env(config: ExperimentConfig, scene: str, *, backend: str | None = None
         from sensor_sim.paths import data_root
         from sensor_sim.scenes.bundle import bundle_meshes
         from sensor_sim.sim.base import room_pose
-        from sensor_sim.sim.directional import VERSION, validate_support
+        from sensor_sim.sim.directional import SHARED, VERSION, validate_support
 
         if (
             scene != "kitchen1"
-            or config.task.sampler != VERSION
+            or config.task.sampler not in (VERSION, SHARED)
             or any(
                 room[key]
                 for key in ("start_jitter_xy_m", "start_jitter_yaw_rad", "hand_jitter_xyz_m", "hand_jitter_yaw_rad")
@@ -36,7 +36,7 @@ def make_env(config: ExperimentConfig, scene: str, *, backend: str | None = None
         ):
             raise ValueError("reason=invalid_sampler_settings")
         validate_support(bundle_meshes(data_root(), scene), room_pose(room)["base"])
-        room["directional"] = True
+        room["directional"] = config.task.sampler
         from sensor_sim.scenes.reduced import CELLS, WIDTH
 
         if config.sensors.challenge in CELLS:

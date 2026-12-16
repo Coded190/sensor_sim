@@ -130,7 +130,7 @@ class IsaacFrankaEnv:
         start_jitter_yaw_rad: float = 0.0,
         hand_jitter_xyz_m: float = 0.0,
         hand_jitter_yaw_rad: float = 0.0,
-        directional: bool = False,
+        directional: bool | str = False,
         outline_width_m: float | None = None,
     ) -> None:
         self.start_jitter_xy_m = float(start_jitter_xy_m)
@@ -685,9 +685,9 @@ class IsaacFrankaEnv:
         chosen = None
         if self.directional:
             from sensor_sim.scenes.goal_outline import goal_outline
-            from sensor_sim.sim.directional import sample
+            from sensor_sim.sim.directional import SHARED, sample
 
-            chosen = sample(seed, self.model, self._joints0, self.base)
+            chosen = sample(seed, self.model, self._joints0, self.base, shared=self.directional == SHARED)
             self.goal, self.goal_yaw = np.array(chosen.goal), chosen.goal_yaw
             start, yaw = np.array(chosen.t), chosen.yaw
             start[2] = self._spawn_t0[2]

@@ -69,7 +69,7 @@ class FakeFrankaEnv:
         start_jitter_yaw_rad: float = 0.0,
         hand_jitter_xyz_m: float = 0.0,
         hand_jitter_yaw_rad: float = 0.0,
-        directional: bool = False,
+        directional: bool | str = False,
     ) -> None:
         self.start_jitter_xy_m = float(start_jitter_xy_m)
         self.start_jitter_yaw_rad = float(start_jitter_yaw_rad)
@@ -109,9 +109,9 @@ class FakeFrankaEnv:
             self.seed, self.t_position, 0.0, self.start_jitter_xy_m, self.start_jitter_yaw_rad
         )
         if self.directional:
-            from sensor_sim.sim.directional import sample, settled
+            from sensor_sim.sim.directional import SHARED, sample, settled
 
-            s = sample(seed, self.model, self._joints0, self.base)
+            s = sample(seed, self.model, self._joints0, self.base, shared=self.directional == SHARED)
             self.goal, self.goal_yaw = np.array(s.goal), s.goal_yaw
             self.t_position, self.t_yaw = np.array(s.t), s.yaw
             self.joints = np.array(s.joints)

@@ -19,7 +19,7 @@ def require_screen(path: Path, *, resets: bool):
         expected.remove(key)
         if (
             not all(
-                math.isfinite(r[k]) and r[k] >= 0
+                r[k] is not None and math.isfinite(r[k]) and r[k] >= 0
                 for k in ("inside", "goal_pixels", "goal_miss", "gap", "noise", "contrast")
             )
             or not r["inside"]
