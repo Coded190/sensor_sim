@@ -157,7 +157,9 @@ def test_every_condition_trains_and_predicts(kind, condition, tmp_path):
     loss.backward()
     assert torch.isfinite(loss)
     if kind == "act":
-        assert set(info) == {"l1", "kld"}
+        names = [*policy.model.image_names, *(["imu"] if policy.model.use_imu else [])]
+        assert set(info) == {"l1", "kld", *(f"masked_{name}" for name in names)}
+        assert all(info[f"masked_{name}"] == 0 for name in names)
     trunks = [name for name in policy.model.state_dict() if ".trunks." in name]
     expected = {"rgb", *condition_spec(condition)[0]}
     assert {name.split(".trunks.")[1].split(".")[0] for name in trunks} == expected
@@ -379,3 +381,53 @@ def test_stems_are_from_scratch_unless_asked():
     policy = make_policy("act", condition="s0_rgb", **TINY["act"])
     assert isinstance(policy.model.stems.trunks["rgb"].stem[1], torch.nn.GroupNorm)
     assert len(policy.make_optimizer(1e-4).param_groups) == 1
+
+
+def test_act_logs_masks_applied_to_encoder_and_decoder(monkeypatch):
+    from sensor_sim.policies.act import modeling_act
+
+    policy = make_policy("act", condition="stokes", pretrained_stems=True, **TINY["act"])
+    batch = _batch(policy)
+    recorded = []
+
+    def masks(batch, names, rate, device, **kwargs):
+        return {"rgb": torch.ones(batch, device=device), "polarization": torch.arange(batch, device=device).float()}
+
+    monkeypatch.setattr(modeling_act, "modality_keep", masks)
+
+    def capture(module, args, kwargs):
+        recorded.append(kwargs["key_padding_mask"])
+
+    policy.model.encoder[0].self_attn.register_forward_pre_hook(capture, with_kwargs=True)
+    policy.model.decoder[0].multihead_attn.register_forward_pre_hook(capture, with_kwargs=True)
+    loss, info = policy(batch)
+    assert info["masked_rgb"] == 0 and info["masked_polarization"] == 0.5
+    assert len(recorded) == 2
+    for padding in recorded:
+        count = (padding.shape[1] - 2) // 2
+        assert count > 0 and not padding[1].any()
+        assert not padding[0, : 2 + count].any() and padding[0, 2 + count :].all()
+    loss.backward()
+    rgb, pol = (policy.model.stems.trunks[key].stem[0].weight for key in ("rgb", "polarization"))
+    assert rgb.data_ptr() != pol.data_ptr()
+    for weight in (rgb, pol):
+        assert weight.grad is not None and torch.isfinite(weight.grad).all() and weight.grad.abs().sum() > 0
+
+
+def test_pose_probe_split_and_training_only_fit():
+    from sensor_sim.training.probe import ridge_pose_probe
+
+    def split(seed):
+        return np.arange(6).reshape(3, 2), np.eye(3, 4), np.full(3, seed), np.zeros(3, bool)
+
+    for ids in ((1, 1, 2), (1, 2, 1), (1, 2, 2)):
+        with pytest.raises(ValueError, match="disjoint"):
+            ridge_pose_probe(*map(split, ids))
+    train, valid, test = map(split, (1, 2, 3))
+    result = ridge_pose_probe(train, valid, test)
+    other = split(4)
+    other[0][:] = 10000
+    expanded = tuple(np.concatenate(pair) for pair in zip(test, other, strict=True))
+    changed = ridge_pose_probe(train, valid, expanded)
+    assert changed["alpha"] == result["alpha"]
+    assert changed["episodes"][0] == result["episodes"][0]

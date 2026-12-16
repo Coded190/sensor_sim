@@ -168,6 +168,8 @@ class ACTNet(nn.Module):
         action: torch.Tensor | None = None,
         dropout: float = 0.0,
         pad: torch.Tensor | None = None,
+        *,
+        mask_rates: dict[str, torch.Tensor] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         state = inputs["state"][:, -1]
         batch = state.shape[0]
@@ -182,6 +184,10 @@ class ACTNet(nn.Module):
             drop_rgb=bool(self.config.dropout_rgb),
             missing=self.missing,
         )
+
+        if mask_rates is not None:
+            # Measure the actual per-example masks before expanding to image tokens.
+            mask_rates.update({f"masked_{name}": 1 - mask.mean() for name, mask in keep.items()})
 
         tokens = [self.latent_proj(latent), self.state_proj(state)]
         padding = [torch.zeros(batch, 2, dtype=torch.bool, device=device)]
@@ -234,14 +240,18 @@ class ACTPolicy(SensorPolicy):
         pad = batch.get(ACTION_IS_PAD)
         if pad is not None:
             target = target.masked_fill(pad.bool().unsqueeze(-1), 0)
-        prediction, mu, log_sigma_x2 = self.model(inputs, target, dropout=float(self.config.modality_dropout), pad=pad)
+        rates: dict[str, torch.Tensor] = {}
+        prediction, mu, log_sigma_x2 = self.model(
+            inputs, target, dropout=float(self.config.modality_dropout), pad=pad, mask_rates=rates
+        )
         valid = torch.ones_like(target[..., 0]) if pad is None else (~pad.bool()).float()
         l1 = (torch.abs(prediction - target) * valid.unsqueeze(-1)).sum() / (valid.sum() * target.shape[-1]).clamp_min(
             1.0
         )
         kld = (-0.5 * (1 + log_sigma_x2 - mu.pow(2) - log_sigma_x2.exp())).sum(-1).mean()
         loss = l1 + float(self.config.kl_weight) * kld
-        return loss, {"l1": float(l1.detach()), "kld": float(kld.detach())}
+        metrics = {"l1": l1.detach(), "kld": kld.detach(), **rates}
+        return loss, dict(zip(metrics, torch.stack(list(metrics.values())).tolist(), strict=True))
 
     def lr_factor(self, step: int, total: int) -> float:
         warmup = int(self.config.lr_warmup_steps)

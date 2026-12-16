@@ -186,9 +186,12 @@ def ridge_pose_probe(train, valid, test) -> dict:
         features, target, episodes, *_ = split
         return np.asarray(features, dtype=np.float64), np.asarray(target), np.asarray(episodes)
 
-    features, labels, _ = arrays(train)
+    features, labels, training_episodes = arrays(train)
     validation, validation_labels, validation_episodes = arrays(valid)
     test_features, targets, test_episodes = arrays(test)
+    sets = [set(ids.tolist()) for ids in (training_episodes, validation_episodes, test_episodes)]
+    if any(not group for group in sets) or sum(map(len, sets)) != len(set.union(*sets)):
+        raise ValueError("pose probe requires nonempty, disjoint episode seeds")
     mean, std = features.mean(axis=0), features.std(axis=0).clip(1e-6)
     design = (features - mean) / std
     center = labels.mean(axis=0)

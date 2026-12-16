@@ -73,3 +73,16 @@ def test_tiles_show_every_sensor_but_rgb_and_mark_removed_ones():
 
 def test_tiles_of_an_rgb_only_policy_are_empty():
     assert verify_run.input_tiles({0: {"rgb": np.ones((3, 8, 8))}}, "fast", 8, set()) == {0: []}
+
+
+def test_stereo_screen_recovers_known_shift_and_rejects_uniform_views(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts" / "experiments"))
+    from kitchen1_screen import stereo_range
+
+    left = np.random.default_rng(8).random((48, 64, 3))
+    right = np.roll(left, -4, axis=1)
+    ranges = stereo_range(left, right, 90, 0.018)
+    expected = 0.018 * np.sqrt(32**2 + 0.5**2 + 0.5**2) / 4
+    np.testing.assert_allclose(ranges[24, 32], expected)
+    flat = np.ones_like(left)
+    assert np.isnan(stereo_range(flat, flat, 90, 0.018)).all()

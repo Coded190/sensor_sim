@@ -73,6 +73,33 @@ def widened_angle(camera, tee):
     camera.update(origin_m=origin.tolist(), target_m=tee.tolist())
 
 
+def stereo_range(left, right, fov_deg, baseline_m):
+    """Offline rectified block matching. ACT consumes both images directly.
+
+    Reject zero disparity, ties, weak matches and windows crossing image boundaries.
+    Convert axial distance to ray range for comparison with geometry_range.
+    """
+    from scipy.ndimage import uniform_filter
+
+    height, width = left.shape[:2]
+    costs = []
+    for shift in range(min(33, width)):
+        delta = abs(left - np.roll(right, shift, axis=1)).mean(axis=2)
+        cost = uniform_filter(delta, size=7)
+        cost[:, : shift + 3] = np.inf
+        cost[:, -3:] = np.inf
+        cost[:3] = cost[-3:] = np.inf
+        costs.append(cost)
+    volume = np.stack(costs)
+    disparity = volume.argmin(axis=0)
+    best, second = np.partition(volume, 1, axis=0)[:2]
+    valid = (disparity > 0) & np.isfinite(second) & (best < 0.9 * second)
+    focal = width / (2 * np.tan(np.radians(fov_deg) / 2))
+    y, x = np.indices((height, width))
+    distance = np.sqrt(focal**2 + (x + 0.5 - width / 2) ** 2 + (y + 0.5 - height / 2) ** 2)
+    return np.where(valid, baseline_m * distance / disparity.clip(1), np.nan)
+
+
 def geometry_range(camera, transform, vertices, faces, shape):
     """Ray intersections with the opaque T mesh, independent of the optical material."""
     rays, _, _ = camera_rays(camera, *shape)
@@ -96,7 +123,7 @@ def geometry_range(camera, transform, vertices, faces, shape):
     return nearest
 
 
-def replay_episode(session, episode, challenge, speed, view, background):
+def replay_episode(session, episode, challenge, speed, view, background, *, diagnostics=False):
     joints = episode["state"][:, :7]
     timeline = np.arange(len(joints))
     warped = dict(episode)
@@ -137,9 +164,20 @@ def replay_episode(session, episode, challenge, speed, view, background):
             "rgb_mean": float(np.mean(images["rgb"])),
             "rgb_p99": float(np.quantile(images["rgb"], 0.99)),
         }
+        camera = session.session.camera
+        row.update(
+            camera=packet["mitsuba_snapshot"]["wrist_camera"],
+            time_s=packet["time_s"],
+            exposure_e_per_unit=camera.e_per_unit,
+            adc_range_e=camera.adc_range_e,
+            rgb_zero=float(np.mean(images["rgb"] <= 0)),
+            rgb_saturated=float(np.mean(images["rgb"] >= camera.adc_range_e / camera.e_per_unit - 1e-7)),
+        )
         targets = {}
         if motion:
             events = measured["events"]
+            times = events["packet"][:, 2]
+            row["event_bounds_s"] = [float(times.min()), float(times.max())] if len(times) else None
             row["positive_events"] = int(np.sum(events["positive"]))
             row["negative_events"] = int(np.sum(events["negative"]))
         else:
@@ -153,6 +191,16 @@ def replay_episode(session, episode, challenge, speed, view, background):
             visible = hits & ((front >= reference - 0.003) | ~np.isfinite(front) | (front <= 0))
             valid = visible & np.isfinite(depth) & (depth > 0)
             targets = {"reference_m": reference, "visible_t": visible}
+            if diagnostics:
+                stereo = measured["stereo"]
+                targets.update(
+                    stereo_left_raw=stereo["left_rgb"],
+                    stereo_right_raw=stereo["right_rgb"],
+                    left_origin=stereo["left_origin"],
+                    right_origin=stereo["right_origin"],
+                    t_matrix=snapshot["t_matrix"],
+                    dolp=measured["polarization"]["dolp"],
+                )
             row["visible_t_pixels"] = int(visible.sum())
             row["visible_fraction"] = float(visible.sum() / max(1, hits.sum()))
             row["valid_t_depth_fraction"] = float(valid.sum() / max(1, visible.sum()))
@@ -188,21 +236,37 @@ def main():
     parser.add_argument(
         "--polarizing-camouflage", action="store_true", help="replay the paired counter-color T variants"
     )
+    parser.add_argument("--diagnostics", action="store_true", help="use the reserved Phase 3 replay split")
     args = parser.parse_args()
+    if args.diagnostics and any(args.output.glob("*-seed*")):
+        parser.error("use a fresh output directory for diagnostics")
     args.output.mkdir(parents=True, exist_ok=True)
     with np.load(args.trace) as trace:
-        episodes = [load_episode(trace, i) for i in range(min(6, len(trace["length"])))]
+        episodes = [
+            load_episode(trace, i)
+            for i in ((0, 1, 28, 29) if args.diagnostics else range(min(6, len(trace["length"]))))
+        ]
     challenges = (
         ("camouflage", "camouflage-polarizing")
         if args.polarizing_camouflage
         else ("nominal", "light-transition", "dim", "matte", "glossy", "clear", "camouflage")
     )
+    if args.diagnostics:
+        if [int(ep["seed"]) for ep in episodes] != [10000, 10001, 10028, 10029]:
+            parser.error("unexpected Phase 3 replay identities")
+        challenges = ("camouflage", "camouflage-polarizing", "matte", "glossy", "clear", "nominal", "light-transition")
     for challenge in challenges:
         polarizing = challenge == "camouflage-polarizing"
         render_challenge = "camouflage" if polarizing else challenge
         config = load_config(args.config, () if challenge == "nominal" else (f"sensors.challenge={render_challenge}",))
         motion = challenge in ("nominal", "light-transition", "dim")
-        backgrounds = ("plain",) if args.polarizing_camouflage else ("original",) if motion else ("plain", "textured")
+        backgrounds = (
+            ("plain",)
+            if args.polarizing_camouflage and not args.diagnostics
+            else ("original",)
+            if motion
+            else ("plain", "textured")
+        )
         for background in backgrounds:
             with closing(SensorReplay(config)) as renderer:
                 if not motion:
@@ -215,7 +279,9 @@ def main():
                             stem = args.output / f"{challenge}-{speed:g}-{background}-{view}-seed{int(episode['seed'])}"
                             if Path(str(stem) + ".json").is_file():
                                 continue
-                            metrics, replay = replay_episode(renderer, episode, challenge, speed, view, background)
+                            metrics, replay = replay_episode(
+                                renderer, episode, challenge, speed, view, background, diagnostics=args.diagnostics
+                            )
                             np.savez_compressed(str(stem) + ".npz", **replay)
                             write_json(Path(str(stem) + ".json"), metrics, indent=2)
 
