@@ -197,10 +197,19 @@ def _interval(packet: dict) -> tuple[float, float, dict]:
     return t_start, t_end, common
 
 
+def _eye_offsets(packet):
+    if "stereo_axis" in packet:
+        from sensor_sim.sensors.base import STEREO_BASELINE_M
+
+        half = packet["stereo_axis"] * STEREO_BASELINE_M / 2
+        return -half, half
+    return stereo_offsets(packet["hand_pose"])
+
+
 def _stereo_origins(packet: dict) -> tuple[np.ndarray, np.ndarray]:
     """World position of each eye: the RGB lens plus the shift ``grab_jobs`` renders with."""
     lens = np.asarray(packet["mitsuba_snapshot"]["wrist_camera"]["origin_m"], dtype=np.float64)
-    left, right = stereo_offsets(packet["hand_pose"])
+    left, right = _eye_offsets(packet)
     return lens + left, lens + right
 
 
@@ -291,6 +300,18 @@ def measurements_from_products(
             # VisionSIM divides albedo by d². A matte surface also returns less light at a grazing angle.
             cosine = view_cosine(_product(products, "itof_normals"), packet["mitsuba_snapshot"]["wrist_camera"])
             taps = itof(depth, _product(products, "itof_albedo") * cosine)
+            if products.get("indirect_itof"):
+                from sensor_sim.sensors.emulated import _visionsim, itof_taps
+                from sensor_sim.sensors.temporal import indirect
+
+                _visionsim()
+                from visionsim.emulate.itof.simulation import simulate_measurements
+
+                paths = indirect(
+                    depth, products["itof_normals"], products["itof_albedo"], packet["mitsuba_snapshot"]["wrist_camera"]
+                )
+                for distance, weight in paths[1:]:
+                    taps = taps + itof_taps(distance, weight, simulate_measurements, ambient_power=0)
             if camera is not None:
                 taps = camera.itof(taps, step)
         phase = phase_from_taps(taps)
@@ -305,7 +326,10 @@ def measurements_from_products(
         frame = _product(products, "event_frame")
         with _stage(clock, "physical", "events"):
             # v2e reads intensity on a 0-255 scale; see EVENT_DN_PER_RADIANCE.
-            packet_rows = event_records([np.asarray(frame) * EVENT_DN_PER_RADIANCE], [t_end], events)
+            sequence = products.get("subframes", []) + [(frame, t_end)]
+            packet_rows = event_records(
+                [np.asarray(image) * EVENT_DN_PER_RADIANCE for image, _ in sequence], [t for _, t in sequence], events
+            )
             positive, negative, timestamp = bin_event_packet(packet_rows, int(frame.shape[0]), int(frame.shape[1]))
         measurements["events"] = {
             "packet": packet_rows,
@@ -615,7 +639,7 @@ def grab_jobs(
     polarization (normals) and fast iToF (depth). Events keep their own render
     because its seed is fixed: new Monte Carlo noise per frame would fire as events.
     """
-    left, right = stereo_offsets(packet["hand_pose"])
+    left, right = _eye_offsets(packet)
     jobs: list[tuple[str, str, int, np.ndarray | None]] = []
     if "physical" in versions:
         jobs.extend(
@@ -693,7 +717,26 @@ def finalize_pair(
     sensors: tuple[str, ...] = ALL_SENSORS,
 ) -> dict:
     """Encode VisionSIM products and attach per-sensor clocks for one snapshot."""
-    products = products_from_rendered(rendered, versions=versions, event_reference=session._event_reference)
+    products: dict = products_from_rendered(rendered, versions=versions, event_reference=session._event_reference)
+    products["indirect_itof"] = session.indirect_itof
+    if "event_frame" in products and session.event_subframes > 1:
+        from sensor_sim.sensors.temporal import interpolate
+
+        start = time.perf_counter()
+        a = session._previous_event_packet
+        if a is not None:
+            dt = packet["time_s"] - a["time_s"]
+            if dt <= 0:
+                raise ValueError("non-increasing event clock")
+            samples = []
+            for i in range(1, session.event_subframes):
+                fraction = i / session.event_subframes
+                p = interpolate(a, packet, fraction)
+                image = session.render(p, camera="intensity", spp=session.spp, offset=None)["intensity"]
+                samples.append((image, a["time_s"] + dt * fraction))
+            products["subframes"] = samples
+        session._previous_event_packet = freeze_packet(packet)
+        seconds["events"] += time.perf_counter() - start
     pair = paired_from_products(
         packet,
         products,

@@ -41,6 +41,7 @@ def scene_provenance(config: ExperimentConfig, scene: str) -> dict:
     sensor_dir = Path(__file__).resolve().parents[1] / "sensors"
     sensor_sources = (
         "camera_noise.py",
+        "temporal.py",
         "analyzer.py",
         "emulated.py",
         "measurements.py",
