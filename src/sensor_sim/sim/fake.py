@@ -109,9 +109,16 @@ class FakeFrankaEnv:
             self.seed, self.t_position, 0.0, self.start_jitter_xy_m, self.start_jitter_yaw_rad
         )
         if self.directional:
-            from sensor_sim.sim.directional import SHARED, sample, settled
+            from sensor_sim.sim.directional import OFFSET, SHARED, sample, settled
 
-            s = sample(seed, self.model, self._joints0, self.base, shared=self.directional == SHARED)
+            s = sample(
+                seed,
+                self.model,
+                self._joints0,
+                self.base,
+                shared=self.directional == SHARED,
+                offset=self.directional == OFFSET,
+            )
             self.goal, self.goal_yaw = np.array(s.goal), s.goal_yaw
             self.t_position, self.t_yaw = np.array(s.t), s.yaw
             self.joints = np.array(s.joints)

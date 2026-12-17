@@ -23,7 +23,7 @@ def test_raised_cells():
         assert eval_seed(cfg, 0) == 30000
     dev = load_config(CONFIG, ["sim.type=fake", "task.development_starts=true"])
     assert eval_seed(dev, 0) == 20016
-    assert len(hashes) == len(CELLS) == 12 and scene_provenance(dev, "kitchen1")["scene_sha256"] not in hashes
+    assert len(hashes) == len(CELLS) == 16 and scene_provenance(dev, "kitchen1")["scene_sha256"] not in hashes
     with pytest.raises(ValueError, match="directional"):
         load_config(CONFIG, ["task.sampler=''"])
 

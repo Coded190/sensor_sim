@@ -63,6 +63,7 @@ def eval_seed(config: ExperimentConfig, episode: int) -> int:
         return split_seed(
             "screen_dev" if config.task.development_starts else "eval",
             episode + (16 if config.task.development_starts else 0),
+            config.task.sampler,
         )
     return int(config.seed) + EVAL_SEED_OFFSET + int(episode)
 

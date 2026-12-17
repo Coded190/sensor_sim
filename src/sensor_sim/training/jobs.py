@@ -110,7 +110,7 @@ def verify_evaluation(config, scene, folder, record):
     if (
         record.get("plan") != expected
         or starts != [eval_seed(config, i) for i in range(config.eval.episodes)]
-        or record.get("provenance") != {"source": source, "target": target}
+        or digest(record.get("provenance")) != digest({"source": source, "target": target})
     ):
         raise ClosedLoopError(f"reason=evaluation_artifact_mismatch path={folder}")
 

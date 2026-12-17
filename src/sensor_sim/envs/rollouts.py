@@ -165,12 +165,12 @@ def _collect(
     attempts = int(config.collect.max_attempts) or 3 * wanted
     partial_demos = PartialDemos(config, run.root / "collect_partial" / folder.parent.name / scene, provenance)
     if frozen_seeds is not None:
-        from sensor_sim.sim.directional import SPLITS
+        from sensor_sim.sim.directional import splits
 
         key = {"train": "train_pool", "heldout": "probe_test", "probe_validation": "probe_validation"}[
             config.collect.split
         ]
-        lo, hi = SPLITS["screen_dev" if config.task.development_starts else key]
+        lo, hi = splits(config.task.sampler)["screen_dev" if config.task.development_starts else key]
         if (
             not config.task.sampler
             or len(frozen_seeds) != wanted
@@ -191,7 +191,11 @@ def _collect(
             from sensor_sim.sim.directional import split_seed
 
             split = {"train": "train_pool", "heldout": "probe_test", "probe_validation": "probe_validation"}
-            seed = split_seed("screen_dev" if config.task.development_starts else split[config.collect.split], attempt)
+            seed = split_seed(
+                "screen_dev" if config.task.development_starts else split[config.collect.split],
+                attempt,
+                config.task.sampler,
+            )
         if frozen_seeds is not None:
             seed = frozen_seeds[attempt]
         saved = partial_demos.load(attempt)

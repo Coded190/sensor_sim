@@ -16,7 +16,9 @@ MOUNTS = {
 AIM_DROP_M = 0.15
 VIEWS = tuple(MOUNTS)
 PAIRED = tuple(f"raised-{m}-{v}" for m in ("matte", "plastic") for v in VIEWS)
-CELLS += PAIRED
+FILM = tuple(f"film-control-{v}" for v in VIEWS)
+NATIVE = tuple(f"retarder-control-{v}" for v in VIEWS)
+CELLS += PAIRED + FILM + NATIVE
 WIDTH = 0.005
 
 
@@ -82,4 +84,29 @@ def configure_raised(wrist, challenge):
             override_bsdf(diffuse, {"bsdf": "pplastic", "roughness": 0.2, "ior": 1.5})
             if challenge.startswith("raised-plastic-")
             else diffuse
+        )
+
+        if challenge in NATIVE:
+            backlight(scene)
+
+
+def backlight(scene):
+    """Ideal backlit table. T is a rotating lossless half-wave film on an index-matched support."""
+    import mitsuba as mi
+
+    t = mi.ScalarTransform4f
+
+    def panel(z):
+        return dict(type="rectangle", to_world=t.translate([-2.275, 0.1, z]) @ t.scale([0.28, 0.375, 1]))
+
+    scene.pop("mesh_25")
+    scene.pop("group_mesh_25_room")
+    scene["backlight"] = dict(panel(-0.005), emitter=dict(type="area", radiance=0.65))
+    scene["sheet"] = dict(panel(0.002), bsdf=dict(type="polarizer", theta=0.0))
+    scene["grp_dyn_t_stem"] = {"type": "shapegroup"}
+    for name, y, w, h in [("stem", -0.002, 0.0075, 0.018), ("bar", 0.022, 0.025, 0.006)]:
+        scene["grp_dyn_t_stem"][name] = dict(
+            type="rectangle",
+            to_world=t.translate([0, y, 0.006]) @ t.scale([w, h, 1]),
+            bsdf=dict(type="retarder", theta=0.0, delta=180.0),
         )

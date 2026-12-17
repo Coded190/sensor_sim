@@ -57,6 +57,7 @@ class SensorConfig:
     # Film width and height of every wrist camera (fast and physical). The
     # policy reads 128 x 128; an integer multiple is box-averaged down to it.
     film_px: int = 512
+    analyzer_gain: int = 0  # electrons per unit radiance. Zero retains ideal physical Stokes.
     # Opt-in render speed-ups for the stereo pair (off in the reference runs).
     stereo_parallel: bool = False
     stereo_policy_res: bool = False
@@ -314,10 +315,12 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
     from sensor_sim.scenes.reduced import CELLS
     from sensor_sim.sensors.base import SENSOR_NAMES
 
+    if config.sensors.analyzer_gain < 0:
+        raise ConfigError("negative analyzer gain")
     if config.task.development_starts and config.sensors.challenge not in CELLS:
         raise ConfigError("development starts require a raised study cell")
     if config.sensors.challenge in CELLS and (
-        config.task.sampler not in ("kitchen1-directional-v1", "kitchen1-shared-v2")
+        config.task.sampler not in ("kitchen1-directional-v1", "kitchen1-shared-v2", "kitchen1-offset-v4")
         or config.scenes != ("kitchen1",)
         or config.eval.challenge
         or config.eval.target_scene
@@ -358,7 +361,7 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
     if config.eval.device not in ("cpu", "cuda"):
         raise ConfigError("eval.device must be cpu or cuda")
     if config.collect.split == "probe_validation":
-        if config.task.sampler not in ("kitchen1-directional-v1", "kitchen1-shared-v2"):
+        if config.task.sampler not in ("kitchen1-directional-v1", "kitchen1-shared-v2", "kitchen1-offset-v4"):
             raise ConfigError("probe_validation requires kitchen1-directional-v1")
         if config.collect.require_success or not 1 <= config.collect.episodes <= 10:
             raise ConfigError("probe_validation requires 1 to 10 unfiltered episodes")

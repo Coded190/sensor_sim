@@ -434,11 +434,7 @@ def render_wrist_products(scene: dict, exr_path: Path, spp: int, seed: int) -> d
         if "out of memory" in text or "outofmemory" in text:
             raise MitsubaStepError(f"reason=mitsuba_oom detail={exc}") from exc
         raise MitsubaStepError(f"reason=mitsuba_reload_failed detail={exc}") from exc
-    with span("exr_write"):
-        Path(exr_path).parent.mkdir(parents=True, exist_ok=True)
-        mi.Bitmap(np.ascontiguousarray(denoised, dtype=np.float32), channel_names=list(CHANNEL_NAMES)).write(
-            str(exr_path)
-        )
+    write_stokes(denoised, exr_path)
     LOGGER.info(
         f"event=wrist_products spp={int(spp)} seed={int(seed)} "
         f"stokes={tuple(denoised.shape)} distance={None if distance is None else tuple(distance.shape)}",
@@ -876,3 +872,13 @@ def _t_piece_matrices(pose: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     bar[:3, 3] = (0.018, 0.0, 0.004)
     tilt = plate_tilt()
     return pose @ tilt @ stem, pose @ tilt @ bar
+
+
+def write_stokes(denoised, exr_path):
+    import mitsuba as mi
+
+    with span("exr_write"):
+        Path(exr_path).parent.mkdir(parents=True, exist_ok=True)
+        mi.Bitmap(np.ascontiguousarray(denoised, dtype=np.float32), channel_names=list(CHANNEL_NAMES)).write(
+            str(exr_path)
+        )

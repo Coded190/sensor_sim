@@ -41,6 +41,7 @@ def scene_provenance(config: ExperimentConfig, scene: str) -> dict:
     sensor_dir = Path(__file__).resolve().parents[1] / "sensors"
     sensor_sources = (
         "camera_noise.py",
+        "analyzer.py",
         "emulated.py",
         "measurements.py",
         "methods.py",
@@ -71,9 +72,9 @@ def scene_provenance(config: ExperimentConfig, scene: str) -> dict:
             scene_fields["raised"] = {
                 name: _file_digest(Path(__file__).with_name(name)) for name in ("reduced.py", "goal_outline.py")
             }
-            sensor_sources += ("stream.py",)
+            sensor_sources += ("stream.py", "film_control.py")
         scene_fields["sampler"] = {
-            "splits": directional.SPLITS,
+            "splits": directional.splits(config.task.sampler),
             "implementation": _file_digest(Path(directional.__file__)),
         }
     else:

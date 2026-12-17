@@ -13,7 +13,7 @@ from sensor_sim.config import load_config
 from sensor_sim.envs.timing import CONTROL_TICKS
 from sensor_sim.scenes.challenges import light_transition, surface_bsdf
 from sensor_sim.scenes.placement import load_placement
-from sensor_sim.sensors.polarization import camera_rays
+from sensor_sim.sensors.film_control import geometry_range
 from sensor_sim.utils.files import write_json
 
 
@@ -98,29 +98,6 @@ def stereo_range(left, right, fov_deg, baseline_m):
     y, x = np.indices((height, width))
     distance = np.sqrt(focal**2 + (x + 0.5 - width / 2) ** 2 + (y + 0.5 - height / 2) ** 2)
     return np.where(valid, baseline_m * distance / disparity.clip(1), np.nan)
-
-
-def geometry_range(camera, transform, vertices, faces, shape):
-    """Ray intersections with the opaque T mesh, independent of the optical material."""
-    rays, _, _ = camera_rays(camera, *shape)
-    origin = np.asarray(camera["origin_m"])
-    matrix = np.asarray(transform)
-    points = np.asarray(vertices) @ matrix[:3, :3].T + matrix[:3, 3]
-    nearest = np.full(shape, np.inf)
-    for face in faces:
-        for i in range(1, len(face) - 1):
-            a, b, c = points[[face[0], face[i], face[i + 1]]]
-            first, second = b - a, c - a
-            p = np.cross(rays, second)
-            divisor = p @ first
-            with np.errstate(divide="ignore", invalid="ignore"):
-                u = (p @ (origin - a)) / divisor
-                q = np.cross(origin - a, first)
-                v = (rays @ q) / divisor
-                distance = (second @ q) / divisor
-            hit = (u >= 0) & (v >= 0) & (u + v <= 1) & (distance > 0)
-            nearest = np.minimum(nearest, np.where(hit, distance, np.inf))
-    return nearest
 
 
 def replay_episode(session, episode, challenge, speed, view, background, *, diagnostics=False):

@@ -49,6 +49,9 @@ class MitsubaWrist:
     """Stokes scene plus a path-traced copy. Each camera is a separate render."""
 
     light_scale: Callable[[int], float] | None = None
+    film_control: dict | None = None
+    retarder: bool = False
+    analyzer_gain: int = 0
 
     def __init__(
         self,
@@ -92,12 +95,15 @@ class MitsubaWrist:
         from sensor_sim.scenes.reduced import CELLS, WIDTH, configure_raised
 
         require_challenge(challenge)
+        self.analyzer_gain = 0
         self.raised_view = challenge.split("-")[-1] if challenge in CELLS else ""
         self.light_scale = light_transition if challenge == "light-transition" else None
         bundle = bundle_dir(data_root(), scene)
         self.scene = load_kitchen_scene(bundle, bundle / "geometry", [], room_colors=room_colors)
         enable_distance_aov(self.scene)
         tee = load_setup_tee(data_root(), scene)
+        self.retarder = challenge.startswith("retarder-control-")
+        self.film_control = tee if challenge.startswith("film-control-") else None
         mesh_digest = sha256(tee["vertices"].tobytes() + repr(tee["faces"]).encode()).hexdigest()
         obj = write_centered_obj(tee, cache_root() / "tee" / f"{scene}-{mesh_digest}.obj")
         tee_bsdf = material_challenge(challenge) or scene_materials(bundle)["tee"]
@@ -214,6 +220,13 @@ class MitsubaWrist:
             raise RuntimeError("reason=wrist_closed")
         snapshot = packet["mitsuba_snapshot"]
         payload = {key: snapshot[key] for key in ("wrist_camera", "link_matrices", "t_matrix")}
+        if self.film_control is not None or (self.retarder and camera != "polarization"):
+            if camera not in ("rgb", "polarization") or offset is not None:
+                raise ValueError("film control only supports physical RGB and polarization")
+            # A fixed transform below the table suppresses all T-dependent paths.
+            hidden = np.eye(4)
+            hidden[:3, 3] = [-2.3, 0.084, -4.0]
+            payload["t_matrix"] = hidden.tolist()
         if packet.get("episode_start") is not None:
             from sensor_sim.scenes.goal_outline import goal_transform
 
@@ -250,8 +263,21 @@ class MitsubaWrist:
                 self.apply(self.scene, payload)
             path = self.folder / f"{packet['snapshot_id']}-stokes.exr"
             products = self.render_stokes(self.scene, path, samples, seed)
+            if self.film_control is not None:
+                from sensor_sim.sensors.film_control import encode
+
+                products = encode(products, payload["wrist_camera"], snapshot["t_matrix"], self.film_control)
             if scale != 1.0:
                 products["stokes"] *= scale
+            if self.analyzer_gain:
+                from sensor_sim.sensors.analyzer import noisy_film
+
+                products = dict(products, stokes=noisy_film(products["stokes"], self.analyzer_gain, seed))
+            if self.film_control is not None or self.analyzer_gain:
+                # Persist the film read by the policy, including the selected observation model.
+                from sensor_sim.sensors.mitsuba.backend import write_stokes
+
+                write_stokes(products["stokes"], path)
             return products
         # The right-eye twin scene is used when parallel stereo sets _force_eye.
         eye = getattr(self._force_eye, "value", "left")
@@ -299,6 +325,7 @@ def build_session(scene: str, *, spp: int, sensors, seed: int = 0, frames_dir: P
         challenge=sensors.challenge,
         room_colors=sensors.room_colors,
     )
+    wrist.analyzer_gain = sensors.analyzer_gain
     session = SensorSession(wrist, spp=spp, stereo_parallel=sensors.stereo_parallel)
     if sensors.challenge == "dim":
         session.camera.max_e_per_unit = DIM_MAX_E_PER_UNIT

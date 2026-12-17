@@ -2,7 +2,8 @@
 
     uv run python -m sensor_sim.cli.launch scripts/experiments/goal_leak.py OUT.jsonl
 
-The sampler puts the T on the goal's stem axis, 100-125 mm behind the goal. The scripted expert runs here with the T
+Use --offset to test 60000–60031 with eight blind strategies on the offset sampler.
+The original sampler puts the T on the goal's stem axis, 100-125 mm behind the goal. The scripted expert runs here with the T
 pose replaced by that rule. After the fingers reach the assumed T, the assumed T moves and turns with the hand. The
 true T pose and the contact forces never reach the expert in the blind modes. Physics only, no rendering. The starts
 come from the unused end of the training pool.
@@ -67,14 +68,52 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--offset", action="store_true")
+    parser.add_argument(
+        "--mode",
+        nargs="+",
+        choices=["true_pose", "goal_middle", "goal_far", "center", "near", "left", "right", "left_turn", "right_turn"],
+    )
+    parser.add_argument("--lead-mm", type=float)
+    parser.add_argument("--lookahead-mm", type=float)
     args = parser.parse_args()
-    config = load_config(CONFIG, [])
+    modes = MODES
+    starts = STARTS
+    if args.offset:
+        starts = range(60000, 60032)
+        modes = {
+            **MODES,
+            "center": 0.120,
+            "near": 0.095,
+            "left": 0.113,
+            "right": 0.113,
+            "left_turn": 0.113,
+            "right_turn": 0.113,
+        }
+    if args.mode and set(args.mode) - modes.keys():
+        parser.error("additional blind strategies require --offset")
+    if args.mode:
+        modes = {m: modes[m] for m in args.mode}
+    if args.lead_mm is not None:
+        from sensor_sim.tasks.place_t import expert
+
+        expert.PUSH_LEAD_MAX_M = args.lead_mm / 1000.0
+    if args.lookahead_mm is not None:
+        from sensor_sim.tasks.place_t import expert
+
+        expert.LOOKAHEAD_M = args.lookahead_mm / 1000.0
+    config = load_config(CONFIG, ["task.sampler=kitchen1-offset-v4"] if args.offset else [])
     task = make_task(config)
     with closing(make_env(config, "kitchen1")) as env, args.out.open("x") as out:
-        for mode, distance in MODES.items():
-            for seed in STARTS:
+        for mode, distance in modes.items():
+            for seed in starts:
                 packet = env.reset(seed)
                 assumed = None if distance is None else AssumedT(packet, distance)
+                if assumed is not None and mode.startswith(("left", "right")):
+                    sign = 1 if mode.startswith("left") else -1
+                    assumed.position[:2] += sign * 0.012 * np.array([np.cos(assumed.yaw), np.sin(assumed.yaw)])
+                    if mode.endswith("turn"):
+                        assumed.yaw += sign * 0.12
                 for _ in range(125):
                     shown = packet if assumed is None else assumed.packet(packet)
                     packet = env.step(clip_policy_action(task.expert_action(shown)))
