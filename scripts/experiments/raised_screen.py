@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 from directional_screen import episode_data
 from kitchen1_screen import geometry_range
+from raised_gate import screen_identity
 from scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt
 from verify_run import SensorReplay
 
@@ -20,20 +21,37 @@ from sensor_sim.sensors.measurements import _fit_map
 from sensor_sim.sensors.policy_inputs import polarization_input
 
 
-def screen(trace, output):
+def screen(trace, output, starts=range(27000, 27128)):
+    config = load_config(Path("configs/experiments/kitchen1-raised.yaml"))
     if trace:
         records = json.loads(trace.read_text())["episodes"]
         if [e["seed"] for e in records] != list(range(20000, 20032)):
             raise ValueError("expected development traces")
+        if any(e["start"]["version"] != config.task.sampler for e in records):
+            raise ValueError("sampler mismatch")
     else:
         from contextlib import closing
 
-        from sensor_sim.envs.factory import make_env
+        from raised_gate import require_screen
 
-        cfg = load_config(Path("configs/experiments/kitchen1-raised.yaml"))
+        from sensor_sim.envs.factory import make_env
+        from sensor_sim.sim.directional import SHARED
+
+        if config.task.sampler != SHARED or config.task.development_starts:
+            raise ValueError("reserved resets need shared production config")
+        identities = {
+            c: screen_identity(
+                load_config(Path("configs/experiments/kitchen1-raised.yaml"), [f"sensors.challenge={c}"])
+            )
+            for c in PAIRED
+        }
+        # The 26000 block was opened by an earlier mount sweep. It only previews the miss rate.
+        if starts.start != 26000:
+            require_screen(output.with_name("paired-dev.jsonl"), resets=False, identities=identities)
+        cfg = config
         records = []
         with closing(make_env(cfg, "kitchen1", backend="fake")) as env:
-            for seed in range(27000, 27128):
+            for seed in starts:
                 p = env.reset(seed)
                 records.append(dict(seed=seed, packet=p, goal=p["goal"], goal_yaw=p["goal_yaw"]))
     tee = load_setup_tee(data_root(), "kitchen1")
@@ -41,6 +59,7 @@ def screen(trace, output):
     with output.open("x") as out:
         for cell in PAIRED:
             cfg = load_config(Path("configs/experiments/kitchen1-raised.yaml"), [f"sensors.challenge={cell}"])
+            identity = screen_identity(cfg)
             renderer = SensorReplay(cfg)
             try:
                 session = renderer.session
@@ -90,6 +109,7 @@ def screen(trace, output):
                                 json.dumps(
                                     dict(
                                         cell=cell,
+                                        identity=identity,
                                         seed=seed,
                                         stage=stage,
                                         goal_pixels=int(goal.sum()),
@@ -110,6 +130,7 @@ def screen(trace, output):
                         noise = np.sqrt(np.mean((pol - repeat)[inside] ** 2) / 2)
                         row = dict(
                             cell=cell,
+                            identity=identity,
                             seed=seed,
                             stage=stage,
                             goal_pixels=int(goal.sum()),
@@ -125,4 +146,7 @@ def screen(trace, output):
 
 
 if __name__ == "__main__":
-    screen(None if sys.argv[1] == "--resets" else Path(sys.argv[1]), Path(sys.argv[2]))
+    if sys.argv[1] == "--preview":
+        screen(None, Path(sys.argv[2]), range(26000, 26128))
+    else:
+        screen(None if sys.argv[1] == "--resets" else Path(sys.argv[1]), Path(sys.argv[2]))

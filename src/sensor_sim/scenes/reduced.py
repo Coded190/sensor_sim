@@ -3,7 +3,18 @@
 import numpy as np
 
 CELLS = tuple(f"raised-{m}-{v}" for m in ("matte", "plastic") for v in ("nominal", "oblique"))
-VIEWS = ("minus100", "plus80")
+# Retired lateral offsets. Their approach frames lose the T. Kept so old evidence can be replayed.
+LATERAL = ("minus100", "plus80")
+CELLS += tuple(f"raised-{m}-{v}" for m in ("matte", "plastic") for v in LATERAL)
+# Rear side mounts. A camera beside or ahead of the hand sees the hand mirrored in the T, which
+# cancels the polarization signal. From behind, the mirror direction leaves over the far side.
+# Metres in the wrist camera's horizontal frame: side, forward, up, aim forward, aim side. Then fov in degrees.
+MOUNTS = {
+    "left": (-0.22, -0.14, 0.075, 0.08, -0.055, 50.0),
+    "right": (0.22, -0.14, 0.075, 0.08, 0.055, 54.0),
+}
+AIM_DROP_M = 0.15
+VIEWS = tuple(MOUNTS)
 PAIRED = tuple(f"raised-{m}-{v}" for m in ("matte", "plastic") for v in VIEWS)
 CELLS += PAIRED
 WIDTH = 0.005
@@ -17,6 +28,31 @@ def lateral(camera, view):
         raise ValueError("vertical wrist axis")
     offset = {"minus100": -0.1, "plus80": 0.08}[view]
     return dict(camera, origin_m=(np.asarray(camera["origin_m"]) + offset * side / length).tolist())
+
+
+def mount(camera, view):
+    side, forward, up, aim, aside, fov = MOUNTS[view]
+    origin = np.asarray(camera["origin_m"], dtype=float)
+    ahead = np.subtract(camera["target_m"], origin)
+    ahead[2] = 0
+    length = np.linalg.norm(ahead)
+    if not length:
+        raise ValueError("vertical wrist axis")
+    ahead /= length
+    right = np.cross(ahead, [0.0, 0.0, 1.0])
+    return dict(
+        camera,
+        origin_m=(origin + side * right + forward * ahead + [0, 0, up]).tolist(),
+        target_m=(origin + aim * ahead + aside * right - [0, 0, AIM_DROP_M]).tolist(),
+        up=[0.0, 0.0, 1.0],
+        fov_deg=fov,
+    )
+
+
+def adjust(camera, view):
+    if view in MOUNTS:
+        return mount(camera, view)
+    return oblique(camera) if view == "oblique" else lateral(camera, view)
 
 
 def oblique(camera):

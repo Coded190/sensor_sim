@@ -314,8 +314,6 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
     from sensor_sim.scenes.reduced import CELLS
     from sensor_sim.sensors.base import SENSOR_NAMES
 
-    if config.task.sampler == "kitchen1-shared-v2" and not config.task.development_starts:
-        raise ConfigError("shared hand resets require development starts")
     if config.task.development_starts and config.sensors.challenge not in CELLS:
         raise ConfigError("development starts require a raised study cell")
     if config.sensors.challenge in CELLS and (

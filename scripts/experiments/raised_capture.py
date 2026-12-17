@@ -9,7 +9,7 @@ from contextlib import closing
 from pathlib import Path
 
 import numpy as np
-from raised_bank import CONFIG, Replay, digest, identity
+from raised_bank import CONFIG, PRODUCTION_COUNTS, Replay, complete_quartet, digest, identity
 
 from sensor_sim.config import load_config
 from sensor_sim.envs.capture import capture_plan
@@ -94,8 +94,14 @@ def execute(bank, root, dev, screens=None):
     for key, split in splits.items():
         spec = frozen["splits"][key]
         seeds = tuple(spec["kept"])
-        if len(seeds) != {"train_pool": 50, "probe_validation": 10, "probe_test": 20, "screen_dev": 2}[key]:
+        if len(seeds) != {**PRODUCTION_COUNTS, "screen_dev": 2}[key]:
             raise ValueError("split size")
+        if not dev:
+            rows = {r["seed"]: r for r in spec["attempts"]}
+            for i in range(0, len(seeds), 4):
+                block = list(seeds[i : i + 4])
+                if complete_quartet([rows[j] for j in block], training=split == "train") != block:
+                    raise ValueError("invalid training quartet")
         reference = None
         for cell in PAIRED:
             start = time.monotonic()

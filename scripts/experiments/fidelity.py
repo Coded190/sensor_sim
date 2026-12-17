@@ -89,10 +89,31 @@ def stereo(left, right, fov, baseline):
         n = vol.argmin(0)
         first, second = np.partition(vol, 1, axis=0)[:2]
         valid = (n > 0) & (n < len(costs) - 1) & np.isfinite(second) & (first < 0.9 * second)
-        prev, r = vol[n - 1, y, x], vol[(n + 1).clip(max=len(costs) - 1), y, x]
-        with np.errstate(invalid="ignore", divide="ignore"):
-            offset = (prev - r) / (2 * (prev + r - 2 * first))
-        return np.where(valid, n + np.nan_to_num(offset).clip(-0.5, 0.5), np.nan)
+
+        # Fit a fractional translation on both sides of the winning match.
+        # Interpolate the sharper patch. A parabola through discrete SAD
+        # values biases the result towards integer disparities.
+        def mean(t):
+            return uniform_filter(t.mean(2), 7)
+
+        a, b = a.astype(float), b.astype(float)
+        offset = np.zeros_like(first)
+        best = np.full_like(first, np.inf)
+        for d in np.unique(n[valid]):
+            aligned = np.roll(b, int(d), axis=1)
+            diff = a - aligned
+            for sign in (-1, 1):
+                for src, residual, direction in ((a, -diff, -sign), (aligned, diff, sign)):
+                    gradient = np.roll(src, direction, axis=1) - src
+                    cross = mean(residual * gradient)
+                    power = mean(gradient**2)
+                    fraction = np.clip(cross / np.maximum(power, 1e-12), 0, 0.5)
+                    # The constant squared residual cancels across the four fits.
+                    error = fraction**2 * power - 2 * fraction * cross
+                    update = (n == d) & (error < best)
+                    best[update] = error[update]
+                    offset[update] = sign * fraction[update]
+        return np.where(valid, n + offset, np.nan)
 
     dl = solve(left, right)
     dr = solve(right[:, ::-1], left[:, ::-1])[:, ::-1]

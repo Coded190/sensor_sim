@@ -457,10 +457,15 @@ def _evaluate(
         "policy": kind,
         "study": {
             "train_seed": config.train_seed,
-            "demos": config.train.episodes,
+            "demos": config.train.episodes
+            or (
+                json.loads((final / "metrics.json").read_text()).get("demos")
+                if (final / "metrics.json").is_file()
+                else None
+            ),
             "modality_dropout": float(config.policy.options.get("modality_dropout", 0.0)),
             "dropped": sorted(config.eval.drop_sensors),
-            "challenge": config.eval.challenge,
+            "challenge": config.eval.challenge or config.sensors.challenge,
         },
         "n_action_steps": ta,
         "control_hz": CONTROL_HZ,

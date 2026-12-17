@@ -57,9 +57,13 @@ def test_pairs():
         paired(a, b, [0] * 8, shared=True)
 
 
-def test_shared_sampler_is_development_only():
-    with pytest.raises(ConfigError, match="development"):
-        load_config(Path("configs/experiments/kitchen1-raised.yaml"), ["task.sampler=kitchen1-shared-v2"])
+def test_shared_sampler_serves_production():
+    """The optical gate holds production back. The config must be able to describe it."""
+    path = Path("configs/experiments/kitchen1-raised.yaml")
+    cfg = load_config(path)
+    assert cfg.task.sampler == "kitchen1-shared-v2" and not cfg.task.development_starts
+    with pytest.raises(ConfigError, match="raised study cell"):
+        load_config(path, ["task.development_starts=true", "sensors.challenge=''"])
 
 
 def test_shared_quartet():
@@ -77,3 +81,31 @@ def test_shared_quartet():
     for p in packets:
         assert p["episode_start"]["version"] == config.task.sampler
         np.testing.assert_array_equal(p["state"], packets[0]["state"])
+
+
+def test_fractional_stereo():
+    from scipy.ndimage import shift
+
+    left = np.random.default_rng(421).random((128, 128, 3))
+    right = shift(left, (0, -2.4, 0), order=1)
+    distance = stereo(left, right, 90, 0.018)
+    y, x = np.indices(distance.shape)
+    truth = 0.018 * np.sqrt(64**2 + (x - 63.5) ** 2 + (y - 63.5) ** 2) / 2.4
+    error = np.abs(distance - truth)[10:-10, 10:-10]
+    assert np.isfinite(error).mean() > 0.98
+    assert np.nanpercentile(error, 95) < 0.001
+
+
+def test_quartet_rejection():
+    from scripts.experiments.raised_bank import complete_quartet
+
+    from sensor_sim.sim.directional import DIRECTIONS
+
+    rows = [dict(seed=i, direction=d, success=True, reset_state="a") for i, d in enumerate(DIRECTIONS)]
+    assert complete_quartet(rows, training=True) == [0, 1, 2, 3]
+    rows[2]["success"] = False
+    assert complete_quartet(rows, training=True) == []
+    assert complete_quartet(rows, training=False) == [0, 1, 2, 3]
+    rows[1]["reset_state"] = "b"
+    with pytest.raises(ValueError, match="quartet"):
+        complete_quartet(rows, training=False)

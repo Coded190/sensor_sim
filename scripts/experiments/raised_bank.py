@@ -62,6 +62,7 @@ def identity(dev):
 
 def save_trial(env, task, seed, folder):
     p = env.reset(seed)
+    reset_state = hashlib.sha256(np.asarray(p["state"]).tobytes()).hexdigest()
     packets = [p]
     actions = []
     for _ in range(125):
@@ -71,7 +72,11 @@ def save_trial(env, task, seed, folder):
         packets.append(p)
     pose = env.predicate_pose()
     result = dict(
-        seed=seed, success=bool(task.success(pose)), direction=p["episode_start"]["direction"], **task.metrics(pose)
+        seed=seed,
+        reset_state=reset_state,
+        success=bool(task.success(pose)),
+        direction=p["episode_start"]["direction"],
+        **task.metrics(pose),
     )
     path = folder / f"{seed}.json.gz"
     with atomic_path(path) as tmp, gzip.open(tmp, "wt", compresslevel=2) as f:
@@ -79,6 +84,25 @@ def save_trial(env, task, seed, folder):
     result["sha256"] = digest(path)
     write_json(folder / f"{seed}.json", result)
     return result
+
+
+def complete_quartet(rows, *, training):
+    from sensor_sim.sim.directional import DIRECTIONS
+
+    first = rows[0]["seed"]
+    if (
+        first % 4
+        or [r["seed"] for r in rows] != list(range(first, first + 4))
+        or tuple(r["direction"] for r in rows) != DIRECTIONS
+        or len({r["reset_state"] for r in rows}) != 1
+    ):
+        raise ValueError("unpaired reset quartet")
+    if training and not all(r["success"] for r in rows):
+        return []
+    return [r["seed"] for r in rows]
+
+
+PRODUCTION_COUNTS = {"train_pool": 52, "probe_validation": 8, "probe_test": 20}
 
 
 def bank(folder, dev, screens=None):
@@ -94,7 +118,7 @@ def bank(folder, dev, screens=None):
     write_json(pin, key)
     cfg = load_config(CONFIG, [f"task.development_starts={str(dev).lower()}"])
     task = make_task(cfg)
-    splits = [("screen_dev", 2)] if dev else [("train_pool", 50), ("probe_validation", 10), ("probe_test", 20)]
+    splits = [("screen_dev", 2)] if dev else list(PRODUCTION_COUNTS.items())
     manifest = {}
     with closing(make_env(cfg, "kitchen1")) as env:
         for split, n in splits:
@@ -107,10 +131,10 @@ def bank(folder, dev, screens=None):
                 if row["seed"] != seed or digest(folder / f"{seed}.json.gz") != row["sha256"]:
                     raise ValueError("corrupt trial")
                 attempts.append(row)
-                if split != "train_pool" or (
-                    row["success"] and sum(k % 4 == seed % 4 for k in kept) < (13 if seed % 4 < 2 else 12)
-                ):
+                if dev:
                     kept.append(seed)
+                elif len(attempts) % 4 == 0:
+                    kept.extend(complete_quartet(attempts[-4:], training=split == "train_pool"))
                 print(f"event=bank seed={seed} kept={len(kept)} success={row['success']}", flush=True)
                 if len(kept) == n:
                     break

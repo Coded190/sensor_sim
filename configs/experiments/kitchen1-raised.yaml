@@ -10,12 +10,13 @@ robot:
   type: franka_panda
 task:
   type: place_t
-  sampler: kitchen1-directional-v1
+  sampler: kitchen1-shared-v2
 sensors:
-  challenge: raised-plastic-plus80
+  challenge: raised-plastic-left
   room_colors: true
   renderer: mitsuba
-  spp: 32
+  # At 32 the gate fails by render noise alone: sound starts with a true ratio near 4.5 sometimes draw below 3.
+  spp: 64
   film_px: 256
 
 policy:
@@ -28,7 +29,7 @@ policy:
 
 collect:
   steps: 125
-  episodes: 50
+  episodes: 52
   require_success: true
   max_attempts: 100
   disturb_m: 0.0

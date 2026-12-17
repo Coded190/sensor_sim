@@ -23,7 +23,7 @@ def test_raised_cells():
         assert eval_seed(cfg, 0) == 30000
     dev = load_config(CONFIG, ["sim.type=fake", "task.development_starts=true"])
     assert eval_seed(dev, 0) == 20016
-    assert len(hashes) == 8 and scene_provenance(dev, "kitchen1")["scene_sha256"] not in hashes
+    assert len(hashes) == len(CELLS) == 12 and scene_provenance(dev, "kitchen1")["scene_sha256"] not in hashes
     with pytest.raises(ValueError, match="directional"):
         load_config(CONFIG, ["task.sampler=''"])
 
@@ -39,6 +39,26 @@ def test_oblique_packet():
         assert session.view_packet(packet)["mitsuba_snapshot"]["wrist_camera"]["origin_m"] == [0.0, y, 1.0]
     assert camera["origin_m"] == [0.0, 0.0, 1.0]
     assert adjusted["target_m"] == camera["target_m"]
+
+
+def test_rear_mounts():
+    """The camera stays behind the hand at every wrist angle, and the mirror direction leaves ahead of it."""
+    from sensor_sim.scenes.reduced import MOUNTS, mount
+
+    for yaw in np.linspace(0, 2 * np.pi, 9):
+        ahead = np.array([np.cos(yaw), np.sin(yaw), 0.0])
+        right = np.cross(ahead, [0.0, 0.0, 1.0])
+        camera = dict(
+            origin_m=[0.2, -0.1, 0.1], target_m=(np.array([0.2, -0.1, 0.1]) + 0.6 * ahead - [0, 0, 0.8]).tolist()
+        )
+        for view, (side, forward, up, *_, fov) in MOUNTS.items():
+            new = mount(camera, view)
+            moved = np.subtract(new["origin_m"], camera["origin_m"])
+            np.testing.assert_allclose([moved @ right, moved @ ahead, moved[2]], [side, forward, up], atol=1e-9)
+            assert new["fov_deg"] == fov and forward < 0 and camera["origin_m"] == [0.2, -0.1, 0.1]
+            assert np.sign(side) == (-1 if view == "left" else 1)
+    with pytest.raises(ValueError, match="vertical"):
+        mount(dict(origin_m=[0, 0, 1], target_m=[0, 0, 0]), "left")
 
 
 def test_two_sites():
@@ -102,6 +122,8 @@ def test_optical_gate(tmp_path):
         require_screen(path, resets=False)
 
     check(rows)
+    with pytest.raises(ValueError, match="identity mismatch"):
+        require_screen(path, resets=False, identities={c: {"sampler": "shared"} for c in PAIRED})
     for invalid in [
         rows[1:],
         rows + [rows[0]],
