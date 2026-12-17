@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from sensor_sim.config import ExperimentConfig, replace
+from sensor_sim.config import ExperimentConfig
 from sensor_sim.envs.closed_loop import clip_policy_action
 from sensor_sim.envs.factory import make_env, make_sensor_session, make_task
 from sensor_sim.envs.timing import (
@@ -191,7 +191,7 @@ def evaluate(config: ExperimentConfig, run: RunLayout, scene: str) -> dict:
         metrics,
         required=(config.require_scene_provenance or bool(config.eval.target_scene)),
     )
-    shown = replace(config, sensors={"challenge": config.eval.challenge}) if config.eval.challenge else config
+    shown = config.evaluation_view()
     target = scene_provenance(shown, target_scene)
     if config.eval.target_scene and target["scene_sha256"] != config.eval.target_scene_sha256:
         raise ClosedLoopError(
@@ -337,6 +337,7 @@ def _evaluate(
                             "obs_need_to_consume_s": replan_stall_s,
                             "replan_stall_s": replan_stall_s,
                             "age_s": age_s,
+                            "capture_to_action_s": policy_started + policy_s - obs.kick_wall_s,
                             "produce_s": produce_s,
                             "used_finish_until_complete": used_finish,
                             "realtime_chunk": rt_chunk,

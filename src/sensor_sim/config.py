@@ -56,7 +56,7 @@ class SensorConfig:
     spp: int = 32  # samples per pixel for physical renders; smoke runs use 1
     # Film width and height of every wrist camera (fast and physical). The
     # policy reads 128 x 128; an integer multiple is box-averaged down to it.
-    film_px: int = 512
+    film_px: int = 128
     analyzer_gain: int = 0  # electrons per unit radiance. Zero retains ideal physical Stokes.
     # Opt-in render speed-ups for the stereo pair (off in the reference runs).
     stereo_parallel: bool = False
@@ -129,6 +129,8 @@ class EvalConfig:
     # Study settings. Each one adds to the eval file's name (``eval_key``); the checkpoint stays the same.
     version: str = ""  # sensors to evaluate on, when they differ from policy.version (trained on fast, run on physical)
     drop_sensors: tuple[str, ...] = ()  # sensors that are missing during the eval
+    target_film_px: int = 0
+    target_spp: int = 0
     target_scene: str = ""
     target_scene_sha256: str = ""
     challenge: str = ""  # perceptual challenge shown only at eval
@@ -169,6 +171,15 @@ class ExperimentConfig:
             key += "rgb" if self.policy.options.get("dropout_rgb") else ""
         return key
 
+    def evaluation_view(self) -> ExperimentConfig:
+        """Resolve the target camera without changing the checkpoint source."""
+        shown = self
+        if self.eval.challenge:
+            shown = replace(shown, sensors={"challenge": self.eval.challenge})
+        if self.eval.target_film_px:
+            shown = replace(shown, sensors={"film_px": self.eval.target_film_px, "spp": self.eval.target_spp})
+        return shown
+
     @property
     def eval_key(self) -> str:
         """``seed<key>`` names the eval file and trace: the checkpoint plus every eval study setting."""
@@ -179,6 +190,8 @@ class ExperimentConfig:
             key += f"-without_{'+'.join(sorted(self.eval.drop_sensors))}"
         if self.eval.challenge:
             key += f"-in_{self.eval.challenge}"
+        if self.eval.target_film_px:
+            key += f"-render_{self.eval.target_film_px}px_{self.eval.target_spp}spp"
         if self.eval.target_scene:
             key += f"-room_{self.eval.target_scene}-{self.eval.target_scene_sha256[:12]}"
         return key
@@ -338,6 +351,9 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
             raise ConfigError("scenes must include at least one room")
         if any(not name or name in {".", ".."} or "/" in name or "\\" in name for name in names):
             raise ConfigError(f"{kind} must contain valid names")
+    px, spp = config.eval.target_film_px, config.eval.target_spp
+    if (px or spp) and (px <= 0 or px % 128 or spp <= 0):
+        raise ConfigError("eval.target_film_px must be a positive multiple of 128 with positive eval.target_spp")
     target = config.eval.target_scene
     target_hash = config.eval.target_scene_sha256
     if target and (len(config.scenes) != 1 or not target.isidentifier()):

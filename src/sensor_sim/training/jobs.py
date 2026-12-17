@@ -95,10 +95,9 @@ def evaluation_plan(config, weights, source, target):
 
 
 def verify_evaluation(config, scene, folder, record):
-    from sensor_sim.config import replace
     from sensor_sim.scenes.provenance import scene_provenance
 
-    shown = replace(config, sensors={"challenge": config.eval.challenge}) if config.eval.challenge else config
+    shown = config.evaluation_view()
     source = scene_provenance(config, scene)
     target = scene_provenance(shown, config.eval.target_scene or scene)
     if config.eval.target_scene and target["scene_sha256"] != config.eval.target_scene_sha256:

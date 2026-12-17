@@ -102,3 +102,20 @@ def test_eval_uses_pinned_target_with_source_checkpoint(tmp_path, monkeypatch):
     wrong = replace(transfer, eval={"target_scene_sha256": "0" * 64})
     with pytest.raises(ClosedLoopError, match="eval_target_digest_mismatch"):
         evaluation.evaluate(wrong, run, "kitchen1")
+
+
+def test_render_target_keeps_source_and_separates_results():
+    from sensor_sim.config import ConfigError, load_config
+
+    assert (load_config().sensors.film_px, load_config().sensors.spp) == (128, 32)
+    base = ["sensors.film_px=256", "sensors.spp=64"]
+    source = load_config(overrides=base)
+    trial = load_config(overrides=[*base, "eval.target_film_px=128", "eval.target_spp=32"])
+    assert trial.sensors == source.sensors
+    assert trial.checkpoint_key == source.checkpoint_key
+    assert trial.eval_key != source.eval_key
+    shown = trial.evaluation_view()
+    assert (shown.sensors.film_px, shown.sensors.spp) == (128, 32)
+    for bad in (["eval.target_spp=32"], ["eval.target_film_px=128"], ["eval.target_film_px=64", "eval.target_spp=32"]):
+        with pytest.raises(ConfigError):
+            load_config(overrides=[*base, *bad])

@@ -1,0 +1,49 @@
+# Polarization-coded optical control
+name: kitchen1-control
+seed: 0
+require_scene_provenance: true
+scenes: [kitchen1]
+
+sim:
+  type: isaac
+robot:
+  type: franka_panda
+task:
+  type: place_t
+  sampler: kitchen1-offset-v4
+sensors:
+  challenge: retarder-control-left
+  room_colors: true
+  renderer: mitsuba
+  spp: 32
+  film_px: 128
+
+policy:
+  type: act
+  condition: stokes
+  version: physical
+  options:
+    pretrained_stems: true
+    dropout_rgb: false
+
+collect:
+  steps: 125
+  episodes: 52
+  # RQ1 reads physical RGB and polarization only. The frozen bank can render any other stream later.
+  conditions: [stokes]
+  versions: [physical]
+  require_success: true
+  max_attempts: 100
+  disturb_m: 0.0
+train:
+  steps: 12500
+  batch_size: 8
+  lr: 1.0e-4
+  save_every: 0
+  keep_last: 3
+eval:
+  episodes: 128
+  mode: sync
+  steps: 125
+  device: cuda
+  conditions: [s0_rgb, stokes]
