@@ -1,6 +1,8 @@
 """Roll out trained policies while physics advances during a fixed delay, or while polarization drops out.
 
-    uv run python scripts/experiments/delay_outage.py ROOT OUT.jsonl --cells raised-plastic-left raised-plastic-right
+    uv run python -m sensor_sim.cli.launch scripts/experiments/delay_outage.py ROOT OUT.jsonl --cell raised-plastic-left
+
+Run each cell in its own process. Isaac starts only once per process.
 
 The delay is imposed in control ticks of 50 ms. It is an assumption, not a measured latency. A plan computed from the
 image at tick t starts at tick t + delay, and the robot holds still before the first plan arrives. Lost polarization
@@ -144,9 +146,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--cells", nargs="+", required=True)
+    parser.add_argument("--cell", required=True)
     parser.add_argument("--seeds", nargs="+", type=int, default=(0, 1, 2))
     args = parser.parse_args()
     with args.out.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        run(args.root, args.out, args.cells, args.seeds)
+        run(args.root, args.out, [args.cell], args.seeds)
