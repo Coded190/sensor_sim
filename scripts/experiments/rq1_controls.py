@@ -33,6 +33,7 @@ from sensor_sim.config import load_config
 from sensor_sim.policies.encoders.data import FRAME_INDEX, FRAMES
 from sensor_sim.runs import RunLayout
 from sensor_sim.utils.files import write_json
+from sensor_sim.utils.seeding import seed_everything
 
 if __package__:
     from scripts.experiments.paired_act import paired
@@ -195,6 +196,8 @@ def step(action, control, view, seed, runs, out):
     """One fit or one evaluation. Isaac starts only once per process, so each gets its own."""
     run = layout(runs, out, control, view)
     config = settings(control, view, seed)
+    # As the sensor-sim command does, so a control starts from the same weights as the normal policy.
+    seed_everything(config.train_seed if action == "fit" else config.seed)
     if action == "fit":
         fit(control, run, config)
     else:
