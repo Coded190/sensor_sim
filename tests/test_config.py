@@ -4,15 +4,42 @@ from __future__ import annotations
 
 import pytest
 
-from sensor_sim.config import ConfigError, ExperimentConfig, load_config, to_dict
+from sensor_sim.config import ConfigError, ExperimentConfig, load_config, replace, to_dict
 from sensor_sim.paths import repo_path
 
 
 def test_shipped_configs_load():
     experiment = load_config(repo_path("configs", "experiments", "place-t-sensor-comparison.yaml"))
-    assert experiment == ExperimentConfig()  # the file spells out every default
+    # The file spells out every default except the film, which stays at its historical 512 px.
+    assert experiment == replace(ExperimentConfig(), sensors={"film_px": 512})
     smoke = load_config(repo_path("configs", "smoke.yaml"))
     assert smoke.name == "smoke" and smoke.scenes == ("kitchen1",) and smoke.sensors.spp == 1
+
+
+# Film width in px and samples per pixel of every shipped config. A config that relied on a default
+# would silently render differently when the default changes, as film_px did from 512 to 128.
+RENDER_PINS = {
+    "experiments/kitchen1-control.yaml": (128, 32),
+    "experiments/kitchen1-directional.yaml": (256, 32),
+    "experiments/kitchen1-raised.yaml": (256, 64),
+    "experiments/place-t-profile.yaml": (512, 32),
+    "experiments/place-t-sensor-comparison.yaml": (512, 32),
+    "experiments/push-t-kitchen1-prelim.yaml": (256, 32),
+    "experiments/push-t-kitchen1-rq1-act.yaml": (256, 32),
+    "smoke.yaml": (128, 1),
+}
+
+
+def test_every_config_pins_its_render_settings():
+    import yaml
+
+    root = repo_path("configs")
+    assert {str(p.relative_to(root)) for p in root.rglob("*.yaml")} == set(RENDER_PINS)
+    for name, expected in RENDER_PINS.items():
+        sensors = yaml.safe_load((root / name).read_text())["sensors"]
+        assert {"film_px", "spp"} <= set(sensors), name
+        config = load_config(root / name)
+        assert (config.sensors.film_px, config.sensors.spp) == expected, name
 
 
 def test_overrides_are_typed():

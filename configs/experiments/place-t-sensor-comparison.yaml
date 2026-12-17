@@ -14,6 +14,7 @@ task:
 sensors:
   renderer: mitsuba
   spp: 32              # samples per pixel for physical renders
+  film_px: 512         # pinned: the default was 512 when this comparison ran; it is 128 since cfbd179
   stereo_parallel: false
   stereo_policy_res: false
   stereo_shared_film: false

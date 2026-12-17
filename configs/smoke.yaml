@@ -3,6 +3,7 @@ name: smoke
 scenes: [kitchen1]
 sensors:
   spp: 1
+  film_px: 128
 collect:
   steps: 8
 train:
