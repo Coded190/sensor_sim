@@ -119,6 +119,16 @@ def load(plan, root, material):
     return arrays, outcomes
 
 
+def restore_splits(record):
+    """Restore tuple-valued sampler ranges after JSON decoding for the live verifier."""
+    for side in ("source", "target"):
+        splits = record["provenance"][side]["scene"]["sampler"]["splits"]
+        for key, bounds in splits.items():
+            if not isinstance(bounds, list) or len(bounds) != 2 or any(type(x) is not int for x in bounds):
+                raise ValueError(f"invalid sampler range {key}")
+            splits[key] = tuple(bounds)
+
+
 def verify(plan, root, material):
     """Recompute every plan hash from the weights, scene and code on disk."""
     from rq1_queue import CONFIG
@@ -132,6 +142,7 @@ def verify(plan, root, material):
                 job = pick(plan["jobs"], f"raised-{material}-{view}", seed, role)
                 record = json.loads((root / job["output"]).read_text())
                 config = load_config(CONFIG, job["overrides"])
+                restore_splits(record)
                 verify_evaluation(config, "kitchen1", root / job["checkpoint"] / "final", record)
 
 
