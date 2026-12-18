@@ -1,0 +1,140 @@
+# Backend capability matrix (plan P1.6). For each capability, "backend" is what the backend offers and
+# "repository" is what this repository integrates, both with registry status values. Installed versions
+# and probes: baseline/p1.1/environment.json and phase-1/mitsuba-capabilities.json on hologram.
+schema: 1
+reviewed: 2026-12-17
+backends:
+- id: mitsuba
+  name: Mitsuba 3 (patched source build)
+  version: "3.9.1, Dr.Jit 1.5.0; variants scalar_rgb, scalar_spectral, cuda_ad_rgb, cuda_ad_mono_polarized, cuda_ad_spectral_polarized"
+  integration: sensors
+  evidence: Every wrist film; plugin load and timing probe 2026-12-17 (mitsuba-capabilities.json)
+  references: ["https://mitsuba.readthedocs.io/en/stable/src/plugin_reference.html"]
+- id: isaac_rtx
+  name: Isaac Sim RTX renderer (real-time and path-traced modes)
+  version: "Isaac Sim 5.1.0.0, Isaac Lab 2.3.0"
+  integration: none
+  evidence: The repository starts Isaac with its renderer off (sim/isaac/backend.py _kit_args); Isaac supplies poses only. Capabilities below are from Omniverse RTX documentation, not tested here; 5.1 defaults unconfirmed
+  references:
+  - https://docs.omniverse.nvidia.com/materials-and-rendering/latest/rtx-renderer_pt.html
+  - https://docs.isaacsim.omniverse.nvidia.com/6.1.0/reference_material/rendering_modes.html
+  - https://isaac-sim.github.io/IsaacLab/release/3.0.0/source/how-to/configure_rendering.html
+- id: blender_cycles
+  name: Blender Cycles
+  version: "Blender 4.5.9 LTS; OptiX and CUDA devices see the RTX 5080"
+  integration: check_script
+  evidence: scripts/checks/blender_depth_check.py renders distances on the CPU to check Mitsuba depth; scene export and colour baking use Blender but not for sensor films
+  references: ["https://docs.blender.org/manual/en/4.5/render/cycles/index.html"]
+- id: blender_eevee
+  name: Blender EEVEE Next
+  version: "Blender 4.5.9 LTS (engine BLENDER_EEVEE_NEXT)"
+  integration: none
+  evidence: Engine selectable in the installed Blender (probe 2026-12-17); not used
+  references: ["https://docs.blender.org/manual/en/4.5/render/eevee/index.html"]
+- id: visionsim
+  name: VisionSIM (sensor emulators and Blender rendering service)
+  version: "0.2.0, upstream eda2b4bb plus two local patches"
+  integration: sensors
+  evidence: "Used: emulate.itof.simulation.simulate_measurements, emulate.dvs.v2e.EventEmulator, emulate.imu.emulate_imu. Unused: emulate.rgb, emulate.spc, interpolate (pose, RIFE), simulate (Blender rendering service). VisionSIM renders through Blender; it cannot load USD, so the repository keeps Mitsuba as the single renderer"
+  references: ["third_party/visionsim"]
+
+capabilities:
+- id: path_tracing
+  parameters: [render.integrator.rgb]
+  support:
+    mitsuba: {backend: verified, repository: implemented_unverified}
+    isaac_rtx: {backend: backend_supported, repository: unsupported, note: Interactive path tracing mode}
+    blender_cycles: {backend: backend_supported, repository: experimental, note: Used only by the depth check}
+    blender_eevee: {backend: unsupported, repository: unsupported}
+- id: rasterization
+  parameters: [render.rasterization]
+  support:
+    mitsuba: {backend: unsupported, repository: unsupported}
+    isaac_rtx: {backend: backend_supported, repository: unsupported, note: Real-time mode}
+    blender_eevee: {backend: backend_supported, repository: unsupported}
+- id: polarized_transport
+  parameters: [render.polarized_transport, render.max_depth.polarization]
+  support:
+    mitsuba: {backend: verified, repository: implemented_unverified, note: stokes integrator in cuda_ad_spectral_polarized}
+    isaac_rtx: {backend: unsupported, repository: unsupported}
+    blender_cycles: {backend: unsupported, repository: unsupported}
+    blender_eevee: {backend: unsupported, repository: unsupported}
+- id: spectral_transport
+  parameters: [render.spectral_transport]
+  support:
+    mitsuba: {backend: verified, repository: implemented_unverified}
+    isaac_rtx: {backend: unknown, repository: unsupported}
+    blender_cycles: {backend: unsupported, repository: unsupported, note: RGB transport}
+- id: max_path_depth
+  parameters: [render.max_depth.rgb, render.max_depth.polarization]
+  support:
+    mitsuba: {backend: verified, repository: implemented_unverified, note: Fixed in code; RGB unbounded, Stokes 8}
+    isaac_rtx: {backend: backend_supported, repository: unsupported, note: Max bounces per ray type (documented default 4)}
+    blender_cycles: {backend: backend_supported, repository: unsupported, note: Light paths per bounce type}
+- id: samples_per_pixel
+  parameters: [render.spp]
+  support:
+    mitsuba: {backend: verified, repository: verified}
+    isaac_rtx: {backend: backend_supported, repository: unsupported, note: Samples per pixel per frame plus total-sample cap}
+    blender_cycles: {backend: backend_supported, repository: experimental}
+- id: adaptive_sampling
+  parameters: [render.adaptive_sampling]
+  support:
+    mitsuba: {backend: unsupported, repository: unsupported}
+    isaac_rtx: {backend: backend_supported, repository: unsupported}
+    blender_cycles: {backend: backend_supported, repository: unsupported}
+- id: denoising
+  parameters: [render.denoise.polarization, render.denoise.events, render.denoise.rgb]
+  support:
+    mitsuba: {backend: verified, repository: implemented_unverified, note: OptixDenoiser guided by albedo and normals; RGB and stereo not denoised}
+    isaac_rtx: {backend: backend_supported, repository: unsupported}
+    blender_cycles: {backend: backend_supported, repository: unsupported, note: OptiX and OpenImageDenoise}
+    blender_eevee: {backend: unknown, repository: unsupported}
+- id: reconstruction_filters
+  parameters: [render.reconstruction_filter, render.sampler]
+  support:
+    mitsuba: {backend: verified, repository: implemented_unverified, note: box and independent fixed; others load}
+    blender_cycles: {backend: backend_supported, repository: unsupported}
+- id: depth_of_field
+  parameters: [camera.aperture]
+  support:
+    mitsuba: {backend: verified, repository: unsupported, note: thinlens loads}
+    isaac_rtx: {backend: backend_supported, repository: unsupported}
+    blender_cycles: {backend: backend_supported, repository: unsupported}
+- id: motion_blur
+  parameters: [camera.motion_blur]
+  support:
+    mitsuba: {backend: unknown, repository: unsupported, note: Sensor shutter times exist; object motion needs animated transforms}
+    isaac_rtx: {backend: backend_supported, repository: unsupported}
+    blender_cycles: {backend: backend_supported, repository: unsupported}
+- id: volumes_subsurface
+  parameters: [render.volumetric_scattering, render.subsurface_scattering]
+  support:
+    mitsuba: {backend: backend_supported, repository: unsupported, note: volpath; no subsurface plugin}
+    blender_cycles: {backend: backend_supported, repository: unsupported}
+- id: depth_aov
+  parameters: [camera.near_clip]
+  support:
+    mitsuba: {backend: verified, repository: verified, note: "Agrees with Cycles within 0.001 mm median after the lens-distance fix (docs/sensors.md)"}
+    blender_cycles: {backend: verified, repository: experimental}
+    isaac_rtx: {backend: backend_supported, repository: unsupported, note: distance_to_camera annotator}
+- id: itof_emulation
+  parameters: [itof.model]
+  support:
+    visionsim: {backend: implemented_unverified, repository: implemented_unverified, note: Direct-light model only}
+- id: event_emulation
+  parameters: [events.model]
+  support:
+    visionsim: {backend: implemented_unverified, repository: implemented_unverified, note: v2e on rendered frames}
+- id: imu_emulation
+  parameters: [imu.model]
+  support:
+    visionsim: {backend: implemented_unverified, repository: implemented_unverified}
+- id: frame_interpolation
+  parameters: [events.subframes]
+  support:
+    visionsim: {backend: backend_supported, repository: unsupported, note: interpolate.pose and RIFE exist; the repository re-renders interpolated poses instead}
+- id: rgb_sensor_emulation
+  parameters: [rgb.camera_model]
+  support:
+    visionsim: {backend: backend_supported, repository: unsupported, note: emulate_rgb_from_sequence exists; the repository uses its own CameraNoise}

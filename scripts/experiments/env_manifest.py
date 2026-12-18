@@ -79,7 +79,7 @@ def gpu_processes() -> list[str]:
 
 def configs(root: Path) -> dict:
     out = {}
-    for path in sorted((root / "configs").rglob("*.yaml")):
+    for path in sorted([*(root / "configs").glob("experiments/*.yaml"), *(root / "configs").glob("*.yaml")]):
         config = load_config(path)
         out[str(path.relative_to(root))] = {
             "sha256": sha256(path),

@@ -1,0 +1,32 @@
+# Initial search space (plan P1.7). Only verified registry entries may appear under "verified"; the
+# validator enforces it. "pending" holds the plan's candidate factors with the work each needs first.
+# Unsupported candidates stay in the inventory files.
+schema: 1
+reviewed: 2026-12-17
+development_default: {render.film_px: 128, render.spp: 32, time.stack: physical}
+historical_reference: {render.film_px: 256, render.spp: 64, time.stack: physical}
+
+verified:
+  render.film_px: [128, 256, 512]
+  render.spp: [1, 4, 16, 32, 64, 256]
+  time.stack: [physical, fast]
+
+pending:
+  render.max_depth.rgb:
+    values: [1, 2, 4, 8, 16]
+    blocker: Fixed in code (unbounded for RGB, 8 for Stokes). Expose one depth for both integrators, read it back from the loaded integrator, and verify on kitchen1 states (P4.2)
+  render.denoise.rgb:
+    values: [false, true]
+    blocker: RGB and stereo are never denoised. Add a switch around the existing guided OptixDenoiser and validate films against tolerances
+  render.backend:
+    values: [mitsuba, isaac_rtx]
+    blocker: Isaac starts with its renderer off; no Isaac camera exists. Needs the P2.4 matched-camera integration
+  rgb.read_noise:
+    values: [0.0, 2.0, 10.0]
+    blocker: "Noise values are module constants and assumed. Noise levels for the plan's three cases (disabled, calibrated, assumed): disabled means the fast stack; no calibrated values exist"
+  time.observation_rate:
+    values: [5.0, 10.0, 20.0]
+    blocker: Observations are tied to the 20 Hz control step. Needs a separate observation clock with physics continuing between observations
+  exec.save_stokes:
+    values: [true, false]
+    blocker: Merged opt-in option (b276482); effect on wall time unmeasured. Verify that films are identical with and without the file write

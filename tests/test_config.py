@@ -34,7 +34,8 @@ def test_every_config_pins_its_render_settings():
     import yaml
 
     root = repo_path("configs")
-    assert {str(p.relative_to(root)) for p in root.rglob("*.yaml")} == set(RENDER_PINS)
+    shipped = [*root.glob("experiments/*.yaml"), *root.glob("*.yaml")]  # configs/registry holds no experiments
+    assert {str(p.relative_to(root)) for p in shipped} == set(RENDER_PINS)
     for name, expected in RENDER_PINS.items():
         sensors = yaml.safe_load((root / name).read_text())["sensors"]
         assert {"film_px", "spp"} <= set(sensors), name

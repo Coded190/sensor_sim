@@ -1,0 +1,1283 @@
+# Sensor parameter registry (plan P1.5, specification Stage 2). Same schema as rendering_parameters.yaml.
+# Renderer-level effects are in rendering_parameters.yaml; these are sensor-level. Values marked assumed
+# are typical figures, not measured on a part (docs/sensors.md).
+schema: 1
+implementation: b276482
+reviewed: 2026-12-17
+parameters:
+
+# ---------------------------------------------------------------- 2.1 RGB
+- id: rgb.camera_model
+  name: Camera model on RGB and stereo
+  category: rgb
+  kind: binary
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo]
+  stacks: [physical]
+  change_class: measurement
+  description: Physical RGB and stereo films go through CameraNoise (shot, read, saturation, ADC); fast films stay clean.
+  source: src/sensor_sim/sensors/camera_noise.py::CameraNoise
+  default: true
+  runtime: code_change
+  references: ["EMVA 1288 Poisson-Gaussian sensor model"]
+  validation: P2.6 uniform-intensity response and noise curves
+
+- id: rgb.exposure_percentile
+  name: Auto-exposure percentile
+  category: rgb
+  kind: continuous
+  units: percentile of Rec. 709 luminance
+  status: implemented_unverified
+  sensors: [rgb, stereo]
+  stacks: [physical]
+  change_class: measurement
+  description: Exposure fixed per episode from the first RGB frame; this percentile maps to exposure_fill of full well. Both stereo eyes share it.
+  source: src/sensor_sim/sensors/camera_noise.py::EXPOSURE_PERCENTILE
+  constant: sensor_sim.sensors.camera_noise:EXPOSURE_PERCENTILE
+  default: 99.0
+  range: [50.0, 100.0]
+  runtime: code_change
+
+- id: rgb.exposure_fill
+  name: Auto-exposure fill of full well
+  category: rgb
+  kind: continuous
+  units: fraction of full well
+  status: implemented_unverified
+  sensors: [rgb, stereo]
+  stacks: [physical]
+  change_class: measurement
+  description: Assumed.
+  source: src/sensor_sim/sensors/camera_noise.py::EXPOSURE_FILL
+  constant: sensor_sim.sensors.camera_noise:EXPOSURE_FILL
+  default: 0.8
+  range: [0.0, 1.0]
+  runtime: code_change
+
+- id: rgb.exposure_time
+  name: Exposure time
+  category: rgb
+  kind: continuous
+  units: s
+  status: unsupported
+  sensors: [rgb, stereo]
+  change_class: measurement
+  description: No physical exposure time; exposure is a gain in electrons per radiance unit, and the snapshot is instantaneous (no motion blur).
+  depends_on: [camera.motion_blur]
+
+- id: rgb.max_gain
+  name: Exposure limit (dim challenge)
+  category: rgb
+  kind: continuous
+  units: e- per radiance unit
+  status: implemented_unverified
+  sensors: [rgb, stereo]
+  stacks: [physical]
+  change_class: measurement
+  description: Assumed 2000 e- per radiance unit cap in the dim challenge; analog gain makes up the rest. Unlimited otherwise.
+  source: src/sensor_sim/scenes/challenges.py::DIM_MAX_E_PER_UNIT
+  constant: sensor_sim.scenes.challenges:DIM_MAX_E_PER_UNIT
+  default: 2000.0
+  runtime: rebuild
+  depends_on: [scene.challenge]
+
+- id: rgb.full_well
+  name: Full-well capacity (saturation)
+  category: rgb
+  kind: continuous
+  units: e-
+  status: implemented_unverified
+  sensors: [rgb, stereo]
+  stacks: [physical]
+  change_class: measurement
+  description: Assumed. Electrons clip here.
+  source: src/sensor_sim/sensors/camera_noise.py::FULL_WELL_E
+  constant: sensor_sim.sensors.camera_noise:FULL_WELL_E
+  default: 10000.0
+  range: [1000.0, 100000.0]
+  runtime: code_change
+
+- id: rgb.read_noise
+  name: Read noise (Gaussian)
+  category: rgb
+  kind: continuous
+  units: e- RMS
+  status: implemented_unverified
+  sensors: [rgb, stereo]
+  stacks: [physical]
+  change_class: measurement
+  description: Assumed.
+  source: src/sensor_sim/sensors/camera_noise.py::READ_NOISE_E
+  constant: sensor_sim.sensors.camera_noise:READ_NOISE_E
+  default: 2.0
+  range: [0.0, 50.0]
+  candidates: [0.0, 2.0, 10.0]
+  runtime: code_change
+
+- id: rgb.shot_noise
+  name: Photon shot noise
+  category: rgb
+  kind: binary
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo]
+  stacks: [physical]
+  change_class: measurement
+  description: Poisson in electrons; always on for physical, off for fast.
+  source: src/sensor_sim/sensors/camera_noise.py::CameraNoise
+  default: true
+  runtime: code_change
+
+- id: rgb.adc_bits
+  name: ADC bit depth (quantization, dynamic range)
+  category: rgb
+  kind: integer
+  units: bit
+  status: implemented_unverified
+  sensors: [rgb, stereo]
+  stacks: [physical]
+  change_class: measurement
+  description: 10 bit across the full well. Dynamic range follows from full well over read noise (about 74 dB, derived).
+  source: src/sensor_sim/sensors/camera_noise.py::ADC_BITS
+  constant: sensor_sim.sensors.camera_noise:ADC_BITS
+  default: 10
+  range: [8, 16]
+  runtime: code_change
+
+- id: rgb.noise_seed
+  name: Temporal noise seeding
+  category: rgb
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo]
+  stacks: [physical]
+  change_class: execution
+  description: SeedSequence([episode seed, physics step, eye]); fresh noise every frame, replayable.
+  source: src/sensor_sim/sensors/camera_noise.py::EYES
+  default: episode_step_eye
+  runtime: none
+
+- id: rgb.dark_current
+  name: Dark current
+  category: rgb
+  kind: continuous
+  units: e- per s
+  status: proposed
+  sensors: [rgb, stereo]
+  change_class: measurement
+  description: Not modelled; needs an exposure time.
+
+- id: rgb.color_response
+  name: Colour response
+  category: rgb
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: Linear RGB of the renderer's spectral-to-RGB projection. No sensor spectral sensitivity curves.
+  source: src/sensor_sim/sensors/policy_inputs.py::LAYOUT_VERSION
+  default: linear_renderer_rgb
+  runtime: none
+
+- id: rgb.white_balance
+  name: White balance
+  category: rgb
+  kind: binary
+  units: "-"
+  status: proposed
+  sensors: [rgb, stereo]
+  change_class: measurement
+  description: Not applied.
+
+- id: rgb.gamma
+  name: Gamma and tone mapping
+  category: rgb
+  kind: categorical
+  units: "-"
+  status: proposed
+  sensors: [rgb, stereo]
+  change_class: measurement
+  description: The policy reads linear radiance; no sRGB curve or tone map (docs/sensors.md open issue 3).
+
+- id: rgb.bayer_demosaic
+  name: Bayer filter and demosaicing
+  category: rgb
+  kind: binary
+  units: "-"
+  status: proposed
+  sensors: [rgb, stereo]
+  change_class: measurement
+  description: Not modelled; every pixel has three channels. VisionSIM emulate_rgb_from_sequence (unused) does not mosaic either.
+
+- id: rgb.distortion_blur_rolling
+  name: Optical distortion, motion blur, rolling shutter at the sensor
+  category: rgb
+  kind: binary
+  units: "-"
+  status: proposed
+  sensors: [rgb, stereo]
+  change_class: measurement
+  description: None modelled; see camera.* in the rendering registry.
+  depends_on: [camera.lens_distortion, camera.motion_blur, camera.shutter]
+
+# ---------------------------------------------------------------- 2.2 Stereo
+- id: stereo.baseline
+  name: Stereo baseline
+  category: stereo
+  kind: continuous
+  units: m
+  status: implemented_unverified
+  sensors: [stereo]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: 18 mm along the image's horizontal axis (RealSense D405 baseline). Two separate renders from distinct viewpoints.
+  source: src/sensor_sim/sensors/base.py::STEREO_BASELINE_M
+  constant: sensor_sim.sensors.base:STEREO_BASELINE_M
+  default: 0.018
+  range: [0.005, 0.1]
+  runtime: code_change
+  validation: rollouts check of stereo_baseline_m per run (envs/rollouts.py)
+
+- id: stereo.forward_offset
+  name: Stereo rig forward offset from the RGB lens
+  category: stereo
+  kind: continuous
+  units: m
+  status: implemented_unverified
+  sensors: [stereo]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: 35 mm in front of the RGB lens (assumed mount, keeps the fingers out of view). Adds a second viewpoint, not only disparity.
+  source: src/sensor_sim/sensors/base.py::STEREO_FORWARD_M
+  constant: sensor_sim.sensors.base:STEREO_FORWARD_M
+  default: 0.035
+  runtime: code_change
+
+- id: stereo.intrinsics
+  name: Stereo intrinsics
+  category: stereo
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [stereo]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: Identical to the RGB camera (camera.fov, render.film_px). Ideal, no calibration error.
+  source: src/sensor_sim/sensors/mitsuba/wrist.py::MitsubaWrist
+  default: same_as_rgb
+  runtime: none
+  depends_on: [camera.fov, render.film_px]
+
+- id: stereo.focal_px_constant
+  name: Focal length constant for disparity
+  category: stereo
+  kind: continuous
+  units: px
+  status: implemented_unverified
+  sensors: [stereo]
+  change_class: measurement
+  description: 320 px, used only by methods.disparity_from_depth, which nothing calls. 320 px matches a 512 px film at 77.3 deg; at 128 px the focal length is 80 px.
+  source: src/sensor_sim/sensors/base.py::STEREO_FOCAL_PX
+  constant: sensor_sim.sensors.base:STEREO_FOCAL_PX
+  default: 320.0
+  runtime: code_change
+  notes: Dead code. Fix or remove before any disparity metric uses it
+
+- id: stereo.exposure
+  name: Left and right exposure
+  category: stereo
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [stereo]
+  stacks: [physical]
+  change_class: measurement
+  description: Shared with the RGB camera's per-episode exposure.
+  source: src/sensor_sim/sensors/camera_noise.py::CameraNoise
+  default: shared
+  runtime: none
+  depends_on: [rgb.exposure_percentile]
+
+- id: stereo.noise_independence
+  name: Independent and correlated noise between eyes
+  category: stereo
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [stereo]
+  stacks: [physical]
+  change_class: measurement
+  description: Independent per eye (separate render seeds and camera-noise seeds). Correlated noise not modelled.
+  source: src/sensor_sim/sensors/camera_noise.py::EYES
+  default: independent
+  range: [independent, correlated]
+  runtime: none
+
+- id: stereo.rectify
+  name: Stereo rectification axis
+  category: stereo
+  kind: binary
+  units: "-"
+  status: experimental
+  sensors: [stereo]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: Opt-in (wrist17). Attaches the camera's horizontal axis to the packet so the eyes are offset along it.
+  source: src/sensor_sim/config.py::SensorConfig.rectify_stereo
+  config_path: sensors.rectify_stereo
+  default: false
+  runtime: per_run
+  validation: Known-depth planes, row alignment of correspondences (P2.6)
+
+- id: stereo.calibration_error
+  name: Calibration errors
+  category: stereo
+  kind: continuous
+  units: px, deg
+  status: proposed
+  sensors: [stereo]
+  change_class: measurement
+  description: Not modelled.
+
+- id: stereo.matching
+  name: Disparity estimation (matching algorithm, subpixel accuracy, uncertainty, resolution)
+  category: stereo
+  kind: categorical
+  units: "-"
+  status: proposed
+  sensors: [stereo]
+  change_class: measurement
+  description: The policy receives the raw left and right images. No matching, no estimated disparity, no ground-truth disparity channel.
+
+- id: stereo.synchronization
+  name: Temporal synchronization of the eyes
+  category: stereo
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [stereo]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: Exact; both eyes render the same frozen snapshot.
+  source: src/sensor_sim/sensors/measurements.py::grab_jobs
+  default: exact
+  runtime: none
+
+# ---------------------------------------------------------------- 2.3 Polarization
+- id: polarization.physical_model
+  name: Polarization forward model
+  category: polarization
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [polarization]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: "Physical: Mitsuba spectral polarized path tracing (S0-S3). Fast: diffuse Fresnel model on fast RGB normals (Atkinson and Hancock 2006), S3 = 0."
+  source: src/sensor_sim/sensors/methods.py::PHYSICAL
+  default: mitsuba_stokes
+  range: [mitsuba_stokes, fresnel_diffuse_from_normals]
+  runtime: code_change
+  depends_on: [render.integrator.polarization, render.max_depth.polarization, material.bsdf_model]
+  validation: Analyzer rotations and controlled materials (P2.6)
+
+- id: polarization.fast_ior
+  name: Fast-model refractive index
+  category: polarization
+  kind: continuous
+  units: "-"
+  status: implemented_unverified
+  sensors: [polarization]
+  stacks: [fast]
+  change_class: measurement
+  description: Every surface treated as a dielectric of index 1.5.
+  source: src/sensor_sim/sensors/polarization.py::REFRACTIVE_INDEX
+  constant: sensor_sim.sensors.polarization:REFRACTIVE_INDEX
+  default: 1.5
+  runtime: code_change
+
+- id: polarization.analyzer_gain
+  name: Analyzer gain (linear polarimeter with photon noise)
+  category: polarization
+  kind: integer
+  units: e- per radiance unit (0 = ideal Stokes)
+  status: experimental
+  sensors: [polarization]
+  stacks: [physical]
+  change_class: measurement
+  description: Emulates four simultaneous linear analyzers (0, 45, 90, 135 deg) with Poisson noise and 2 e- read noise, recovers S0-S2 and zeroes S3. No mosaic.
+  source: src/sensor_sim/config.py::SensorConfig.analyzer_gain
+  config_path: sensors.analyzer_gain
+  default: 0
+  range: [0, 100000]
+  runtime: per_run
+  references: ["Sony IMX250MZR division-of-focal-plane layout (docs/sensors.md open issue 2)"]
+
+- id: polarization.extinction_ratio
+  name: Polarizer extinction ratio
+  category: polarization
+  kind: continuous
+  units: ratio
+  status: proposed
+  sensors: [polarization]
+  change_class: measurement
+  description: Ideal analyzers.
+
+- id: polarization.micro_polarizer
+  name: Micro-polarizer mosaic and demosaicing
+  category: polarization
+  kind: binary
+  units: "-"
+  status: proposed
+  sensors: [polarization]
+  change_class: measurement
+  description: Not modelled; the analyzer option applies all four angles at every pixel.
+
+- id: polarization.circular
+  name: Circular polarization (S3)
+  category: polarization
+  kind: binary
+  units: "-"
+  status: implemented_unverified
+  sensors: [polarization]
+  stacks: [physical]
+  change_class: measurement
+  description: Physical renders report S3; the policy layout drops it because fast S3 is always 0 and real DoFP cameras cannot measure it.
+  source: src/sensor_sim/sensors/policy_inputs.py::polarization_input
+  default: false
+  runtime: code_change
+
+- id: polarization.s0_floor
+  name: Low-intensity validity threshold
+  category: polarization
+  kind: continuous
+  units: radiance
+  status: implemented_unverified
+  sensors: [polarization]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: Pixels with S0 <= 1e-4 get zero polarization channels.
+  source: src/sensor_sim/sensors/policy_inputs.py::S0_FLOOR
+  constant: sensor_sim.sensors.policy_inputs:S0_FLOOR
+  default: 0.0001
+  runtime: code_change
+
+- id: polarization.policy_channels
+  name: DoLP and AoLP representation
+  category: polarization
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [polarization]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: DoLP, S1/S0, S2/S0 after averaging Stokes per policy pixel. AoLP is implicit in S1/S0, S2/S0, which avoids the angle wrap.
+  source: src/sensor_sim/sensors/policy_inputs.py::polarization_input
+  default: dolp_s1_s2
+  runtime: code_change
+
+- id: polarization.noise
+  name: Polarization sensor noise
+  category: polarization
+  kind: binary
+  units: "-"
+  status: experimental
+  sensors: [polarization]
+  stacks: [physical]
+  change_class: measurement
+  description: None by default (only Monte Carlo noise); analyzer_gain adds photon and read noise.
+  source: src/sensor_sim/sensors/analyzer.py::noisy_film
+  default: false
+  runtime: per_run
+  depends_on: [polarization.analyzer_gain]
+
+- id: polarization.film_control
+  name: Polarizing film and retarder targets
+  category: polarization
+  kind: categorical
+  units: "-"
+  status: experimental
+  sensors: [polarization, rgb]
+  stacks: [physical]
+  change_class: scene_semantics
+  description: Coded-film and retarder cells used by the historical RQ1 target. This is a simulated polarization-coded target, not passive polarization of a raised plastic object.
+  source: src/sensor_sim/sensors/film_control.py::encode
+  default: none
+  runtime: rebuild
+  depends_on: [scene.challenge]
+
+# ---------------------------------------------------------------- 2.4 iToF
+- id: itof.model
+  name: iToF forward model
+  category: itof
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [itof]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: "Physical: VisionSIM simulate_measurements on rendered lens distance and visible albedo x cos theta (direct light, 1/d^2), then tap noise and least-squares phase decode. Fast: ideal phase 2fd/c mod 1. Both are geometric depth-to-phase models on a rendered depth map; neither simulates active illumination transport."
+  source: src/sensor_sim/sensors/emulated.py::itof_taps
+  default: visionsim_simulate_measurements_noisy
+  range: [visionsim_simulate_measurements_noisy, idealized_depth]
+  runtime: code_change
+  references: ["Gupta et al. 2018; standard 4-phase CW-ToF"]
+
+- id: itof.frequency
+  name: Modulation frequency
+  category: itof
+  kind: continuous
+  units: Hz
+  status: implemented_unverified
+  sensors: [itof]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: 20 MHz. Also hard-coded as 20e6 in emulated.itof_taps (period) and measurements.ITOF_RANGE_M; changing ITOF_HZ alone would desynchronize them.
+  source: src/sensor_sim/sensors/methods.py::ITOF_HZ
+  constant: sensor_sim.sensors.methods:ITOF_HZ
+  default: 20000000.0
+  range: [1000000.0, 200000000.0]
+  candidates: [20000000.0, 50000000.0, 100000000.0]
+  runtime: code_change
+  physical: Unambiguous range c / 2f = 7.49 m; depth noise scales about 1/f
+
+- id: itof.multi_frequency
+  name: Multiple modulation frequencies
+  category: itof
+  kind: binary
+  units: "-"
+  status: proposed
+  sensors: [itof]
+  change_class: measurement
+  description: Single frequency.
+
+- id: itof.unambiguous_range
+  name: Unambiguous range (phase wrapping)
+  category: itof
+  kind: continuous
+  units: m
+  status: implemented_unverified
+  sensors: [itof]
+  stacks: [physical]
+  change_class: measurement
+  description: Decoded depth = phase x c / (2 x 20 MHz). Scene depths stay far below it, so wrapping never occurs in kitchen1.
+  source: src/sensor_sim/sensors/measurements.py::ITOF_RANGE_M
+  constant: sensor_sim.sensors.measurements:ITOF_RANGE_M
+  default: 7.49481145
+  runtime: code_change
+  depends_on: [itof.frequency]
+
+- id: itof.captures
+  name: Correlation samples (phase offsets)
+  category: itof
+  kind: integer
+  units: taps
+  status: implemented_unverified
+  sensors: [itof]
+  stacks: [physical]
+  change_class: measurement
+  description: Four taps at 0, 90, 180, 270 deg, sinusoidal modulation and reference codes.
+  source: src/sensor_sim/sensors/emulated.py::itof_codes
+  default: 4
+  runtime: code_change
+
+- id: itof.code_bins
+  name: Time bins per code period
+  category: itof
+  kind: integer
+  units: bins
+  status: implemented_unverified
+  sensors: [itof]
+  stacks: [physical]
+  change_class: execution
+  description: Numerical resolution of the correlation; 64 bins bias depth by 0.06 mm, 8 bins by up to 51 mm.
+  source: src/sensor_sim/sensors/emulated.py::ITOF_BINS
+  constant: sensor_sim.sensors.emulated:ITOF_BINS
+  default: 64
+  runtime: code_change
+
+- id: itof.ambient
+  name: Ambient illumination power
+  category: itof
+  kind: continuous
+  units: relative to light_power 1
+  status: implemented_unverified
+  sensors: [itof]
+  stacks: [physical]
+  change_class: measurement
+  description: 0.05 per tap, constant over the image (not taken from the scene's lights).
+  source: src/sensor_sim/sensors/emulated.py::itof_taps
+  default: 0.05
+  runtime: code_change
+
+- id: itof.light_power
+  name: Active illumination power
+  category: itof
+  kind: continuous
+  units: relative
+  status: implemented_unverified
+  sensors: [itof]
+  stacks: [physical]
+  change_class: measurement
+  description: VisionSIM default 1; absolute scale set by the per-frame auto exposure.
+  source: src/sensor_sim/sensors/emulated.py::itof_taps
+  default: 1.0
+  runtime: code_change
+
+- id: itof.exposure_fill
+  name: Integration time (auto exposure)
+  category: itof
+  kind: continuous
+  units: fraction of full well
+  status: implemented_unverified
+  sensors: [itof]
+  stacks: [physical]
+  change_class: measurement
+  description: Set anew each frame so the median pixel's brightest tap fills 25 % of the full well (assumed).
+  source: src/sensor_sim/sensors/camera_noise.py::ITOF_EXPOSURE_FILL
+  constant: sensor_sim.sensors.camera_noise:ITOF_EXPOSURE_FILL
+  default: 0.25
+  runtime: code_change
+
+- id: itof.full_well
+  name: Tap full well (saturation)
+  category: itof
+  kind: continuous
+  units: e- per tap
+  status: implemented_unverified
+  sensors: [itof]
+  stacks: [physical]
+  change_class: measurement
+  description: Assumed. The fingers saturate on 25-37 % of pixels in recorded kitchen1 views.
+  source: src/sensor_sim/sensors/camera_noise.py::ITOF_FULL_WELL_E
+  constant: sensor_sim.sensors.camera_noise:ITOF_FULL_WELL_E
+  default: 100000.0
+  runtime: code_change
+
+- id: itof.read_noise
+  name: Tap read noise
+  category: itof
+  kind: continuous
+  units: e- RMS
+  status: implemented_unverified
+  sensors: [itof]
+  stacks: [physical]
+  change_class: measurement
+  description: Assumed. Shot noise is Poisson on the taps; together they give the phase noise (6-8 mm median depth error per policy pixel, measured).
+  source: src/sensor_sim/sensors/camera_noise.py::ITOF_READ_NOISE_E
+  constant: sensor_sim.sensors.camera_noise:ITOF_READ_NOISE_E
+  default: 20.0
+  runtime: code_change
+
+- id: itof.adc_bits
+  name: Tap ADC bits
+  category: itof
+  kind: integer
+  units: bit
+  status: implemented_unverified
+  sensors: [itof]
+  stacks: [physical]
+  change_class: measurement
+  description: Assumed.
+  source: src/sensor_sim/sensors/camera_noise.py::ITOF_ADC_BITS
+  constant: sensor_sim.sensors.camera_noise:ITOF_ADC_BITS
+  default: 12
+  runtime: code_change
+
+- id: itof.multipath
+  name: Multipath interference (indirect iToF)
+  category: itof
+  kind: binary
+  units: "-"
+  status: experimental
+  sensors: [itof]
+  stacks: [physical]
+  change_class: measurement
+  description: Opt-in (wrist17). Adds one diffuse bounce between visible depth patches at stride 8 px; no hidden surfaces or occlusion. Off by default, so the reference model has no multipath.
+  source: src/sensor_sim/config.py::SensorConfig.indirect_itof
+  config_path: sensors.indirect_itof
+  default: false
+  runtime: per_run
+  validation: Corner and specular scenes against a transient render; none exists yet
+
+- id: itof.reflectance
+  name: Reflectance used for the return
+  category: itof
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [itof]
+  stacks: [physical]
+  change_class: measurement
+  description: Visible-light albedo x cos theta, not near-infrared reflectance.
+  source: src/sensor_sim/sensors/measurements.py::view_cosine
+  default: visible_albedo_cosine
+  runtime: code_change
+
+- id: itof.mixed_pixels
+  name: Flying and mixed pixels
+  category: itof
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [itof]
+  stacks: [physical]
+  change_class: measurement
+  description: Taps are averaged over each policy pixel before decoding, so depth edges mix returns. Within a film pixel there is a single depth (no sub-pixel mixing).
+  source: src/sensor_sim/sensors/policy_inputs.py::LAYOUT_VERSION
+  default: policy_pixel_average
+  runtime: none
+
+- id: itof.amplitude_normalization
+  name: Amplitude channel normalization
+  category: itof
+  kind: continuous
+  units: tap amplitude
+  status: implemented_unverified
+  sensors: [itof]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: Channel 0.5 + log10(A / 0.25) / 8 clipped to [0, 1]; 0.25 is the tap amplitude of an albedo-1 surface at 1 m. Fast sends a constant 1.
+  source: src/sensor_sim/sensors/policy_inputs.py::ITOF_UNIT_AMPLITUDE
+  constant: sensor_sim.sensors.policy_inputs:ITOF_UNIT_AMPLITUDE
+  default: 0.25
+  runtime: code_change
+
+- id: itof.calibration_error
+  name: Calibration errors (phase offset, wiggling)
+  category: itof
+  kind: continuous
+  units: rad
+  status: proposed
+  sensors: [itof]
+  change_class: measurement
+  description: Not modelled.
+
+# ---------------------------------------------------------------- 2.5 Events
+- id: events.model
+  name: Event forward model
+  category: events
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [events]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: "Physical: VisionSIM v2e EventEmulator on denoised linear luminance x 255, one frame per snapshot, state kept per episode. Fast: frame differencing in log space against each pixel's last-event level, no noise."
+  source: src/sensor_sim/sensors/stream.py::_live_events
+  default: visionsim_generate_events
+  range: [visionsim_generate_events, ideal_log_contrast]
+  runtime: code_change
+  references: ["Hu, Liu and Delbruck 2021 (v2e)", "Rebecq et al. 2018 (ESIM)"]
+
+- id: events.threshold
+  name: Positive and negative contrast thresholds
+  category: events
+  kind: continuous
+  units: log intensity
+  status: implemented_unverified
+  sensors: [events]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: 0.2 for ON and OFF (v2e default), shared by both stacks. Physical uses v2e's own default; fast uses EVENT_CONTRAST.
+  source: src/sensor_sim/sensors/methods.py::EVENT_CONTRAST
+  constant: sensor_sim.sensors.methods:EVENT_CONTRAST
+  default: 0.2
+  range: [0.05, 1.0]
+  candidates: [0.1, 0.2, 0.4]
+  runtime: code_change
+
+- id: events.threshold_sigma
+  name: Threshold variation (mismatch)
+  category: events
+  kind: continuous
+  units: log intensity
+  status: implemented_unverified
+  sensors: [events]
+  stacks: [physical]
+  change_class: measurement
+  description: v2e default 0.03; not passed by the code. Fast has none.
+  source: third_party/visionsim/visionsim/emulate/dvs/v2e/emulator.py::sigma_thres
+  default: 0.03
+  runtime: code_change
+
+- id: events.linlog_threshold
+  name: Log response linear segment
+  category: events
+  kind: continuous
+  units: DN (0-255 scale)
+  status: implemented_unverified
+  sensors: [events]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: lin_log is linear below 20 DN and logarithmic above. 22 % of one kitchen1 view lies below it (docs/sensors.md open issue 12).
+  source: src/sensor_sim/sensors/methods.py::DVS_LINLOG_THRESHOLD
+  constant: sensor_sim.sensors.methods:DVS_LINLOG_THRESHOLD
+  default: 20.0
+  runtime: code_change
+
+- id: events.dn_per_radiance
+  name: Assumed event exposure
+  category: events
+  kind: continuous
+  units: DN per radiance unit
+  status: implemented_unverified
+  sensors: [events]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: Assumed. Radiance 1.0 maps to 255.
+  source: src/sensor_sim/sensors/methods.py::EVENT_DN_PER_RADIANCE
+  constant: sensor_sim.sensors.methods:EVENT_DN_PER_RADIANCE
+  default: 255.0
+  runtime: code_change
+
+- id: events.shot_noise_rate
+  name: Background activity (shot noise rate)
+  category: events
+  kind: continuous
+  units: Hz per pixel
+  status: implemented_unverified
+  sensors: [events]
+  stacks: [physical]
+  change_class: measurement
+  description: 1 Hz, the v2e paper default (VisionSIM's 5 Hz stands for low light).
+  source: src/sensor_sim/sensors/methods.py::EVENT_SHOT_NOISE_HZ
+  constant: sensor_sim.sensors.methods:EVENT_SHOT_NOISE_HZ
+  default: 1.0
+  range: [0.0, 10.0]
+  runtime: code_change
+
+- id: events.leak_rate
+  name: Leak event rate
+  category: events
+  kind: continuous
+  units: Hz
+  status: implemented_unverified
+  sensors: [events]
+  stacks: [physical]
+  change_class: measurement
+  description: v2e default 0.1 Hz; not passed by the code.
+  source: third_party/visionsim/visionsim/emulate/dvs/v2e/emulator.py::leak_rate_hz
+  default: 0.1
+  runtime: code_change
+
+- id: events.cutoff
+  name: Photoreceptor low-pass cutoff
+  category: events
+  kind: continuous
+  units: Hz
+  status: implemented_unverified
+  sensors: [events]
+  stacks: [physical]
+  change_class: measurement
+  description: v2e default 30 Hz. With one frame per 50 ms snapshot, the filter sees frame gaps it was not designed for (open issue 4).
+  source: third_party/visionsim/visionsim/emulate/dvs/v2e/emulator.py::cutoff_hz
+  default: 30.0
+  runtime: code_change
+
+- id: events.refractory
+  name: Refractory period
+  category: events
+  kind: continuous
+  units: s
+  status: implemented_unverified
+  sensors: [events]
+  stacks: [physical]
+  change_class: measurement
+  description: v2e default 0 s; fast has none.
+  source: third_party/visionsim/visionsim/emulate/dvs/v2e/emulator.py::refractory_period_s
+  default: 0.0
+  runtime: code_change
+
+- id: events.subframes
+  name: Event sub-frames per control step
+  category: events
+  kind: integer
+  units: frames per 50 ms step
+  status: experimental
+  sensors: [events]
+  stacks: [physical]
+  change_class: measurement
+  description: Opt-in (wrist17). Renders n-1 extra intensity frames at linearly interpolated poses (rigid slerp for links and T) between snapshots. Each adds a full event render.
+  source: src/sensor_sim/config.py::SensorConfig.event_subframes
+  config_path: sensors.event_subframes
+  default: 1
+  range: [1, 256]
+  candidates: [1, 4, 16]
+  runtime: per_run
+  cost: One extra event render per sub-frame per snapshot
+  physical: "Temporal sampling: a 1 cm move shifts an edge about 8 px on a 256 px film, while ESIM samples under 1 px"
+  validation: Moving-edge correspondence against densely sampled frames (P2.6)
+
+- id: events.timestamp_resolution
+  name: Timestamp resolution
+  category: events
+  kind: continuous
+  units: s
+  status: implemented_unverified
+  sensors: [events]
+  stacks: [physical]
+  change_class: measurement
+  description: v2e interpolates timestamps between the frames it receives, so resolution is the frame gap (50 ms) unless sub-frames are on. Fast events carry no timestamps.
+  source: src/sensor_sim/sensors/emulated.py::event_records
+  default: 0.05
+  runtime: none
+  depends_on: [events.subframes]
+
+- id: events.accumulation_window
+  name: Accumulation window and representation
+  category: events
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [events]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: Counts per control step (50 ms), shown as log(1 + ON count) and log(1 + OFF count). No voxel grid, no time channel.
+  source: src/sensor_sim/sensors/emulated.py::bin_event_packet
+  default: per_step_log_counts
+  runtime: code_change
+
+- id: events.packet_capacity
+  name: Stored event packet length
+  category: events
+  kind: integer
+  units: events
+  status: implemented_unverified
+  sensors: [events]
+  stacks: [physical]
+  change_class: execution
+  description: The raw packet stored with the policy observation is padded or clipped to 4096 rows. The policy channels are binned from the full packet, so clipping affects only stored packets.
+  source: src/sensor_sim/sensors/base.py::EVENT_PACKET_LENGTH
+  constant: sensor_sim.sensors.base:EVENT_PACKET_LENGTH
+  default: 4096
+  runtime: code_change
+
+- id: events.voxelization
+  name: Event voxel grid
+  category: events
+  kind: integer
+  units: bins
+  status: proposed
+  sensors: [events]
+  change_class: measurement
+  description: Not implemented.
+
+- id: events.latency
+  name: Event latency
+  category: events
+  kind: continuous
+  units: s
+  status: proposed
+  sensors: [events]
+  change_class: measurement
+  description: Not modelled.
+
+# ---------------------------------------------------------------- 2.6 IMU
+- id: imu.model
+  name: IMU forward model
+  category: imu
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [imu]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: "Physical: VisionSIM emulate_imu over the step's 25 hand poses at 500 Hz (white noise plus random-walk bias, bias carried across steps). Fast: specific force R^T(a - g) and angular velocity from the last three poses, rounded to 0.05. The policy reads the last reading of the step."
+  source: src/sensor_sim/sensors/stream.py::_live_imu
+  default: visionsim_emulate_imu
+  range: [visionsim_emulate_imu, ideal_kinematics_quantized]
+  runtime: code_change
+  references: ["Crassidis 2006", "Forster et al. 2015", "Leutenegger et al. 2015"]
+
+- id: imu.rate
+  name: Accelerometer and gyroscope sampling rate
+  category: imu
+  kind: continuous
+  units: Hz
+  status: implemented_unverified
+  sensors: [imu]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: Pose history at the physics rate (pose_dt 2 ms); both axes share it.
+  source: src/sensor_sim/envs/timing.py::PHYSICS_HZ
+  constant: sensor_sim.envs.timing:PHYSICS_HZ
+  default: 500
+  runtime: code_change
+
+- id: imu.acc_noise_density
+  name: Accelerometer noise density
+  category: imu
+  kind: continuous
+  units: m s^-2 Hz^-0.5
+  status: implemented_unverified
+  sensors: [imu]
+  stacks: [physical]
+  change_class: measurement
+  description: VisionSIM default 8e-3, about 4x Table I of Leutenegger et al. 2013 (open issue 13).
+  source: third_party/visionsim/visionsim/emulate/imu.py::std_acc
+  default: 0.008
+  candidates: [0.002, 0.008]
+  runtime: code_change
+
+- id: imu.gyro_noise_density
+  name: Gyroscope noise density
+  category: imu
+  kind: continuous
+  units: rad s^-1 Hz^-0.5
+  status: implemented_unverified
+  sensors: [imu]
+  stacks: [physical]
+  change_class: measurement
+  description: VisionSIM default 1.2e-3 (paper 4.0e-4).
+  source: third_party/visionsim/visionsim/emulate/imu.py::std_gyro
+  default: 0.0012
+  candidates: [0.0004, 0.0012]
+  runtime: code_change
+
+- id: imu.acc_bias_walk
+  name: Accelerometer bias random walk
+  category: imu
+  kind: continuous
+  units: m s^-3 Hz^-0.5
+  status: implemented_unverified
+  sensors: [imu]
+  stacks: [physical]
+  change_class: measurement
+  description: VisionSIM default. Initial bias zero each episode.
+  source: third_party/visionsim/visionsim/emulate/imu.py::std_bias_acc
+  default: 0.000055
+  runtime: code_change
+
+- id: imu.gyro_bias_walk
+  name: Gyroscope bias random walk
+  category: imu
+  kind: continuous
+  units: rad s^-2 Hz^-0.5
+  status: implemented_unverified
+  sensors: [imu]
+  stacks: [physical]
+  change_class: measurement
+  description: VisionSIM default.
+  source: third_party/visionsim/visionsim/emulate/imu.py::std_bias_gyro
+  default: 0.00002
+  runtime: code_change
+
+- id: imu.gravity
+  name: Gravity convention
+  category: imu
+  kind: categorical
+  units: m s^-2
+  status: implemented_unverified
+  sensors: [imu]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: g = (0, 0, -9.8) in world; reading is specific force, so a sensor at rest reads +9.8 along world up (smoke check imu_norm 9.80013).
+  source: src/sensor_sim/sensors/methods.py::ideal_imu
+  default: specific_force_z_up_9.8
+  runtime: code_change
+  validation: Stationary and known-rotation tests (P2.6)
+
+- id: imu.fast_quantization
+  name: Fast IMU quantization step
+  category: imu
+  kind: continuous
+  units: m s^-2 and rad s^-1
+  status: implemented_unverified
+  sensors: [imu]
+  stacks: [fast]
+  change_class: measurement
+  description: Fast readings rounded to 0.05; physical readings are not quantized.
+  source: src/sensor_sim/sensors/methods.py::quantize
+  default: 0.05
+  runtime: code_change
+
+- id: imu.mounting
+  name: Sensor mounting transform
+  category: imu
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [imu]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: Hand frame from forward kinematics, not the camera frame.
+  source: src/sensor_sim/sim/isaac/backend.py::hand_pose
+  default: hand_frame
+  runtime: code_change
+
+- id: imu.differentiation
+  name: Integration and differentiation method
+  category: imu
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [imu]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: Finite differences of poses (second difference for acceleration, relative rotation for angular rate). No filtering.
+  source: src/sensor_sim/sensors/methods.py::ideal_imu
+  default: finite_difference
+  runtime: code_change
+
+- id: imu.errors_unmodelled
+  name: Scale factor, axis misalignment, saturation, quantization (physical), timestamp jitter
+  category: imu
+  kind: binary
+  units: "-"
+  status: proposed
+  sensors: [imu]
+  change_class: measurement
+  description: None modelled.
+
+# ---------------------------------------------------------------- 2.7 shared temporal parameters
+- id: time.physics_hz
+  name: Physics frequency
+  category: temporal
+  kind: integer
+  units: Hz
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events, imu]
+  change_class: execution
+  description: PhysX at 500 Hz, 25 ticks per control step.
+  source: src/sensor_sim/envs/timing.py::PHYSICS_HZ
+  constant: sensor_sim.envs.timing:PHYSICS_HZ
+  default: 500
+  runtime: code_change
+
+- id: time.control_hz
+  name: Robot control frequency
+  category: temporal
+  kind: integer
+  units: Hz
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events, imu]
+  change_class: execution
+  description: One action per 50 ms.
+  source: src/sensor_sim/envs/timing.py::CONTROL_HZ
+  constant: sensor_sim.envs.timing:CONTROL_HZ
+  default: 20
+  candidates: [5, 10, 20]
+  runtime: code_change
+
+- id: time.chunk
+  name: Executed actions per replan
+  category: temporal
+  kind: integer
+  units: actions
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events, imu]
+  change_class: execution
+  description: The policy predicts 8 actions and the queue plays them, so inference runs at 2.5 Hz with a 400 ms window.
+  source: src/sensor_sim/envs/timing.py::CHUNK
+  constant: sensor_sim.envs.timing:CHUNK
+  default: 8
+  runtime: code_change
+
+- id: time.eval_mode
+  name: Synchronous versus asynchronous observation
+  category: temporal
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events, imu]
+  change_class: execution
+  description: "sync: every step is measured from its own snapshot before physics advances. stream: the policy reads the newest finished snapshot while renders run one camera per control step. The default is stream; the reference experiment pins sync."
+  source: src/sensor_sim/config.py::EvalConfig.mode
+  config_path: eval.mode
+  default: stream
+  range: [sync, stream]
+  runtime: per_run
+
+- id: time.observation_rate
+  name: Sensor acquisition and observation delivery rate
+  category: temporal
+  kind: continuous
+  units: Hz
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events, imu]
+  change_class: execution
+  description: Every control step (20 Hz) in sync mode; in stream mode as fast as one render per control step allows. Not independently configurable from the control rate.
+  source: src/sensor_sim/sensors/stream.py::SensorStream
+  default: 20.0
+  candidates: [5.0, 10.0, 20.0]
+  runtime: code_change
+  depends_on: [time.control_hz, time.eval_mode]
+
+- id: time.exposure_interval
+  name: Exposure interval
+  category: temporal
+  kind: continuous
+  units: s
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: measurement
+  description: Zero; every film is an instantaneous snapshot.
+  source: src/sensor_sim/sensors/measurements.py::freeze_packet
+  default: 0.0
+  runtime: none
+  depends_on: [camera.shutter]
+
+- id: time.measurement_age
+  name: Measurement latency and age
+  category: temporal
+  kind: continuous
+  units: s
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events, imu]
+  change_class: execution
+  description: Measured, not simulated. age_s, replan_stall_s and capture_to_action_s are recorded per replan; physics does not wait for wall-clock latency in sync mode.
+  source: src/sensor_sim/eval/evaluate.py::capture_to_action_s
+  default: measured
+  runtime: none
+
+- id: time.buffering
+  name: Observation buffering
+  category: temporal
+  kind: integer
+  units: snapshots
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events, imu]
+  change_class: execution
+  description: One snapshot in flight and one pending; a newer submission replaces the pending one.
+  source: src/sensor_sim/sensors/stream.py::_pending
+  default: 1
+  runtime: code_change
+
+- id: time.dropped_sensors
+  name: Dropped measurements
+  category: temporal
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [polarization, stereo, itof, events, imu]
+  change_class: measurement
+  description: eval.drop_sensors removes sensors for a whole evaluation (outage). Training-time modality dropout is policy.options.modality_dropout (0.0 primary, 0.3 robustness).
+  source: src/sensor_sim/config.py::EvalConfig.drop_sensors
+  config_path: eval.drop_sensors
+  default: []
+  runtime: per_run
+
+- id: time.stack
+  name: Sensor stack (fast or physical)
+  category: temporal
+  kind: categorical
+  units: "-"
+  status: verified
+  sensors: [rgb, stereo, polarization, itof, events, imu]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: Which version the policy trains and runs on; eval.version can evaluate on the other. Not a temporal parameter; listed here as the study-level sensor factor.
+  source: src/sensor_sim/config.py::PolicyConfig.version
+  config_path: policy.version
+  default: physical
+  range: [physical, fast]
+  candidates: [physical, fast]
+  runtime: per_run
+  evidence: /mnt/hologram/projects/sensor-sim/results/push-t-kitchen1-rq1-act/experiment/plans/2026-12-17-control/rq2-results.json (controlled RQ2, 18/18 jobs, physical and fast at matched spp)
+  verified: 2026-12-17
+  validation: Paired fast and physical films share snapshot_id and wrist view (require_same_view)

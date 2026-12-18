@@ -1,0 +1,1004 @@
+# Rendering parameter registry (plan P1.4, specification Stage 1).
+# Validated by src/sensor_sim/registry.py and tests/test_registry.py. Every default of an entry with
+# config_path or constant is checked against the running code. Tables: scripts/experiments/registry_tables.py.
+# status: verified | implemented_unverified | backend_supported | experimental | proposed | unsupported | unknown
+# runtime: per_render | per_episode | per_run | rebuild | code_change | none
+schema: 1
+implementation: b276482  # main commit the entries were checked against
+reviewed: 2026-12-17
+parameters:
+
+# ---------------------------------------------------------------- 1.1 rendering methods
+- id: render.backend
+  name: Sensor rendering backend
+  category: method
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: execution
+  description: Renderer that produces every wrist film. Only mitsuba is registered (SENSOR_BACKENDS); Isaac renders no sensor.
+  source: src/sensor_sim/config.py::SensorConfig.renderer
+  config_path: sensors.renderer
+  default: mitsuba
+  range: [mitsuba, isaac_rtx, blender_cycles, blender_eevee]
+  candidates: [mitsuba, isaac_rtx]
+  runtime: per_run
+  backends: [mitsuba]
+  cost: Isaac RTX would avoid exporting poses to a second renderer; unmeasured here
+  physical: Changes light transport, materials and noise together. Neither backend is physical ground truth
+  relevance: Stage 4 / P2.4 comparison of Isaac native RGB with Mitsuba
+  validation: P2.4 paired frozen-state renders with matched intrinsics, PSNR and SSIM
+  notes: isaac_rtx, blender_cycles and blender_eevee are not integrated as sensor backends (backend_capabilities.yaml)
+
+- id: render.mitsuba_variant
+  name: Mitsuba variant (spectral and polarized transport)
+  category: method
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: execution
+  description: One variant for every render in the process, including plain RGB, stereo and event frames.
+  source: src/sensor_sim/sensors/mitsuba/variant.py::VARIANT
+  constant: sensor_sim.sensors.mitsuba.variant:VARIANT
+  default: cuda_ad_spectral_polarized
+  range: [cuda_ad_rgb, cuda_ad_mono_polarized, cuda_ad_spectral_polarized]
+  candidates: [cuda_ad_rgb, cuda_ad_spectral_polarized]
+  runtime: code_change
+  reinit_renderer: true
+  backends: [mitsuba]
+  cost: "Cornell box, 128 px, 32 spp, RTX 5080 (toy scene, not kitchen1): path 2.6-2.8 ms in spectral_polarized against 1.6 ms in rgb, about 1.7x. Measured 2026-12-17, evidence mitsuba-capabilities.json"
+  physical: Spectral transport with Mueller matrices; RGB films are its projection to RGB. Only polarization needs the polarized part
+  relevance: Rendering RGB, stereo and events in cuda_ad_rgb could cut their cost if the films stay within tolerance
+  validation: Render the same kitchen1 states in both variants and compare films against the P2.6 tolerances
+  notes: Mitsuba sets one variant per process, so a split needs two processes or two scene loads under different variants
+
+- id: render.integrator.rgb
+  name: Integrator of RGB, stereo, iToF and event renders
+  category: method
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, itof, events]
+  change_class: execution
+  description: An aov integrator (depth, albedo, optional shading normals) around Mitsuba's unidirectional path tracer.
+  source: src/sensor_sim/sensors/mitsuba/backend.py::rgb_integrator
+  default: path
+  range: [path, direct, volpath, ptracer]
+  candidates: [path, direct]
+  runtime: code_change
+  reinit_renderer: true
+  backends: [mitsuba]
+  physical: path is unbiased global illumination; direct omits interreflection
+  validation: Path-depth sweep (render.max_depth.rgb) on kitchen1 states
+
+- id: render.integrator.polarization
+  name: Integrator of the physical polarization render
+  category: method
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [polarization]
+  change_class: execution
+  description: Mitsuba stokes integrator around a path tracer; writes R, G, B and S0-S3 per colour channel (15 channels).
+  source: src/sensor_sim/sensors/mitsuba/scene_dict.py::build_scene_dict
+  default: stokes(path)
+  range: [stokes(path)]
+  runtime: code_change
+  reinit_renderer: true
+  backends: [mitsuba]
+  cost: "Cornell box, 128 px, 32 spp: 4.3 ms against 2.6 ms for path at the same depth and variant (toy scene)"
+
+- id: render.polarized_transport
+  name: Polarized versus unpolarized transport
+  category: method
+  kind: binary
+  units: "-"
+  status: implemented_unverified
+  sensors: [polarization]
+  change_class: measurement
+  description: True for the physical polarization render. Fast polarization never traces polarization; it applies a Fresnel formula to fast RGB normals.
+  source: src/sensor_sim/sensors/mitsuba/variant.py::VARIANT
+  default: true
+  runtime: code_change
+  depends_on: [render.mitsuba_variant]
+  backends: [mitsuba]
+
+- id: render.spectral_transport
+  name: Spectral versus RGB transport
+  category: method
+  kind: binary
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: measurement
+  description: True. RGB material and light values are upsampled to spectra and the film is projected back to RGB.
+  source: src/sensor_sim/sensors/mitsuba/variant.py::VARIANT
+  default: true
+  runtime: code_change
+  depends_on: [render.mitsuba_variant]
+  backends: [mitsuba, blender_cycles]
+
+- id: render.rasterization
+  name: Rasterized rendering
+  category: method
+  kind: binary
+  units: "-"
+  status: backend_supported
+  sensors: [rgb, stereo, events]
+  change_class: execution
+  description: Not available in Mitsuba. Isaac RTX real-time and Blender EEVEE rasterize; neither is integrated as a sensor backend.
+  backends: [isaac_rtx, blender_eevee]
+
+- id: render.hybrid
+  name: Hybrid raster and ray-traced rendering
+  category: method
+  kind: binary
+  units: "-"
+  status: backend_supported
+  sensors: [rgb, stereo, events]
+  change_class: execution
+  description: Isaac RTX real-time mode (raster primary visibility with ray-traced effects). Not integrated.
+  backends: [isaac_rtx]
+
+- id: render.direct_only
+  name: Direct illumination only
+  category: method
+  kind: binary
+  units: "-"
+  status: backend_supported
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: execution
+  description: Mitsuba direct integrator, or path with max_depth 2. Not exposed.
+  backends: [mitsuba, blender_cycles]
+  depends_on: [render.max_depth.rgb]
+
+# ---------------------------------------------------------------- 1.2 light transport
+- id: render.max_depth.rgb
+  name: Maximum path depth of RGB, stereo, iToF and event renders
+  category: light_transport
+  kind: integer
+  units: path vertices (-1 unbounded)
+  status: implemented_unverified
+  sensors: [rgb, stereo, itof, events]
+  change_class: execution
+  description: Not set by the code, so Mitsuba's default applies. The installed build prints max_depth = 4294967295 (unbounded) for a path integrator without the property.
+  source: src/sensor_sim/sensors/mitsuba/backend.py::rgb_integrator
+  default: -1
+  range: [-1, 64]
+  candidates: [1, 2, 4, 8, 16, -1]
+  runtime: code_change
+  reinit_renderer: true
+  backends: [mitsuba, blender_cycles, isaac_rtx]
+  incompatible: []
+  cost: "Cornell box: depth 2 is 1.3 ms, 8 and unbounded 1.6 ms in cuda_ad_rgb (toy scene). Kitchen1 unmeasured"
+  physical: Depth 1 is emitters only, 2 direct light, larger depths add interreflection and glass transmission
+  relevance: Candidate factor A3; differs from the polarization render's depth 8
+  validation: Sweep on kitchen1 states, error against a high-spp unbounded reference
+  references: ["Mitsuba 3 path integrator documentation; third_party/mitsuba3/src/render/integrator.cpp max_depth default -1"]
+
+- id: render.max_depth.polarization
+  name: Maximum path depth of the Stokes render
+  category: light_transport
+  kind: integer
+  units: path vertices
+  status: implemented_unverified
+  sensors: [polarization]
+  change_class: execution
+  description: Fixed at 8 in the scene builder. RGB-family renders are unbounded, so physical polarization and physical RGB do not share transport depth.
+  source: src/sensor_sim/sensors/mitsuba/scene_dict.py::build_scene_dict
+  default: 8
+  range: [-1, 64]
+  candidates: [1, 2, 4, 8, 16]
+  runtime: code_change
+  reinit_renderer: true
+  backends: [mitsuba]
+  physical: Number of polarizing interactions; multi-bounce reflections off the copper T need depth >= 3
+  validation: Compare DoLP and AoLP on the T against an unbounded reference
+
+- id: render.rr_depth
+  name: Russian roulette start depth
+  category: light_transport
+  kind: integer
+  units: path vertices
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: execution
+  description: Mitsuba default 5 in every integrator; not set by the code.
+  source: src/sensor_sim/sensors/mitsuba/backend.py::rgb_integrator
+  default: 5
+  range: [1, 64]
+  runtime: code_change
+  backends: [mitsuba]
+  physical: Unbiased; changes variance and cost, not the expectation
+
+- id: render.mis
+  name: Multiple importance sampling of emitters and BSDFs
+  category: light_transport
+  kind: binary
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: execution
+  description: Always on in Mitsuba's path integrator (emitter sampling plus BSDF sampling, balance heuristic). Not configurable.
+  source: src/sensor_sim/sensors/mitsuba/backend.py::rgb_integrator
+  default: true
+  runtime: none
+  backends: [mitsuba]
+
+- id: render.hide_emitters
+  name: Hide directly visible emitters
+  category: light_transport
+  kind: binary
+  units: "-"
+  status: backend_supported
+  sensors: [rgb, stereo, polarization, events]
+  change_class: measurement
+  description: Mitsuba integrator property, default false; the code leaves it unset.
+  backends: [mitsuba]
+
+- id: render.indirect_illumination
+  name: Indirect and global illumination
+  category: light_transport
+  kind: binary
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: measurement
+  description: On, as a consequence of path tracing with depth > 2. Includes interreflection and secondary reflections. Physical iToF does not receive it (direct-light model).
+  source: src/sensor_sim/sensors/mitsuba/backend.py::rgb_integrator
+  default: true
+  runtime: code_change
+  depends_on: [render.max_depth.rgb, render.max_depth.polarization]
+  backends: [mitsuba, blender_cycles, isaac_rtx]
+
+- id: render.refraction_transmission
+  name: Refraction and transmission
+  category: light_transport
+  kind: binary
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, events]
+  change_class: scene_semantics
+  description: Materials with transmission > 0.5 become Mitsuba dielectric (glass in room_colors scenes). The clear challenge makes the T transmissive.
+  source: src/sensor_sim/sensors/mitsuba/scene_dict.py::classify_surface
+  default: true
+  runtime: rebuild
+  backends: [mitsuba, blender_cycles, isaac_rtx]
+
+- id: render.caustics
+  name: Caustics
+  category: light_transport
+  kind: binary
+  units: "-"
+  status: unsupported
+  sensors: [rgb, stereo, polarization, events]
+  change_class: measurement
+  description: Unidirectional path tracing converges to caustics only very slowly; no photon mapping or bidirectional integrator is used. Mitsuba ptracer exists but is not integrated.
+
+- id: render.volumetric_scattering
+  name: Volumetric scattering
+  category: light_transport
+  kind: binary
+  units: "-"
+  status: backend_supported
+  sensors: [rgb, stereo, polarization, events]
+  change_class: scene_semantics
+  description: The scenes carry no participating media. Mitsuba volpath and Cycles support media.
+  backends: [mitsuba, blender_cycles]
+
+- id: render.subsurface_scattering
+  name: Subsurface scattering
+  category: light_transport
+  kind: binary
+  units: "-"
+  status: backend_supported
+  sensors: [rgb, stereo, events]
+  change_class: scene_semantics
+  description: No Mitsuba 3 core plugin. Cycles offers random-walk subsurface scattering. Not integrated.
+  backends: [blender_cycles]
+
+- id: render.emitter_sampling
+  name: Light source sampling strategy
+  category: light_transport
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, events]
+  change_class: execution
+  description: Mitsuba's default emitter sampling (one light chosen per shading point, proportional selection). Not configurable from this repository.
+  source: src/sensor_sim/sensors/mitsuba/backend.py::rgb_integrator
+  default: mitsuba_default
+  runtime: none
+  backends: [mitsuba]
+
+# ---------------------------------------------------------------- 1.3 sampling and image generation
+- id: render.spp
+  name: Samples per pixel
+  category: sampling
+  kind: integer
+  units: samples per film pixel
+  status: verified
+  sensors: [rgb, stereo, polarization, itof, events]
+  stacks: [physical, fast]
+  change_class: execution
+  description: Samples per film pixel of every fast and physical render. Fast renders use it too since 2026-12-13.
+  source: src/sensor_sim/config.py::SensorConfig.spp
+  config_path: sensors.spp
+  default: 32
+  range: [1, 4096]
+  candidates: [1, 4, 16, 32, 64, 256]
+  runtime: per_render
+  backends: [mitsuba]
+  cost: Roughly linear in spp for the path kernel; 26.61 ms per sensor observation at 128/32 and 68.48 ms at 256/64 (preliminary development benchmark, combined change)
+  physical: Monte Carlo noise; not a physical sensor property
+  relevance: Factor A1; cheapest fidelity control
+  validation: Render sweep against high-spp references; 128/32 optical acceptance
+  evidence: /mnt/hologram/projects/sensor-sim/results/push-t-kitchen1-rq1-act/experiment/plans/2026-12-17-control/render-128/readme.md (256/256 reset views passed at 128/32; two of eight push views weak)
+  verified: 2026-12-17
+  notes: eval.target_spp overrides it for an evaluation without changing the checkpoint source
+
+- id: render.film_px
+  name: Film width and height
+  category: sampling
+  kind: integer
+  units: px
+  status: verified
+  sensors: [rgb, stereo, polarization, itof, events]
+  stacks: [physical, fast]
+  change_class: execution
+  description: Square film of every wrist camera. A multiple of 128 is box-averaged to the 128 x 128 policy input, so film_px above 128 is supersampling.
+  source: src/sensor_sim/config.py::SensorConfig.film_px
+  config_path: sensors.film_px
+  default: 128
+  range: [128, 1024]
+  candidates: [128, 256, 512]
+  runtime: per_render
+  backends: [mitsuba]
+  cost: Proportional to pixel count at fixed spp; 512 cost 2.5x the render time of 256 (push-t-kitchen1-prelim.yaml comment)
+  physical: Supersampling factor per policy pixel (film_px / 128)^2 times spp
+  relevance: Factor A2
+  validation: Render sweep; 128/32 optical acceptance
+  evidence: /mnt/hologram/projects/sensor-sim/results/push-t-kitchen1-rq1-act/experiment/plans/2026-12-17-control/render-128/readme.md
+  verified: 2026-12-17
+  notes: Must be a multiple of 128 (eval.target_film_px check). Historical configs pin 256 or 512 (tests/test_config.py RENDER_PINS)
+
+- id: render.policy_image_px
+  name: Policy input size
+  category: sampling
+  kind: integer
+  units: px
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: measurement
+  description: Every map is resized to 128 x 128 by box average before the policy reads it.
+  source: src/sensor_sim/sensors/base.py::POLICY_IMAGE
+  constant: sensor_sim.sensors.base:POLICY_IMAGE
+  default: 128
+  runtime: code_change
+  backends: [mitsuba]
+
+- id: render.sampler
+  name: Sample generator
+  category: sampling
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: execution
+  description: Mitsuba independent sampler on every camera. stratified, multijitter, orthogonal and ldsampler load in the installed build.
+  source: src/sensor_sim/sensors/mitsuba/backend.py::independent
+  default: independent
+  range: [independent, stratified, multijitter, orthogonal, ldsampler]
+  candidates: [independent, multijitter]
+  runtime: code_change
+  backends: [mitsuba]
+  physical: Variance at equal spp; no change in expectation
+
+- id: render.reconstruction_filter
+  name: Pixel reconstruction filter
+  category: sampling
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: measurement
+  description: Box filter on every film. tent, gaussian, mitchell and lanczos load in the installed build.
+  source: src/sensor_sim/sensors/mitsuba/backend.py::rfilter
+  default: box
+  range: [box, tent, gaussian, mitchell, lanczos]
+  runtime: code_change
+  backends: [mitsuba]
+
+- id: render.adaptive_sampling
+  name: Adaptive sampling
+  category: sampling
+  kind: binary
+  units: "-"
+  status: backend_supported
+  sensors: [rgb, stereo, polarization, events]
+  change_class: execution
+  description: Not available in Mitsuba 3. Cycles (noise threshold) and Isaac RTX path tracing offer it.
+  backends: [blender_cycles, isaac_rtx]
+
+- id: render.denoise.polarization
+  name: OptiX denoising of the Stokes render
+  category: sampling
+  kind: binary
+  units: "-"
+  status: implemented_unverified
+  sensors: [polarization]
+  change_class: measurement
+  description: Always on. Denoises the beauty R, G, B channels guided by albedo and normals; S0-S3 keep the raw path samples since 2026-12-16.
+  source: src/sensor_sim/sensors/mitsuba/backend.py::denoise_wrist_render
+  default: true
+  runtime: code_change
+  backends: [mitsuba]
+
+- id: render.denoise.events
+  name: OptiX denoising of event intensity frames
+  category: sampling
+  kind: binary
+  units: "-"
+  status: implemented_unverified
+  sensors: [events]
+  stacks: [physical, fast]
+  change_class: measurement
+  description: Always on for fast and physical event frames; render noise between frames would otherwise fire events.
+  source: src/sensor_sim/sensors/mitsuba/backend.py::render_rgb_products
+  default: true
+  runtime: code_change
+  backends: [mitsuba]
+  evidence: docs/sensors.md (error per pixel against 4096 spp, 0.17 -> 0.03 events at one step)
+  validation: Event counts against a 4096 spp reference (docs/sensors.md)
+
+- id: render.denoise.rgb
+  name: Denoising of RGB and stereo films
+  category: sampling
+  kind: binary
+  units: "-"
+  status: backend_supported
+  sensors: [rgb, stereo]
+  change_class: measurement
+  description: Off; RGB and stereo films are never denoised. The guided OptixDenoiser already used for events would apply unchanged. Factor A4.
+  backends: [mitsuba, blender_cycles, isaac_rtx]
+  candidates: [false, true]
+  cost: Building a denoiser takes 6-55 ms per film size and running it about 1 ms (backend.py _guided_denoiser docstring)
+
+- id: render.temporal_accumulation
+  name: Temporal accumulation across frames
+  category: sampling
+  kind: binary
+  units: "-"
+  status: unsupported
+  sensors: [rgb, stereo, polarization, events]
+  change_class: measurement
+  description: Each snapshot is rendered independently. Isaac RTX accumulates over frames for static views only.
+
+- id: render.precision
+  name: Floating-point precision
+  category: sampling
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: execution
+  description: Single precision (cuda_ad variants). No double-precision CUDA variant is compiled.
+  source: src/sensor_sim/sensors/mitsuba/variant.py::VARIANT
+  default: float32
+  runtime: code_change
+  backends: [mitsuba]
+
+- id: render.wavelength_sampling
+  name: Wavelength sampling
+  category: sampling
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: execution
+  description: Spectral variant default (several wavelengths per path sample, visible range). Not configurable.
+  source: src/sensor_sim/sensors/mitsuba/variant.py::VARIANT
+  default: mitsuba_spectral_default
+  runtime: code_change
+  depends_on: [render.mitsuba_variant]
+  backends: [mitsuba]
+
+- id: render.seed
+  name: Render seed schedule
+  category: sampling
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: execution
+  description: Seed per physics step and eye; event frames use step 0, a fixed seed, so a static view fires no render-noise events.
+  source: src/sensor_sim/sensors/mitsuba/wrist.py::render_seed
+  default: per_step_fixed_for_events
+  runtime: none
+  backends: [mitsuba]
+
+# ---------------------------------------------------------------- 1.4 materials and geometry
+- id: material.bsdf_model
+  name: BSDF selection rule
+  category: material
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: scene_semantics
+  description: "From the exported Blender material: transmission > 0.5 dielectric, metallic > 0.5 roughconductor (Al, Beckmann), roughness < 0.95 pplastic, otherwise diffuse (depolarizing)."
+  source: src/sensor_sim/sensors/mitsuba/scene_dict.py::classify_surface
+  default: per_material
+  candidates: [diffuse, pplastic, roughconductor, dielectric]
+  runtime: rebuild
+  rebuild_scene: true
+  backends: [mitsuba]
+  physical: Decides which surfaces polarize. kitchen1 is mostly matte, so physical polarization is near zero off the T (docs/sensors.md open issue 1)
+  relevance: A material change alters the scene, not render fidelity; keep it a separate factor
+
+- id: material.diffuse_reflectance
+  name: Diffuse reflectance
+  category: material
+  kind: continuous
+  units: albedo 0-1 per RGB channel
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: scene_semantics
+  description: Per material from the bundle (albedo or albedo texture, fallback 0.6 grey). Physical iToF uses this visible albedo as its reflectance.
+  source: src/sensor_sim/sensors/mitsuba/scene_dict.py::bsdf_dict
+  default: per_material
+  runtime: rebuild
+  rebuild_scene: true
+  backends: [mitsuba]
+
+- id: material.roughness
+  name: Surface roughness
+  category: material
+  kind: continuous
+  units: Blender roughness 0-1 (Mitsuba alpha = roughness^2)
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, events]
+  change_class: scene_semantics
+  description: Per material from the bundle, fallback 0.5. Mapped to Mitsuba alpha = max(roughness, 1e-3)^2.
+  source: src/sensor_sim/sensors/mitsuba/scene_dict.py::bsdf_dict
+  default: per_material
+  range: [0.0, 1.0]
+  runtime: rebuild
+  rebuild_scene: true
+  backends: [mitsuba]
+
+- id: material.specular_ior
+  name: Refractive index of plastics and dielectrics
+  category: material
+  kind: continuous
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, events]
+  change_class: scene_semantics
+  description: pplastic uses int_ior 1.5; dielectric uses the material's ior, fallback 1.5.
+  source: src/sensor_sim/sensors/mitsuba/scene_dict.py::bsdf_dict
+  default: 1.5
+  range: [1.0, 3.0]
+  runtime: rebuild
+  rebuild_scene: true
+  backends: [mitsuba]
+  physical: Sets Fresnel reflectance and the degree of polarization at each angle
+
+- id: material.conductor_ior
+  name: Complex refractive index of conductors
+  category: material
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, events]
+  change_class: scene_semantics
+  description: Every metallic material renders as aluminium (Mitsuba spectral eta, k for Al). The T's copper half is set separately in backend.TEE_BSDF.
+  source: src/sensor_sim/sensors/mitsuba/scene_dict.py::bsdf_dict
+  default: Al
+  runtime: rebuild
+  rebuild_scene: true
+  backends: [mitsuba]
+
+- id: material.tee
+  name: T block material
+  category: material
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: scene_semantics
+  description: Half diffuse orange, half smooth copper in the nominal scene. Challenges and raised cells replace it.
+  source: src/sensor_sim/sensors/mitsuba/backend.py::TEE_BSDF
+  default: TEE_BSDF
+  runtime: rebuild
+  rebuild_scene: true
+  depends_on: [scene.challenge]
+  backends: [mitsuba]
+
+- id: material.normal_maps
+  name: Normal maps
+  category: material
+  kind: binary
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: scene_semantics
+  description: Applied when the bundle material names one (Mitsuba normalmap wrapper).
+  source: src/sensor_sim/sensors/mitsuba/scene_dict.py::normalmap
+  default: per_material
+  runtime: rebuild
+  rebuild_scene: true
+  backends: [mitsuba]
+
+- id: material.displacement
+  name: Displacement maps
+  category: material
+  kind: binary
+  units: "-"
+  status: unsupported
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: scene_semantics
+  description: Not exported and not supported by Mitsuba 3 meshes at render time.
+
+- id: material.texture_resolution
+  name: Texture resolution
+  category: material
+  kind: ordinal
+  units: px
+  status: proposed
+  sensors: [rgb, stereo, events]
+  change_class: scene_semantics
+  description: Textures render at their exported resolution; no downsampling control exists.
+
+- id: geometry.mesh_simplification
+  name: Mesh complexity and simplification
+  category: geometry
+  kind: ordinal
+  units: triangle fraction
+  status: proposed
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: scene_semantics
+  description: Meshes render as exported. Decimation would change geometry seen by depth and stereo.
+
+- id: material.simplification
+  name: Room material simplification (room_colors)
+  category: material
+  kind: binary
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: scene_semantics
+  description: True renders the room in its Blender colours and glass; false gives a grey opaque room with its own lights. Never mix the two.
+  source: src/sensor_sim/config.py::SensorConfig.room_colors
+  config_path: sensors.room_colors
+  default: true
+  runtime: rebuild
+  rebuild_scene: true
+  backends: [mitsuba]
+
+- id: scene.challenge
+  name: Perceptual challenge
+  category: material
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: scene_semantics
+  description: Changes materials, lights or targets for a whole run (sensors.challenge) or one evaluation (eval.challenge). Physics is unchanged.
+  source: src/sensor_sim/scenes/challenges.py::CHALLENGES
+  config_path: sensors.challenge
+  default: ""
+  runtime: rebuild
+  rebuild_scene: true
+  backends: [mitsuba]
+
+# ---------------------------------------------------------------- 1.5 lighting
+- id: light.panel
+  name: Area light panel
+  category: lighting
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, events]
+  change_class: scene_semantics
+  description: One downward 1 x 1 m rectangle over base, T and goal per room (lighting.json); soft shadows from its size.
+  source: src/sensor_sim/scenes/lighting.py::apply_lighting
+  default: lighting.json
+  runtime: rebuild
+  rebuild_scene: true
+  backends: [mitsuba]
+
+- id: light.panel_radiance
+  name: Panel radiance
+  category: lighting
+  kind: continuous
+  units: Mitsuba radiance (relative)
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, events]
+  change_class: scene_semantics
+  description: Calibrated per room so the wrist view's mean luminance is 0.30 with 30 % from the environment. kitchen1 3.85.
+  source: src/sensor_sim/scenes/lighting.py::apply_lighting
+  default: 3.85
+  runtime: rebuild
+  backends: [mitsuba]
+  notes: kitchen1 value from docs/sensors.md lighting table
+
+- id: light.environment_radiance
+  name: Constant environment radiance
+  category: lighting
+  kind: continuous
+  units: Mitsuba radiance (relative)
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, events]
+  change_class: scene_semantics
+  description: Ambient illumination as a constant white environment. kitchen1 0.75. An envmap with scale is also supported by the builder.
+  source: src/sensor_sim/sensors/mitsuba/scene_dict.py::build_scene_dict
+  default: 0.75
+  runtime: rebuild
+  backends: [mitsuba]
+
+- id: light.spectrum
+  name: Light spectrum
+  category: lighting
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, events]
+  change_class: scene_semantics
+  description: RGB values upsampled to spectra; lighting_colors.json tints lights when room_colors is on.
+  source: src/sensor_sim/scenes/lighting.py::load_lighting
+  default: rgb_upsampled
+  runtime: rebuild
+  depends_on: [material.simplification]
+  backends: [mitsuba]
+
+- id: light.dim_factor
+  name: Dim challenge light factor
+  category: lighting
+  kind: continuous
+  units: fraction
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, events]
+  change_class: scene_semantics
+  description: Every light times 0.005 in the dim challenge.
+  source: src/sensor_sim/scenes/challenges.py::DIM_FACTOR
+  constant: sensor_sim.scenes.challenges:DIM_FACTOR
+  default: 0.005
+  runtime: rebuild
+  depends_on: [scene.challenge]
+  backends: [mitsuba]
+
+- id: light.dynamic
+  name: Dynamic lighting
+  category: lighting
+  kind: binary
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, events]
+  change_class: scene_semantics
+  description: The light-transition challenge scales film radiance per physics step after rendering (equivalent to scaling all lights uniformly).
+  source: src/sensor_sim/sensors/mitsuba/wrist.py::light_transition
+  default: false
+  runtime: per_render
+  depends_on: [scene.challenge]
+  backends: [mitsuba]
+
+- id: light.ambient_occlusion
+  name: Ambient occlusion approximation
+  category: lighting
+  kind: binary
+  units: "-"
+  status: unsupported
+  sensors: [rgb, stereo]
+  change_class: execution
+  description: Not used; path tracing computes occlusion exactly. Relevant only to raster backends.
+
+- id: light.indirect_approximation
+  name: Indirect lighting approximation (probes, RTXGI)
+  category: lighting
+  kind: binary
+  units: "-"
+  status: backend_supported
+  sensors: [rgb, stereo, events]
+  change_class: execution
+  description: Isaac RTX real-time offers approximate global illumination. Not integrated.
+  backends: [isaac_rtx, blender_eevee]
+
+# ---------------------------------------------------------------- 1.6 camera and optics
+- id: camera.fov
+  name: Horizontal field of view
+  category: camera
+  kind: continuous
+  units: deg
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: measurement
+  description: Pinhole perspective camera, fov_axis x. Focal length in px = film_px / (2 tan(fov/2)), 80 px at a 128 px film.
+  source: src/sensor_sim/robots/franka/control.py::WRIST_FOV_DEG
+  constant: sensor_sim.robots.franka.control:WRIST_FOV_DEG
+  default: 77.3
+  range: [30.0, 120.0]
+  runtime: per_render
+  backends: [mitsuba]
+
+- id: camera.near_clip
+  name: Near clip distance
+  category: camera
+  kind: continuous
+  units: m
+  status: verified
+  sensors: [itof, rgb]
+  change_class: measurement
+  description: 10 mm. The distance AOV starts at the clip plane, so lens_distance adds near_clip / cos(angle) back (2026-12-13 fix).
+  source: src/sensor_sim/sensors/mitsuba/backend.py::NEAR_CLIP_M
+  constant: sensor_sim.sensors.mitsuba.backend:NEAR_CLIP_M
+  default: 0.01
+  runtime: code_change
+  backends: [mitsuba]
+  evidence: docs/sensors.md and scripts/checks/blender_depth_check.py (Mitsuba distance agrees with Cycles within 0.001 mm median over five kitchen1 views)
+  verified: 2026-12-13
+  validation: Cycles distance comparison
+
+- id: camera.aperture
+  name: Aperture and depth of field
+  category: camera
+  kind: continuous
+  units: m (aperture radius)
+  status: backend_supported
+  sensors: [rgb, stereo, polarization, events]
+  change_class: measurement
+  description: Pinhole (perspective). Mitsuba thinlens loads in the installed build; not exposed.
+  backends: [mitsuba, blender_cycles, isaac_rtx]
+
+- id: camera.motion_blur
+  name: Motion blur
+  category: camera
+  kind: binary
+  units: "-"
+  status: proposed
+  sensors: [rgb, stereo, events]
+  change_class: measurement
+  description: Snapshots are instantaneous. Mitsuba 3 has sensor shutter times but the scene update writes static transforms; would need animated transforms or sub-frame averaging.
+  backends: [blender_cycles, isaac_rtx]
+
+- id: camera.lens_distortion
+  name: Lens distortion
+  category: camera
+  kind: continuous
+  units: "-"
+  status: proposed
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: measurement
+  description: Not modelled. Would be a post-render remap with calibrated coefficients.
+
+- id: camera.vignetting
+  name: Vignetting
+  category: camera
+  kind: continuous
+  units: "-"
+  status: proposed
+  sensors: [rgb, stereo, events]
+  change_class: measurement
+  description: Not modelled.
+
+- id: camera.shutter
+  name: Shutter type
+  category: camera
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, events]
+  change_class: measurement
+  description: Global and instantaneous (one frozen snapshot). Rolling shutter is not modelled.
+  source: src/sensor_sim/sensors/measurements.py::freeze_packet
+  default: global_instantaneous
+  range: [global_instantaneous, rolling]
+  runtime: none
+  backends: [mitsuba]
+
+- id: camera.optical_blur
+  name: Optical blur (PSF)
+  category: camera
+  kind: continuous
+  units: px
+  status: proposed
+  sensors: [rgb, stereo, events]
+  change_class: measurement
+  description: Not modelled.
+
+# ---------------------------------------------------------------- execution
+- id: exec.reuse_graph
+  name: Patched Mitsuba graph reuse
+  category: execution
+  kind: binary
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: execution
+  description: Replays the recorded render kernel when only transforms change. Required by build_session; Isaac's Python uses the unpatched wheel.
+  source: src/sensor_sim/sensors/mitsuba/build.py::require_reuse_graph
+  default: true
+  runtime: code_change
+  backends: [mitsuba]
+  cost: Without it the path kernel is re-traced on every call (about 6 s for kitchen1, backend.rgb_integrator docstring)
+
+- id: exec.stereo_parallel
+  name: Render stereo eyes on two threads
+  category: execution
+  kind: binary
+  units: "-"
+  status: experimental
+  sensors: [stereo]
+  change_class: execution
+  description: Opt-in speed-up, off in reference runs.
+  source: src/sensor_sim/config.py::SensorConfig.stereo_parallel
+  config_path: sensors.stereo_parallel
+  default: false
+  runtime: per_run
+  backends: [mitsuba]
+
+- id: exec.stereo_policy_res
+  name: Render RGB and stereo at policy resolution
+  category: execution
+  kind: binary
+  units: "-"
+  status: experimental
+  sensors: [rgb, stereo]
+  change_class: execution
+  description: Opt-in; ignored when film_px is set, which it always is.
+  source: src/sensor_sim/config.py::SensorConfig.stereo_policy_res
+  config_path: sensors.stereo_policy_res
+  default: false
+  runtime: per_run
+  depends_on: [render.film_px]
+  backends: [mitsuba]
+
+- id: exec.stereo_shared_film
+  name: Rebind the camera between stereo eyes without a mesh update
+  category: execution
+  kind: binary
+  units: "-"
+  status: experimental
+  sensors: [stereo]
+  change_class: execution
+  description: Opt-in, off in reference runs.
+  source: src/sensor_sim/config.py::SensorConfig.stereo_shared_film
+  config_path: sensors.stereo_shared_film
+  default: false
+  runtime: per_run
+  backends: [mitsuba]
+
+- id: exec.save_stokes
+  name: Write the Stokes film to EXR (file path)
+  category: execution
+  kind: binary
+  units: "-"
+  status: implemented_unverified
+  sensors: [polarization]
+  change_class: execution
+  description: The file path of the plan's communication factor. False keeps the film in memory only (wrist17, merged b276482).
+  source: src/sensor_sim/config.py::SensorConfig.save_stokes
+  config_path: sensors.save_stokes
+  default: true
+  candidates: [true, false]
+  runtime: per_run
+  backends: [mitsuba]
+
+- id: exec.eval_target_render
+  name: Evaluation render target (film, spp)
+  category: execution
+  kind: categorical
+  units: px, samples
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: execution
+  description: eval.target_film_px and eval.target_spp render an evaluation at other settings than the checkpoint's source; 0 keeps the source.
+  source: src/sensor_sim/config.py::ExperimentConfig.evaluation_view
+  config_path: eval.target_film_px
+  default: 0
+  runtime: per_run
+  depends_on: [render.film_px, render.spp]
+  backends: [mitsuba]
+  validation: P2.1 frozen 128/32 evaluations of the 256/64 reference
