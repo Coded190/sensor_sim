@@ -22,6 +22,7 @@ Run the relevant tests and report any check that could not run.
 - `robots/`, `sim/`, `scenes/`, `sensors/`, `tasks/`, and `policies/` define registered components.
 - `envs/`, `training/`, and `eval/` assemble the closed loop and produce checkpoints and reports.
 - `configs/` holds the experiment and smoke settings. `data/scenes/` holds tracked bundles, placement, and layout meshes.
+- `configs/registry/` holds the rendering, sensor and backend parameter registries. Register a new or changed parameter there and run `uv run pytest tests/test_registry.py`.
 - `third_party/` holds patched Mitsuba and VisionSIM. Update the corresponding patch when editing a fork.
 
 See [docs/architecture.md](docs/architecture.md) and [docs/extending.md](docs/extending.md) for component interfaces.
