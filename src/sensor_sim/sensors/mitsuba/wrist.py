@@ -41,6 +41,8 @@ def _is_right_eye(packet: dict, offset) -> bool:
     """The right eye is on the image's right side, hand -Y (``emulated.stereo_offsets``)."""
     if offset is None:
         return False
+    if "stereo_axis" in packet:
+        return float(np.dot(offset, packet["stereo_axis"])) > 0
     axis = np.asarray(packet["hand_pose"], dtype=np.float64)[:3, 1]
     return float(np.dot(np.asarray(offset, dtype=np.float64).reshape(3), axis)) < 0.0
 
@@ -51,6 +53,7 @@ class MitsubaWrist:
     light_scale: Callable[[int], float] | None = None
     film_control: dict | None = None
     retarder: bool = False
+    save_stokes: bool = True
     analyzer_gain: int = 0
 
     def __init__(
@@ -262,7 +265,10 @@ class MitsubaWrist:
             with span("apply_snapshot"):
                 self.apply(self.scene, payload)
             path = self.folder / f"{packet['snapshot_id']}-stokes.exr"
-            products = self.render_stokes(self.scene, path, samples, seed)
+            modified = self.film_control is not None or bool(self.analyzer_gain)
+            products = self.render_stokes(
+                self.scene, path if self.save_stokes and not modified else None, samples, seed
+            )
             if self.film_control is not None:
                 from sensor_sim.sensors.film_control import encode
 
@@ -273,7 +279,7 @@ class MitsubaWrist:
                 from sensor_sim.sensors.analyzer import noisy_film
 
                 products = dict(products, stokes=noisy_film(products["stokes"], self.analyzer_gain, seed))
-            if self.film_control is not None or self.analyzer_gain:
+            if modified and self.save_stokes:
                 # Persist the film read by the policy, including the selected observation model.
                 from sensor_sim.sensors.mitsuba.backend import write_stokes
 
@@ -325,8 +331,12 @@ def build_session(scene: str, *, spp: int, sensors, seed: int = 0, frames_dir: P
         challenge=sensors.challenge,
         room_colors=sensors.room_colors,
     )
+    wrist.save_stokes = sensors.save_stokes
     wrist.analyzer_gain = sensors.analyzer_gain
     session = SensorSession(wrist, spp=spp, stereo_parallel=sensors.stereo_parallel)
+    session.event_subframes = sensors.event_subframes
+    session.indirect_itof = sensors.indirect_itof
+    session.rectify_stereo = sensors.rectify_stereo
     if sensors.challenge == "dim":
         session.camera.max_e_per_unit = DIM_MAX_E_PER_UNIT
     return session

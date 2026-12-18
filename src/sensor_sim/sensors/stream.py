@@ -347,6 +347,10 @@ class SensorSession:
     def __init__(
         self, render, *, itof=None, events=None, imu=None, spp: int = 32, stereo_parallel: bool = False
     ) -> None:
+        self.event_subframes = 1
+        self.rectify_stereo = False
+        self.indirect_itof = False
+        self._previous_event_packet: dict | None = None
         self.render = render
         self.spp = int(spp)
         # Opt-in: render both stereo eyes on two threads (falls back if the renderer is not thread-safe).
@@ -376,6 +380,7 @@ class SensorSession:
         ``seed`` seeds the camera noise, the event emulator and the IMU noise of
         this episode, each from its own ``SeedSequence([seed, stream])``.
         """
+        self._previous_event_packet = None
         self.camera.begin_episode(seed)
         self._seed = int(seed)
         self._imu_rng = np.random.default_rng(np.random.SeedSequence([self._seed, IMU_STREAM]))
@@ -428,6 +433,15 @@ class SensorSession:
         return iter(readings)
 
     def view_packet(self, packet):
+        packet = self._mount(packet)
+        if self.rectify_stereo:
+            from sensor_sim.sensors.polarization import camera_rays
+
+            axis = camera_rays(packet["mitsuba_snapshot"]["wrist_camera"], 1, 1)[1]
+            return dict(packet, stereo_axis=axis)
+        return packet
+
+    def _mount(self, packet):
         view = getattr(self.render, "raised_view", "")
         if not view or view == "nominal":
             return packet

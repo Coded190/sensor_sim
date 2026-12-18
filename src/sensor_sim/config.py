@@ -57,6 +57,10 @@ class SensorConfig:
     # Film width and height of every wrist camera (fast and physical). The
     # policy reads 128 x 128; an integer multiple is box-averaged down to it.
     film_px: int = 128
+    save_stokes: bool = True
+    event_subframes: int = 1
+    indirect_itof: bool = False
+    rectify_stereo: bool = False
     analyzer_gain: int = 0  # electrons per unit radiance. Zero retains ideal physical Stokes.
     # Opt-in render speed-ups for the stereo pair (off in the reference runs).
     stereo_parallel: bool = False
@@ -328,6 +332,8 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
     from sensor_sim.scenes.reduced import CELLS
     from sensor_sim.sensors.base import SENSOR_NAMES
 
+    if not 1 <= config.sensors.event_subframes <= 256:
+        raise ConfigError("event_subframes must be in [1,256]")
     if config.sensors.analyzer_gain < 0:
         raise ConfigError("negative analyzer gain")
     if config.task.development_starts and config.sensors.challenge not in CELLS:

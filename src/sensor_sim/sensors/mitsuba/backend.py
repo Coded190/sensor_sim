@@ -406,7 +406,7 @@ def render_wrist(scene: dict, exr_path: Path, spp: int, seed: int) -> np.ndarray
     return render_wrist_products(scene, exr_path, spp, seed)["stokes"]
 
 
-def render_wrist_products(scene: dict, exr_path: Path, spp: int, seed: int) -> dict:
+def render_wrist_products(scene: dict, exr_path: Path | None, spp: int, seed: int) -> dict:
     """RGB-denoised 15-channel Stokes film plus ``depth.T`` when the AOV is enabled.
 
     ``distance_m`` is None when the loaded integrator has no depth channel.
@@ -434,7 +434,8 @@ def render_wrist_products(scene: dict, exr_path: Path, spp: int, seed: int) -> d
         if "out of memory" in text or "outofmemory" in text:
             raise MitsubaStepError(f"reason=mitsuba_oom detail={exc}") from exc
         raise MitsubaStepError(f"reason=mitsuba_reload_failed detail={exc}") from exc
-    write_stokes(denoised, exr_path)
+    if exr_path is not None:
+        write_stokes(denoised, exr_path)
     LOGGER.info(
         f"event=wrist_products spp={int(spp)} seed={int(seed)} "
         f"stokes={tuple(denoised.shape)} distance={None if distance is None else tuple(distance.shape)}",
