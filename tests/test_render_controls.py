@@ -67,6 +67,7 @@ def state(sensors, **change):
             event_subframes=sensors.event_subframes,
             event_subframes_max=sensors.event_subframes_max,
             event_response=sensors.event_response,
+            event_light_scale=0.005 if sensors.challenge == "dim" else 1.0,
             indirect_itof=False,
             itof_subpixels=sensors.itof_subpixels,
             wrist_itof_subpixels=sensors.itof_subpixels,
@@ -114,6 +115,7 @@ def test_mismatches_catch_silent_fallbacks():
     assert any("polarization_sensor" in e for e in mismatches(state(sensors), ideal))
     dim = replace(sensors, challenge="dim")
     assert any("max_e_per_unit" in e for e in mismatches(state(dim), dim))
+    assert any("event_light_scale" in e for e in mismatches(state(sensors), dim))
     assert "no loaded scene" in mismatches(dict(state(sensors), scenes={}), sensors)[0]
 
 

@@ -252,3 +252,22 @@ def test_every_definition_a_measurement_can_carry_has_three_fidelity_tiers():
             assert method_tiers(name + "_cheap")["render"] == "direct_4spp_denoised"
     with pytest.raises(KeyError, match="unknown_method"):
         method_tiers("fast_rgb")
+
+
+def test_event_floor_follows_the_scene_light():
+    """Render jitter is relative to brightness, so a dimmed scene keeps its events above the scaled floor."""
+    from sensor_sim.scenes.challenges import DIM_FACTOR
+    from sensor_sim.sensors.emulated import approximate_events
+    from sensor_sim.sensors.methods import EVENT_LOG_FLOOR, event_floor
+
+    assert event_floor() == EVENT_LOG_FLOOR
+    assert event_floor(DIM_FACTOR) == EVENT_LOG_FLOOR * DIM_FACTOR
+    # A dark pixel that doubles below the floor fires nothing; a lit pixel that doubles fires ln 2 / 0.2 = 3 events.
+    before = np.array([[EVENT_LOG_FLOOR / 4, 0.3]])
+    counts, _ = approximate_events(approximate_events(None, before, "log")[1], 2 * before, "log")
+    assert counts.sum(axis=0).tolist() == [[0.0, 3.0]]
+    # The same scene at the dim light fires the same events with the scaled floor.
+    dim = before * DIM_FACTOR
+    reference = approximate_events(None, dim, "log", floor=event_floor(DIM_FACTOR))[1]
+    counts, _ = approximate_events(reference, 2 * dim, "log", floor=event_floor(DIM_FACTOR))
+    assert counts.sum(axis=0).tolist() == [[0.0, 3.0]]

@@ -158,22 +158,23 @@ def event_records(frames: list[np.ndarray], times: list[float], generate) -> np.
 
 
 def approximate_events(
-    reference: np.ndarray | None, frame: np.ndarray, response: str = "linlog", subframes=()
+    reference: np.ndarray | None, frame: np.ndarray, response: str = "linlog", subframes=(), floor: float | None = None
 ) -> tuple[np.ndarray, np.ndarray]:
     """Ideal event camera: ON and OFF counts per pixel (not an event list), and the next reference.
 
     ``subframes`` are the frames between the last snapshot and ``frame``, oldest first. Each one moves the
     reference, so an edge that passes and leaves fires both ways, as the physical stack sees it. Without a
-    ``reference`` this is the first frame: it sets the reference and fires nothing.
+    ``reference`` this is the first frame: it sets the reference and fires nothing. ``floor`` is the log
+    response's darkest radiance (``methods.event_floor``).
     """
     from sensor_sim.sensors.methods import event_log_level, ideal_event_counts
 
     if reference is None:
-        reference = event_log_level(frame, response)
+        reference = event_log_level(frame, response, floor)
     positive = np.zeros(np.shape(frame), dtype=np.float64)
     negative = np.zeros(np.shape(frame), dtype=np.float64)
     for image in (*subframes, frame):
-        on, off, reference = ideal_event_counts(reference, image, response=response)
+        on, off, reference = ideal_event_counts(reference, image, response=response, floor=floor)
         positive += on
         negative += off
     return np.stack([positive, negative], axis=0), reference

@@ -353,6 +353,8 @@ class SensorSession:
         self.event_subframes = 0
         self.event_subframes_max = 16
         self.event_response = "log"
+        # Light scale of the scene (scenes.challenges): the event log floor follows it (methods.event_floor).
+        self.event_light_scale = 1.0
         # "bmi088" adds the part's fixed errors and filters (sensors/imu_model.py; build_session's default since
         # 2026-12-18); a bare session keeps VisionSIM noise and bias alone.
         self.imu_model = "visionsim"

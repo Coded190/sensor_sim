@@ -349,6 +349,7 @@ def measurements_from_products(
         PHYSICAL,
         SAMPLED_PHYSICAL_ITOF,
         camera_definition,
+        event_floor,
         event_input,
     )
 
@@ -372,6 +373,7 @@ def measurements_from_products(
     if not dofp:
         names["polarization"] = IDEAL_PHYSICAL_POLARIZATION
     response = products.get("event_response", "linlog")
+    floor = event_floor(float(products.get("event_light_scale", 1.0)))
     if response != "log":
         names["events"] = LEGACY_EVENTS["physical"]
     if products.get("imu_model", "visionsim") != "bmi088":
@@ -485,7 +487,7 @@ def measurements_from_products(
             # v2e reads ln(255 I) in HDR mode, or 255 I through its video curve (methods.event_input).
             sequence = products.get("subframes", []) + [(frame, t_end)]
             packet_rows = event_records(
-                [event_input(image, response) for image, _ in sequence], [t for _, t in sequence], events
+                [event_input(image, response, floor) for image, _ in sequence], [t for _, t in sequence], events
             )
             positive, negative, timestamp = bin_event_packet(packet_rows, int(frame.shape[0]), int(frame.shape[1]))
         measurements["events"] = {
@@ -498,6 +500,7 @@ def measurements_from_products(
         report["event_rows"] = int(packet_rows.shape[0])
         report["event_subframes"] = len(sequence)
         report["event_response"] = response
+        report["event_floor"] = floor
     if "imu" in sensors:
         with _stage(clock, "physical", "imu"):
             dt = _pose_dt(packet)
@@ -570,6 +573,7 @@ def approximate_from_products(
         APPROXIMATE,
         CHEAP_SUFFIX,
         LEGACY_EVENTS,
+        event_floor,
         homodyne_phase,
         ideal_itof_amplitude,
     )
@@ -621,6 +625,7 @@ def approximate_from_products(
                 []
                 if products.get("approximate_render", "matched") == "cheap"
                 else [image for image, _ in products.get("subframes", [])],
+                floor=event_floor(float(products.get("event_light_scale", 1.0))),
             )
         measurements["events"] = {
             "packet": np.zeros((0, 4), dtype=np.float64),
@@ -995,10 +1000,11 @@ def finalize_pair(
     products["indirect_itof"] = session.indirect_itof
     products["polarization_sensor"] = session.polarization_sensor
     products["event_response"] = session.event_response
+    products["event_light_scale"] = float(getattr(session, "event_light_scale", 1.0))
     products["imu_model"] = getattr(session, "imu_model", "visionsim")
     products["approximate_render"] = getattr(session.render, "approximate_render", "matched")
     if "event_frame" in products and session.event_subframes != 1:
-        from sensor_sim.sensors.methods import EVENT_MAX_LOG_STEP, EVENT_SUBFRAME_FLOOR, event_log_level
+        from sensor_sim.sensors.methods import EVENT_MAX_LOG_STEP, EVENT_SUBFRAME_FLOOR, event_floor, event_log_level
         from sensor_sim.sensors.temporal import esim_subframes, interpolate
 
         start = time.perf_counter()
@@ -1013,18 +1019,22 @@ def finalize_pair(
                 p = interpolate(a, packet, fraction)
                 return session.render(p, camera="intensity", spp=session.spp, offset=None)["intensity"]
 
+            light = float(products["event_light_scale"])
+            floor = event_floor(light)
             if session.event_subframes == 0:
                 # Adaptive: halve the interval until no lit pixel's log level moves by half a threshold between frames.
                 chosen, remaining = esim_subframes(
                     render,
-                    lambda image: event_log_level(image, session.event_response),
+                    lambda image: event_log_level(image, session.event_response, floor),
                     session._previous_event_frame,
                     products["event_frame"],
                     max_renders=session.event_subframes_max,
                     max_step=EVENT_MAX_LOG_STEP,
                     ignore_below=float(
                         np.asarray(
-                            event_log_level(np.full((1, 1), EVENT_SUBFRAME_FLOOR), session.event_response)
+                            event_log_level(
+                                np.full((1, 1), EVENT_SUBFRAME_FLOOR * light), session.event_response, floor
+                            )
                         ).ravel()[0]
                     ),
                 )

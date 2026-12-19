@@ -203,16 +203,30 @@ above, so radiance 0-1 fed as is falls entirely in the linear segment and a
 +50 % brightness step fires as few events as the shot noise."""
 
 
-EVENT_LOG_FLOOR = 1e-4
-"""Darkest radiance the log event pixel resolves (``event_response: log``). Assumed: real DVS pixels respond
-logarithmically over about 120 dB down to their dark current; 1e-4 is 70 dB below the calibrated mean of 0.3, and
-keeps ln finite on pixels that see no light."""
+EVENT_LOG_FLOOR = 3e-3
+"""Darkest radiance the log event pixel resolves (``event_response: log``), in both stacks: the render's noise floor,
+40 dB below the calibrated mean of 0.3. Real DVS pixels respond over about 120 dB down to their dark current, but
+the render cannot resolve that range. Measured (sensor fixes report, dark-pixel events), on 20 recorded kitchen1
+Push-T steps at 256 sub-frames: the 99th percentile log change between adjacent sub-frames is 0.28 at radiance
+1e-4-1e-3, 0.10 (half a threshold) at 1e-3-3e-3 and 0.04 at 3e-3-1e-2. With the earlier 1e-4, 86 % of the
+ideal pixel's events came from pixels under 0.01 and the count grew 2.7x from 16 to 256 sub-frames. With 3e-3:
+10 % and 1.19x, and every event of the lit pixels is kept. 1e-2 drops up to 8 % of lit events on one step.
+
+Render jitter is relative to brightness, so the floor scales with the scene's light (``event_floor``): the ``dim``
+challenge, whose lights are 0.005 of nominal, reads its events above 1.5e-5."""
+
+
+def event_floor(light_scale: float = 1.0) -> float:
+    """``EVENT_LOG_FLOOR`` for a scene whose every light is scaled by ``light_scale`` (``scenes.challenges``)."""
+    return EVENT_LOG_FLOOR * float(light_scale)
+
 
 EVENT_SUBFRAME_FLOOR = 0.01
 """Radiance below which a pixel does not steer the adaptive event sub-frames (``event_subframes: 0``). Measured
 (sensor fixes report, C2): on recorded kitchen1 Push-T steps, every event of a 0.07 mm hand move came from pixels
 under 0.001, where the log response turns render jitter between poses into level changes; 0.01 is a thirtieth of
-the calibrated mean of 0.3. Those pixels still fire events; they only do not force more renders."""
+the calibrated mean of 0.3. Since the log floor rose to 3e-3, those pixels fire 10 % of the events instead of
+86 %. Scaled by the scene's light, as ``event_floor``."""
 
 EVENT_RESPONSES = ("log", "linlog")
 """``log`` (default since 2026-12-18): ln(255 max(I, floor)), v2e in HDR mode. ``linlog``: v2e's video curve,
@@ -234,25 +248,32 @@ def dvs_lin_log(intensity: np.ndarray) -> np.ndarray:
     return np.where(x <= DVS_LINLOG_THRESHOLD, x * slope, logged)
 
 
-def event_log_level(frame: np.ndarray, response: str = "linlog") -> np.ndarray:
-    """Log level the event pixels compare, from linear radiance (``EVENT_RESPONSES``)."""
+def event_log_level(frame: np.ndarray, response: str = "linlog", floor: float | None = None) -> np.ndarray:
+    """Log level the event pixels compare, from linear radiance (``EVENT_RESPONSES``).
+
+    ``floor`` is the darkest radiance of the log response, ``EVENT_LOG_FLOOR`` when None (``event_floor``)."""
     scaled = np.asarray(frame, dtype=np.float64) * EVENT_DN_PER_RADIANCE
     if response == "log":
-        return np.log(np.maximum(scaled, EVENT_LOG_FLOOR * EVENT_DN_PER_RADIANCE))
+        darkest = EVENT_LOG_FLOOR if floor is None else float(floor)
+        return np.log(np.maximum(scaled, darkest * EVENT_DN_PER_RADIANCE))
     if response != "linlog":
         raise ValueError(f"reason=event_response value={response}")
     return dvs_lin_log(scaled)
 
 
-def event_input(frame: np.ndarray, response: str = "linlog") -> np.ndarray:
+def event_input(frame: np.ndarray, response: str = "linlog", floor: float | None = None) -> np.ndarray:
     """The frame v2e reads: ln(255 I) as float32 in HDR mode, else 255 I for its own video curve."""
     if response == "log":
-        return event_log_level(frame, "log").astype(np.float32)
+        return event_log_level(frame, "log", floor).astype(np.float32)
     return np.asarray(frame) * EVENT_DN_PER_RADIANCE
 
 
 def ideal_event_counts(
-    reference: np.ndarray, current: np.ndarray, contrast: float = EVENT_CONTRAST, response: str = "linlog"
+    reference: np.ndarray,
+    current: np.ndarray,
+    contrast: float = EVENT_CONTRAST,
+    response: str = "linlog",
+    floor: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Noise-free event camera (ESIM, v2e): ON counts, OFF counts and each pixel's new reference.
 
@@ -262,7 +283,7 @@ def ideal_event_counts(
     add up until they fire. There is no low-pass filter, threshold mismatch, leak, or shot noise.
     """
     reference = np.asarray(reference, dtype=np.float64)
-    delta = event_log_level(current, response) - reference
+    delta = event_log_level(current, response, floor) - reference
     positive = np.floor(np.clip(delta, 0.0, None) / contrast)
     negative = np.floor(np.clip(-delta, 0.0, None) / contrast)
     return positive, negative, reference + (positive - negative) * contrast

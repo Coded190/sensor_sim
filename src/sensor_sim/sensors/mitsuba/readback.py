@@ -135,6 +135,7 @@ def effective(session) -> dict:
             event_subframes=session.event_subframes,
             event_subframes_max=int(getattr(session, "event_subframes_max", 16)),
             event_response=str(getattr(session, "event_response", "linlog")),
+            event_light_scale=float(getattr(session, "event_light_scale", 1.0)),
             indirect_itof=session.indirect_itof,
             itof_subpixels=session.itof_subpixels,
             wrist_itof_subpixels=int(getattr(wrist, "itof_subpixels", 0)),
@@ -161,7 +162,7 @@ def effective(session) -> dict:
 
 def mismatches(state: dict, sensors) -> list[str]:
     """Differences between ``effective`` output and the ``SensorConfig`` that built the session."""
-    from sensor_sim.scenes.challenges import DIM_MAX_E_PER_UNIT
+    from sensor_sim.scenes.challenges import DIM_FACTOR, DIM_MAX_E_PER_UNIT
     from sensor_sim.scenes.reduced import CELLS
 
     errors = []
@@ -236,6 +237,9 @@ def mismatches(state: dict, sensors) -> list[str]:
     for key, value in expected.items():
         if w[key] != value:
             errors.append(f"challenge {challenge!r}: {key} {w[key]!r} != {value!r}")
+    light = DIM_FACTOR if challenge == "dim" else 1.0
+    if s["event_light_scale"] != light:
+        errors.append(f"challenge {challenge!r}: event_light_scale {s['event_light_scale']!r} != {light!r}")
     exposure = DIM_MAX_E_PER_UNIT if challenge == "dim" else None
     if state["camera"]["max_e_per_unit"] != exposure:
         errors.append(f"camera.max_e_per_unit {state['camera']['max_e_per_unit']!r} != {exposure!r}")

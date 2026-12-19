@@ -394,10 +394,12 @@ class MitsubaWrist:
         eye = getattr(self._force_eye, "value", "left")
         use_right = eye == "right"
         denoise_color = False
+        cheap = getattr(self, "rgb_scene_cheap", None)
+        rgb_scene: dict
         if use_right:
             rgb_scene = self.rgb_scene_right
-        elif approximate and getattr(self, "rgb_scene_cheap", None) is not None:
-            rgb_scene, samples, denoise_color = self.rgb_scene_cheap, CHEAP_SPP, True
+        elif approximate and cheap is not None:
+            rgb_scene, samples, denoise_color = cheap, CHEAP_SPP, True
         elif approximate or samples != self.spp:
             rgb_scene = self.rgb_scene_approximate
         else:
@@ -433,7 +435,7 @@ def path_tracers(integrator: dict):
 def build_session(scene: str, *, spp: int, sensors, seed: int = 0, frames_dir: Path | None = None):
     """A ``SensorSession`` that renders with ``MitsubaWrist``. ``sensors`` is a ``SensorConfig``."""
     from sensor_sim.scenes.bundle import require_bundle
-    from sensor_sim.scenes.challenges import DIM_MAX_E_PER_UNIT
+    from sensor_sim.scenes.challenges import DIM_FACTOR, DIM_MAX_E_PER_UNIT
     from sensor_sim.sensors.mitsuba.build import require_reuse_graph
     from sensor_sim.sensors.stream import SensorSession
 
@@ -481,4 +483,5 @@ def build_session(scene: str, *, spp: int, sensors, seed: int = 0, frames_dir: P
         session.camera.polarization_sensor_width_px = hardware.POL_SENSOR_WIDTH_PX
     if sensors.challenge == "dim":
         session.camera.max_e_per_unit = DIM_MAX_E_PER_UNIT
+        session.event_light_scale = DIM_FACTOR
     return session

@@ -1155,7 +1155,7 @@ parameters:
   sensors: [events]
   stacks: [physical, approximate]
   change_class: measurement
-  description: log (default since 2026-12-18) feeds ln(255 max(I, 1e-4)) to v2e in HDR mode and to the ideal pixel. linlog is v2e's video curve on 255 I, linear below 20 of 255, which flattened dark pixels.
+  description: log (default since 2026-12-18) feeds ln(255 max(I, 3e-3)) to v2e in HDR mode and to the ideal pixel. linlog is v2e's video curve on 255 I, linear below 20 of 255, which flattened dark pixels.
   source: src/sensor_sim/config.py::SensorConfig.event_response
   config_path: sensors.event_response
   default: log
@@ -1173,11 +1173,12 @@ parameters:
   sensors: [events]
   stacks: [physical, approximate]
   change_class: measurement
-  description: Darkest radiance the log pixel resolves; 70 dB below the calibrated scene mean of 0.3.
+  description: Darkest radiance the log pixel resolves, set at the render's noise floor (2026-12-18, was 1e-4); 40 dB below the calibrated scene mean of 0.3. Below it, render jitter between sub-frames reaches half a contrast threshold and fires events that carry no scene change.
   source: src/sensor_sim/sensors/methods.py::EVENT_LOG_FLOOR
-  default: 0.0001
+  default: 0.003
   runtime: code_change
   constant: sensor_sim.sensors.methods:EVENT_LOG_FLOOR
+  validation: "Measured on 20 kitchen1 Push-T steps at 256 sub-frames: p99 adjacent-frame log change 0.10 at radiance 1e-3-3e-3, 0.04 at 3e-3-1e-2; dark-pixel event share 86 % -> 10 %; lit-pixel events unchanged (floor-study.json)"
 
 - id: events.timestamp_resolution
   name: Timestamp resolution
@@ -1410,7 +1411,7 @@ parameters:
   range: [bmi088, visionsim]
   runtime: per_run
   physical: Bosch BST-BMI088-DS000-19 rev 1.9 tables 4 and 5 and bandwidth registers
-  validation: "tests/test_imu_model.py: filter gain, error spreads, 10 min stationary Allan deviation. The gyroscope reads 0.17 deg/s rms through the 47 Hz filter against the data sheet's 0.1 deg/s: sqrt(2) from VisionSIM's two-sided noise convention, 1.2 from the first-order filter (open)."
+  validation: "tests/test_imu_model.py: filter gain, error spreads, 10 min stationary Allan deviation. The gyroscope reads 0.17 deg/s rms through the 47 Hz filter against the data sheet's 0.1 deg/s: sqrt(2) from VisionSIM's two-sided noise convention, 1.2 from the first-order filter. Kept by decision of 2026-12-18 (VisionSIM's convention)."
 
 - id: imu.errors_unmodelled
   name: Timestamp jitter, temperature drift, nonlinearity

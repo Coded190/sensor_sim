@@ -9,7 +9,8 @@ data sheet's -3 dB bandwidth; the part's filter order is not published.
 Measured (tests/test_imu_model.py): the gyroscope reads 0.17 °/s rms through the 47 Hz filter, against the data
 sheet's 0.1 °/s. A factor sqrt(2) is the noise convention: VisionSIM draws density / sqrt(dt), a two-sided
 density, while the data sheet's 0.014 °/s/√Hz x √47 Hz = 0.096 °/s is one-sided. The first-order filter's noise
-bandwidth adds a factor 1.2. Left as is pending a decision (sensor fixes report, C4).
+bandwidth adds a factor 1.2. Decided 2026-12-18: keep VisionSIM's convention, so both stacks share one noise
+draw; the physical gyroscope is about 1.7x noisier than the data sheet's typical value (sensor fixes report, C4).
 """
 
 from __future__ import annotations
