@@ -26,6 +26,13 @@ RGB diversity gained 7.03 pp versus fixed orange. Withdrawal demonstrations alon
 
 Validation on main at 041a932 with working changes used make test (508 passed), uv run pytest -m gpu with the control17 bank (21 passed), make lint typecheck, make check-patches and make smoke (ready=1, view_matched=1). All exited 0. Logs under diverse18/final-*. Local links checked in progress, meeting answers and Phase 5. No edits to the separate sensor-method-audit worktree.
 
+## Sensor method audit merged into main — December 19
+
+- `make smoke` passed on the branch at `779c01c`: 80 kitchen1 steps under Isaac Sim, `ready=1`, `view_matched=1`.
+- Main's work from after the 09:12 base was committed as `5452d98` on top of `73ea2bf`. The branch was then merged as `2fb49a5`, with no conflicts. Branch `sensor-method-audit` and its worktree were deleted.
+- Merged main: 563 CPU and 28 GPU tests pass; Ruff, Pyright and `make check-patches` clean.
+- Main is now at layout 8. Demos and checkpoints at layouts 5 and 7 must be collected again before training or evaluation. Details: [audit, Closing](sensor-method-audit.md#closing-the-audit-2026-12-19).
+
 ## Sensor fixes, Phase C decisions and merge check — December 18, evening HST
 
 - **Committed** on branch `sensor-method-audit`: `32b6c88` (Phase C) and `779c01c` (decisions). Main is unchanged at `041a932`.
