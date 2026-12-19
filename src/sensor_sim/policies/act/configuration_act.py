@@ -31,3 +31,8 @@ class ACTConfig:
     # From scratch, a trunk of a multi-sensor policy often collapsed and its sensor was ignored.
     pretrained_stems: bool = False
     stem_lr_scale: float = 0.1  # learning rate of the pretrained trunks relative to train.lr
+
+    fusion: str = "tokens"
+    rgb_source: str = ""
+    rgb_sha256: str = ""
+    approach_steps: int = 0

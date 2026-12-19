@@ -102,3 +102,28 @@ def test_grouped_evaluation_restores_pairs(modules, tmp_path, monkeypatch):
     assert traced == seeds == [r["seed"] for r in d["episodes"]]
     assert [d["execution_order"][r["execution_index"]] for r in d["episodes"]] == seeds
     assert json.loads(path.read_text()) == d
+
+
+def test_last_action_changes_alignment(modules):
+    _, _, report = modules
+    rows = [dict(coverage=0.79, success=0), dict(coverage=0.80, success=1)]
+    final, success, ever = report.coverage_outcomes(rows, np.array([[0.82], [0.78]]))
+    np.testing.assert_allclose(final, [0.79, 0.8])
+    assert success.tolist() == [False, True]
+    assert ever.all()
+    rows[0]["success"] = 1
+    with pytest.raises(ValueError, match="success drift"):
+        report.coverage_outcomes(rows, np.array([[0.82], [0.78]]))
+
+
+def test_visible_horizons_reuse_weights(modules, tmp_path):
+    _, f, _ = modules
+    h = importlib.import_module("visible_horizons")
+    targets = set()
+    for cell in h.cells():
+        *_, ck, path = h.paths(tmp_path, cell)
+        baseline = f.paths(tmp_path, (*cell[:-1], 8))
+        assert ck == baseline[3]
+        assert path != baseline[4]
+        targets.add(path)
+    assert len(targets) == 6

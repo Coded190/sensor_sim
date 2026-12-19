@@ -2,12 +2,29 @@
 
 import argparse
 import json
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
 from act_followup import MODES, cells, paths
 
+from sensor_sim.tasks.place_t.task import COVERAGE_THRESHOLD
 from sensor_sim.utils.files import write_json
+
+
+def coverage_outcomes(rows, before):
+    """Trace steps precede each action. Only the evaluation includes the terminal pose."""
+    final = np.asarray([r["coverage"] for r in rows], float)
+    success = np.asarray([r["success"] for r in rows])
+    if before.ndim != 2 or len(before) != len(rows) or not before.shape[1]:
+        raise ValueError("invalid trace")
+    if not all(np.all((x >= 0) & (x <= 1)) for x in (before, final)):
+        raise ValueError("invalid coverage")
+    if not np.array_equal(final >= COVERAGE_THRESHOLD, success):
+        raise ValueError("success drift")
+    success = success.astype(bool)
+    ever = success | (before.max(1) >= COVERAGE_THRESHOLD)
+    return final, success, ever
 
 
 def contrast(a, b):
@@ -26,10 +43,19 @@ def report(root, stages):
     curves = {}
     starts = None
     means = {}
+    breakdown = {}
     for stage in stages:
-        for cell in cells(stage):
+        if stage == "horizons":
+            import visible_horizons
+
+            plan = visible_horizons.cells()
+            resolve = visible_horizons.paths
+        else:
+            plan = cells(stage)
+            resolve = paths
+        for cell in plan:
             arm, view, mode, seed, horizon = cell
-            c, source, run, ck, path = paths(root, cell)
+            c, source, run, ck, path = resolve(root, cell)
             label = f"{arm}-{view}-{mode}-{horizon}"
             cases = [(label, path, horizon)]
             if arm == "frozen" and horizon == 4:
@@ -61,15 +87,11 @@ def report(root, stages):
                 with np.load(trace) as z:
                     if not np.array_equal(z["seed"], ids):
                         raise ValueError("trace order")
-                    coverage = z["coverage"]
-                    success = np.array([bool(r["success"]) for r in rows])
-                    if not np.array_equal(coverage[:, -1] >= 0.8, success):
-                        raise ValueError("success drift")
-                    ever = coverage.max(1) >= 0.8
+                    final, success, ever = coverage_outcomes(rows, z["coverage"])
                     values = np.stack(
                         [
                             100 * success,
-                            100 * coverage[:, -1],
+                            100 * final,
                             100 * ever,
                             100 * (ever & ~success),
                             [1000 * r["position_error_m"] for r in rows],
@@ -78,6 +100,20 @@ def report(root, stages):
                         axis=-1,
                     )
                 data.setdefault(key, []).append(values)
+                summary = breakdown.setdefault(key, dict(failures=Counter(), per_seed={}, by_look={}))
+                summary["failures"].update(r["outcome"] for r in rows if not r["success"])
+                summary["per_seed"][seed] = dict(success=int(success.sum()), total=len(rows))
+                if arm != "frozen":
+                    meta = json.loads((source.parent / "study.json").read_text())
+                    for r in rows:
+                        look = meta["palette"][meta["looks"][str(r["seed"])]][0]
+                        group = summary["by_look"].setdefault(look, dict(success=0, total=0))
+                        group["total"] += 1
+                        group["success"] += int(r["success"])
+    if "primary" in stages:
+        for mode in MODES:
+            views = [data[f"original-{view}-{mode}-8"] for view in ("left", "right")]
+            data[f"original-both-{mode}-8"] = np.mean(views, axis=0)
     for k, v in data.items():
         means[k] = dict(
             zip(
@@ -92,11 +128,15 @@ def report(root, stages):
         if a in data and b in data:
             contrasts[a + " minus " + b] = contrast(np.array(data[a])[:, :, 0], np.array(data[b])[:, :, 0])
 
+    for h in (2, 4):
+        compare(f"long-left-s0_rgb-{h}", "long-left-s0_rgb-8")
+    compare("long-left-s0_rgb-2", "long-left-s0_rgb-4")
     for mode in MODES:
+        compare(f"frozen-left-{mode}-2", f"frozen-left-{mode}-4")
         for h in (2, 4):
             compare(f"frozen-left-{mode}-{h}", f"frozen-left-{mode}-8")
         compare(f"original-left-{mode}-8", "state-left-s0_rgb-8")
-    for view in ("left", "right"):
+    for view in ("left", "right", "both"):
         compare(f"original-{view}-stokes-8", f"original-{view}-s0_rgb-8")
     for a, b in [
         ("original", "fixed"),
@@ -106,13 +146,15 @@ def report(root, stages):
     ]:
         compare(a + "-left-s0_rgb-8", b + "-left-s0_rgb-8")
     write_json(
-        root / "visible-results.json", dict(means=means, paired_success=contrasts, learning_curves=curves), indent=2
+        root / "visible-results.json",
+        dict(means=means, paired_success=contrasts, learning_curves=curves, breakdown=breakdown),
+        indent=2,
     )
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("root", type=Path)
-    p.add_argument("stages", nargs="+")
+    p.add_argument("stages", nargs="+", choices=("primary", "stopping", "fixed", "withdraw", "horizons"))
     a = p.parse_args()
     report(a.root, a.stages)

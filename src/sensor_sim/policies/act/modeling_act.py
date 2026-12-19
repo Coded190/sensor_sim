@@ -31,7 +31,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from sensor_sim.policies.act.configuration_act import ACTConfig
-from sensor_sim.policies.base import ACTION
+from sensor_sim.policies.base import ACTION, OBS_IMAGE
 from sensor_sim.policies.encoders.data import ACTION_IS_PAD, POLICY_CHANNELS, STATE_DIM
 from sensor_sim.policies.encoders.modules import (
     TRUNK_CHANNELS,
@@ -119,6 +119,8 @@ class ACTNet(nn.Module):
         # Observation tokens.
         self.missing: frozenset[str] = frozenset()
         self.stems = SensorStems({name: POLICY_CHANNELS[name] for name in self.image_names}, config.pretrained_stems)
+        if config.fusion == "gated":
+            self.pol_gate = nn.Parameter(torch.tensor(-3.0))
         self.image_proj = nn.ModuleDict({name: nn.Conv2d(TRUNK_CHANNELS, dim, 1) for name in self.image_names})
         self.modality = nn.ParameterDict({name: nn.Parameter(torch.zeros(dim)) for name in self.image_names})
         self.latent_proj = nn.Linear(int(config.latent_dim), dim)
@@ -196,12 +198,22 @@ class ACTNet(nn.Module):
             padding.append((keep["imu"] == 0).view(batch, 1))
         pos = list(self.pos_1d.weight.unsqueeze(1))
         tokens_1d = torch.stack(tokens, dim=0)
-        maps = self.stems({name: inputs[name][:, -1] for name in self.stems.names} | self._right(inputs))
+        images = {name: inputs[name][:, -1] for name in self.stems.names} | self._right(inputs)
+        if self.config.fusion == "qu":
+            # Keep a three-plane pretrained stem. Zero DoLP after standardization.
+            pol = images["polarization"]
+            images["polarization"] = torch.cat((torch.zeros_like(pol[:, :1]), pol[:, 1:].clamp(-4, 4)), dim=1)
+        maps = self.stems(images)
         image_tokens, image_pos = [], []
         for name in self.image_names:
+            if self.config.fusion == "gated" and name == "polarization":
+                continue
             feature = maps[name]
             position = sine_position_2d(feature, self.config.dim_model) + self.modality[name].view(1, -1, 1, 1)
             projected = self.image_proj[name](feature)
+            if self.config.fusion == "gated" and name == "rgb":
+                extra = self.image_proj["polarization"](maps["polarization"])
+                projected = projected + self.pol_gate.sigmoid() * extra * keep["polarization"].view(batch, 1, 1, 1)
             image_tokens.append(projected.flatten(2).permute(2, 0, 1))
             image_pos.append(position.flatten(2).permute(2, 0, 1))
             count = projected.shape[-1] * projected.shape[-2]
@@ -231,7 +243,58 @@ class ACTPolicy(SensorPolicy):
     def __init__(self, config: ACTConfig | None = None, stats: dict | None = None) -> None:
         config = config or ACTConfig()
         super().__init__(config, stats)
+        if config.fusion not in {"tokens", "shuffled", "qu", "gated", "frozen"} or (
+            config.fusion != "tokens" and config.condition != "stokes"
+        ):
+            raise ValueError("ACT fusion requires RGB and polarization")
+        if config.fusion == "gated" and config.dropout_rgb:
+            raise ValueError("gated fusion requires RGB")
+        if config.fusion == "frozen" and not (config.rgb_source and config.rgb_sha256):
+            raise ValueError("missing RGB checkpoint identity")
         self.model = ACTNet(config, self.image_names, self.use_imu)
+        if config.fusion == "frozen":
+            self.model.stems.trunks["rgb"].requires_grad_(False)
+        if config.fusion == "shuffled":
+            self.register_buffer("donors", torch.zeros(256, 3, 128, 128, dtype=torch.float16))
+            self.reset()
+
+    def reset(self, seed=None):
+        super().reset(seed)
+        self.donor_rng = torch.Generator().manual_seed(int(seed or 0) + 1887)
+
+    def prepare_training(self, data):
+        super().prepare_training(data)
+        if self.config.fusion == "frozen":
+            from pathlib import Path
+
+            from sensor_sim.training.jobs import weights_hash
+
+            source = Path(self.config.rgb_source)
+            if weights_hash(source) != self.config.rgb_sha256:
+                raise ValueError("RGB encoder drift")
+            state = torch.load(source / "model.pt", map_location="cpu", weights_only=True)
+            prefix = "model.stems.trunks.rgb."
+            self.model.stems.trunks["rgb"].load_state_dict(
+                {k[len(prefix) :]: v for k, v in state.items() if k.startswith(prefix)}
+            )
+        if self.config.fusion == "shuffled":
+            frames = data[f"frames.{OBS_IMAGE}.polarization"]
+            idx = torch.randperm(len(frames), generator=torch.Generator().manual_seed(18))[:256]
+            if len(idx) != 256:
+                raise ValueError("need 256 training frames")
+            self.get_buffer("donors").copy_(frames[idx])
+
+    def inputs(self, batch):
+        if self.config.fusion == "shuffled":
+            key = f"{OBS_IMAGE}.polarization"
+            x = batch[key]
+            if len(x) > 1:
+                sample = x.roll(1, 0)
+            else:
+                index = int(torch.randint(256, (1,), generator=self.donor_rng))
+                sample = self.get_buffer("donors")[index].float().reshape_as(x)
+            batch = {**batch, key: sample}
+        return super().inputs(batch)
 
     def forward(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, dict]:
         inputs = self.inputs(batch)

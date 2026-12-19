@@ -863,6 +863,7 @@ parameters:
   change_class: measurement
   description: Pinhole perspective camera, fov_axis x. Focal length in px = film_px / (2 tan(fov/2)), 80 px at a 128 px film.
   source: src/sensor_sim/robots/franka/control.py::WRIST_FOV_DEG
+  notes: "Visible T screen uses 50/54 degrees or 72 degrees. Revised left/right offsets are ±0.32 m lateral, -0.08 m forward and 0.08 m up. See the ACT camera study before changing defaults."
   constant: sensor_sim.robots.franka.control:WRIST_FOV_DEG
   default: 77.3
   range: [30.0, 120.0]

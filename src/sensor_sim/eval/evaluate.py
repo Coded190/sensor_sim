@@ -209,6 +209,15 @@ def evaluate(config: ExperimentConfig, run: RunLayout, scene: str) -> dict:
         return _evaluate(config, run, target_scene, policy, env, session, {"source": source, "target": target})
 
 
+def chunk_deadline(previous_ready: float | None, ready: float, budget: float) -> dict:
+    """Local 20 Hz cadence check. The first chunk has no predecessor to consume."""
+    if previous_ready is None:
+        return {"chunk_interval_s": None, "chunk_late_s": None, "chunk_deadline_missed": None}
+    interval = ready - previous_ready
+    late = max(0.0, ready - (previous_ready + budget))
+    return {"chunk_interval_s": interval, "chunk_late_s": late, "chunk_deadline_missed": late > 0}
+
+
 def _evaluate(
     config: ExperimentConfig,
     run: RunLayout,
@@ -250,8 +259,12 @@ def _evaluate(
         replan_rows = []
         view_matched = 1
         arrived = None
+        previous_ready = None
+        loop_start = time.perf_counter()
         for step_i in range(int(config.eval.steps)):
             with timeline.span("main_loop", f"step_{step_i}"):
+                # The synchronous snapshot and its preprocessing block an empty queue too.
+                t_need = time.perf_counter()
                 live = env.packet()
                 replanned = not queue
                 arrived = arrived or arrival(live, step_i)
@@ -271,7 +284,6 @@ def _evaluate(
                     stream.submit(live)
                     stream.pump(max_grabs=1)
                 if not queue:
-                    t_need = time.perf_counter()
                     used_finish = 0
                     if sync:
                         assert current is not None  # an empty queue is always an observed step
@@ -318,15 +330,18 @@ def _evaluate(
                     chunk_start = time.perf_counter()
                     for action in chunk[:ta]:
                         queue.append(np.asarray(action, dtype=np.float32))
+                    ready = time.perf_counter()
+                    deadline = chunk_deadline(previous_ready, ready, budget_chunk)
+                    previous_ready = ready
                     timeline.add(
                         "action_chunk",
                         f"enqueue_{step_i}",
                         chunk_start,
-                        time.perf_counter(),
+                        ready,
                         n_action_steps=ta,
                         free_sensor_s=free_sensor_s(kind, policy_s),
                     )
-                    replan_stall_s = float(time.perf_counter() - t_need)
+                    replan_stall_s = ready - t_need
                     mapped = sensor_latency_map(pair.get("sensor_seconds") or {})
                     rt_chunk = realtime_chunk_ok(age_s, kind)
                     rt_replan = realtime_replan_ok(replan_stall_s)
@@ -334,6 +349,10 @@ def _evaluate(
                         {
                             "step": step_i,
                             "snapshot_id": obs.snapshot_id,
+                            **deadline,
+                            "simulation_age_s": float(live["time_s"]) - obs.time_s,
+                            "age_at_enqueue_s": ready - obs.kick_wall_s,
+                            "snapshot_service_s": obs.ready_wall_s - obs.kick_wall_s,
                             "obs_need_to_consume_s": replan_stall_s,
                             "replan_stall_s": replan_stall_s,
                             "age_s": age_s,
@@ -381,6 +400,9 @@ def _evaluate(
                 trace.step(step_i, live, action, after, image=seen, replan=replanned)
                 if not sync:
                     stream.pump(max_grabs=1)
+        loop_seconds = time.perf_counter() - loop_start
+        # Exclude history-only sensor updates. Stream counts completions, including unused ones.
+        complete = len(sync_snapshots) if sync else stream.completed
         pose = env.predicate_pose()
         success = task.success(pose)
         position_error = task.position_error_m(pose)
@@ -400,6 +422,16 @@ def _evaluate(
                 "sensor_seconds": sensor_seconds,
                 "policy_seconds": policy_seconds,
                 "replans": replan_rows,
+                "timing": {
+                    "schema": 2,
+                    "loop_seconds": loop_seconds,
+                    "complete_observations": complete,
+                    "observations_per_wall_second": complete / loop_seconds if loop_seconds else None,
+                    "mean_observation_age_s": float(np.mean([r["age_s"] for r in replan_rows])),
+                    "mean_queue_stall_s": float(np.mean([r["replan_stall_s"] for r in replan_rows])),
+                    "chunk_deadlines": len(replan_rows) - 1,
+                    "chunk_deadline_misses": sum(bool(r["chunk_deadline_missed"]) for r in replan_rows),
+                },
                 "n_action_steps": ta,
                 "control_hz": CONTROL_HZ,
                 "model_call_hz": model_call_hz(kind),

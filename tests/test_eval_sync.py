@@ -120,6 +120,15 @@ def test_sync_eval_measures_what_the_policy_reads_when_it_reads_it(tmp_path, con
     assert policy.seen == [f"fake-{i}" for i in observed] * episodes
     assert policy.planned == [f"fake-{i}" for i in range(0, steps, ta)] * episodes
     assert record["eval_mode"] == "sync"
+    for episode in record["episodes"]:
+        timing = episode["timing"]
+        assert timing["complete_observations"] == len(observed)
+        assert timing["observations_per_wall_second"] > 0
+        assert timing["chunk_deadlines"] == len(policy.planned) // episodes - 1
+        assert episode["replans"][0]["chunk_deadline_missed"] is None
+        for row in episode["replans"]:
+            assert row["simulation_age_s"] == 0
+            assert row["replan_stall_s"] >= row["age_at_enqueue_s"] >= row["age_s"] >= row["snapshot_service_s"]
     assert record["episodes"][0]["sync_snapshots"] == [f"fake-{i}" for i in observed]
 
 
@@ -141,3 +150,11 @@ def test_a_checkpoint_from_another_input_layout_is_refused(tmp_path):
     (tmp_path / "metrics.json").write_text("{}")  # written before the layout was recorded
     with pytest.raises(ValueError, match="input_layout"):
         evaluate.check_layout(tmp_path)
+
+
+def test_chunk_deadline_includes_all_wall_work_between_queued_plans():
+    assert evaluate.chunk_deadline(1, 1.2, 0.2)["chunk_deadline_missed"] is False
+    late = evaluate.chunk_deadline(1, 1.21, 0.2)
+    assert late["chunk_deadline_missed"] is True
+    assert late["chunk_late_s"] == pytest.approx(0.01)
+    assert not evaluate.chunk_deadline(1, 1.21, 0.4)["chunk_deadline_missed"]

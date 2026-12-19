@@ -212,8 +212,20 @@ def train(config: ExperimentConfig, run: RunLayout, scene: str) -> Path:
     log = TrainLog(final / LOG_NAME, every=int(config.train.log_every), resume=log_state)
     policy.train()
     report: dict = {}
+    approach = int(config.policy.options.get("approach_steps", 0)) if config.policy.type == "act" else 0
+    if approach:
+        if (
+            not 0 < approach < 125
+            or count != len(rows)
+            or any(int(row["episode"]) != int(rows[i - i % 125]["episode"]) for i, row in enumerate(rows))
+            or count % 125
+        ):
+            raise ValueError("approach sampling needs full 125-step demonstrations")
+        pool = torch.cat((torch.arange(count), torch.arange(count).reshape(-1, 125)[:, :approach].flatten()))
     for step in range(first, int(recipe.steps)):
-        draw = torch.randint(0, count, (batch_size,), generator=sampler)
+        draw = torch.randint(0, len(pool) if approach else count, (batch_size,), generator=sampler)
+        if approach:
+            draw = pool[draw]
         batch = policy.gather(data, draw)
         images = batch.get(f"{OBS_IMAGE}.rgb")
         if images is not None and float(images.abs().max()) <= 1e-8:
