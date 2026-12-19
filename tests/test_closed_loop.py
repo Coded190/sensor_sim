@@ -460,7 +460,7 @@ def test_approximate_and_physical_are_one_wrist_view():
     from sensor_sim.envs.timing import CONTROL_TICKS
     from sensor_sim.eval.stats import latency_summary
     from sensor_sim.sensors.measurements import paired_from_products, require_same_view
-    from sensor_sim.sensors.methods import APPROXIMATE, PHYSICAL
+    from sensor_sim.sensors.methods import APPROXIMATE
     from sensor_sim.sensors.stream import SensorSession
 
     packet = FakeFrankaEnv().packet()
@@ -472,8 +472,8 @@ def test_approximate_and_physical_are_one_wrist_view():
     assert pair["view"]["snapshot_id"] == packet["snapshot_id"]
     assert pair["approximate"]["view"]["camera_origin_m"] == pair["physical"]["view"]["camera_origin_m"]
     assert pair["approximate"]["polarization"]["definition"] == APPROXIMATE["polarization"]
-    # No camera model here, so the noise-free DoFP camera: the definition drops ``_noisy``.
-    assert pair["physical"]["polarization"]["definition"] == PHYSICAL["polarization"].removesuffix("_noisy")
+    # No camera model here, so the noise-free film-scale DoFP camera: no ``_fullres`` and no ``_noisy``.
+    assert pair["physical"]["polarization"]["definition"] == "mitsuba_stokes_dofp"
     difference = np.max(
         np.abs(
             pair["approximate"]["policy"]["images"]["polarization"]
@@ -529,7 +529,7 @@ def test_approximate_and_physical_are_one_wrist_view():
 
 def test_each_condition_selects_one_sensor_and_the_report_is_finite():
     from sensor_sim.sensors.measurements import condition_spec, paired_from_products, sensor_report
-    from sensor_sim.sensors.methods import APPROXIMATE, PHYSICAL
+    from sensor_sim.sensors.methods import APPROXIMATE
 
     assert condition_spec("s0_rgb") == ((), False)
     assert condition_spec("stokes") == (("polarization",), False)
@@ -546,7 +546,7 @@ def test_each_condition_selects_one_sensor_and_the_report_is_finite():
     )
     physical = sensor_report(pair["physical"])
     approximate = sensor_report(pair["approximate"])
-    assert physical["polarization"]["definition"] == PHYSICAL["polarization"].removesuffix("_noisy")
+    assert physical["polarization"]["definition"] == "mitsuba_stokes_dofp"
     assert approximate["stereo"]["definition"] == APPROXIMATE["stereo"]
     assert physical["itof"]["finite"] and physical["itof"]["max_abs"] > 0.0
     assert physical["stereo"]["finite"] and physical["events"]["finite"] and physical["imu"]["finite"]

@@ -80,9 +80,25 @@ def stokes_from_analyzers(images: np.ndarray) -> dict[str, np.ndarray]:
     return {"s0": 0.5 * (i0 + i45 + i90 + i135), "s1": i0 - i90, "s2": i45 - i135}
 
 
-def dofp_measure(stokes: dict[str, np.ndarray], noise=None, extinction_ratio: float = POL_EXTINCTION_RATIO) -> dict:
-    """The DoFP camera's S0-S2 from rendered linear Stokes. ``noise(raw) -> raw`` is the sensor noise, or None."""
-    raw = mosaic(analyzer_images(stokes, extinction_ratio))
+def dofp_measure(
+    stokes: dict[str, np.ndarray],
+    noise=None,
+    extinction_ratio: float = POL_EXTINCTION_RATIO,
+    sensor_pixels: float = 1.0,
+) -> dict:
+    """The DoFP camera's S0-S2 from rendered linear Stokes. ``noise(raw, pixels) -> raw`` is the sensor noise.
+
+    ``sensor_pixels`` is the number of sensor pixels behind one film pixel. With one, each film pixel is one
+    analyzer of the 2 x 2 mosaic, demosaicked bilinearly. With four or more, each film pixel holds a quarter of
+    them behind every analyzer, as the resize of a full-resolution frame does: the four analyzer images get the
+    noise of ``sensor_pixels / 4`` pixels each, and the mosaic's edge artefacts fall below one film pixel.
+    """
+    images = analyzer_images(stokes, extinction_ratio)
+    if sensor_pixels >= 4.0:
+        if noise is not None:
+            images = np.asarray(noise(images, sensor_pixels / 4.0), dtype=np.float64)
+        return stokes_from_analyzers(images)
+    raw = mosaic(images)
     if noise is not None:
-        raw = np.asarray(noise(raw), dtype=np.float64)
+        raw = np.asarray(noise(raw, 1.0), dtype=np.float64)
     return stokes_from_analyzers(demosaic(raw))

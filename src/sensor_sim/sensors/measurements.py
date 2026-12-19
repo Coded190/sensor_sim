@@ -162,7 +162,7 @@ def _stamp_policy(measurements: dict, rgb: np.ndarray | None, *, allow_dark: boo
         images["stereo"] = _fit_chw(np.asarray(measurements["stereo"]["left_rgb"], dtype=np.float64))
         policy["stereo_right"] = _fit_chw(np.asarray(measurements["stereo"]["right_rgb"], dtype=np.float64))
     if "itof" in measurements:
-        taps = measurements["itof"].get("taps")
+        taps = measurements["itof"].get("policy_taps", measurements["itof"].get("taps"))
         if taps is not None:
             images["itof"] = itof_input_from_taps(_fit_map(taps))
         else:
@@ -263,6 +263,61 @@ def _disparity_summary(packet: dict, products: dict, key: str, left: np.ndarray,
     return {name: check[name] for name in ("disparity_epe_px", "disparity_matched", "disparity_bad_1px")}
 
 
+def _phasor_itof(render: dict, camera, step: int) -> tuple[dict, dict]:
+    """Physical iToF from the phasor render: taps per frequency, their noise, decode and dual-frequency unwrap.
+
+    Each frequency is its own sub-frame through ``camera.itof`` (shot and read noise, saturation). A pixel is valid
+    where it hit something lit by the illuminator, no frequency saturated and, with two frequencies, where the two phases agree on one
+    distance (``itof_phasor.unwrap_two``). ``phase`` is the distance over the unambiguous range of the common
+    divisor, 20 MHz for 100 and 120 MHz, the quantity the approximate stack sends. ``policy_taps`` carry that phase
+    and the amplitude of the first frequency, in the layout ``itof_input_from_taps`` reads.
+    """
+    from sensor_sim.sensors.itof_phasor import (
+        base_frequency,
+        base_taps,
+        phasor_from_taps,
+        taps_from_phasor,
+        unambiguous_range,
+        unwrap_two,
+    )
+
+    frequencies = tuple(float(f) for f in render["frequencies_hz"])
+    taps, phases = [], []
+    # A pixel needs a hit and a return from the illuminator: a shadowed pixel holds only ambient light, whose phase
+    # is noise (before 2026-12-18 such pixels could pass the two-frequency agreement by chance).
+    valid = (np.asarray(render["distance_m"]) > 0.0) & (np.asarray(render["power"]) > 0.0)
+    for index in range(len(frequencies)):
+        clean = taps_from_phasor(render["power"], render["real"][index], render["imag"][index], render["albedo"])
+        read = clean if camera is None else camera.itof(clean, step, index)
+        valid &= np.any(read != 0.0, axis=0)
+        taps.append(read)
+        phases.append(phasor_from_taps(read)[0])
+    amplitude = phasor_from_taps(taps[0])[1]
+    base = base_frequency(frequencies)
+    report: dict[str, str | float] = {"itof_frequencies_mhz": ",".join(f"{f / 1e6:g}" for f in frequencies)}
+    saturated_or_empty = 1.0 - float(valid.mean())
+    if len(frequencies) == 2:
+        distance, _residual, agreed = unwrap_two(phases[0], phases[1], frequencies[0], frequencies[1])
+        report["itof_unwrap_failed"] = round(float((valid & ~agreed).mean()), 4)
+        valid &= agreed
+    else:
+        distance = phases[0] * unambiguous_range(frequencies[0])
+    distance = np.where(valid, distance, 0.0)
+    report["itof_invalid"] = round(float(1.0 - valid.mean()), 4)
+    report["itof_saturated_or_empty"] = round(saturated_or_empty, 4)
+    report["tap_shape"] = ",".join(str(value) for value in np.shape(taps))
+    return {
+        "taps": taps[0],
+        "taps_per_frequency": np.stack(taps),
+        "policy_taps": base_taps(distance, amplitude, base, valid),
+        "depth_m": np.asarray(render["distance_m"], dtype=np.float64),
+        "phase": distance / unambiguous_range(base),
+        "decoded_depth_m": distance,
+        "amplitude": amplitude,
+        "valid": valid,
+    }, report
+
+
 def measurements_from_products(
     packet: dict,
     products: dict,
@@ -287,10 +342,14 @@ def measurements_from_products(
     """
     del luma_history
     from sensor_sim.sensors.methods import (
-        EVENT_DN_PER_RADIANCE,
         IDEAL_PHYSICAL_POLARIZATION,
+        LEGACY_EVENTS,
+        LEGACY_PHYSICAL_IMU,
         LEGACY_PHYSICAL_ITOF,
         PHYSICAL,
+        SAMPLED_PHYSICAL_ITOF,
+        camera_definition,
+        event_input,
     )
 
     _t_start, t_end, common = _interval(packet)
@@ -302,10 +361,27 @@ def measurements_from_products(
     report = {}
 
     subpixel = "itof_samples" in products
-    names = dict(PHYSICAL) if subpixel else {**PHYSICAL, "itof": LEGACY_PHYSICAL_ITOF}
+    phasor = "itof_phasor" in products
+    if phasor:
+        names = dict(PHYSICAL)
+        if len(products["itof_phasor"]["frequencies_hz"]) == 1:
+            names["itof"] = "mitsuba_phasor_itof_noisy"
+    else:
+        names = {**PHYSICAL, "itof": SAMPLED_PHYSICAL_ITOF if subpixel else LEGACY_PHYSICAL_ITOF}
     dofp = products.get("polarization_sensor", "dofp") == "dofp"
     if not dofp:
         names["polarization"] = IDEAL_PHYSICAL_POLARIZATION
+    response = products.get("event_response", "linlog")
+    if response != "log":
+        names["events"] = LEGACY_EVENTS["physical"]
+    if products.get("imu_model", "visionsim") != "bmi088":
+        names["imu"] = LEGACY_PHYSICAL_IMU
+    sensor_pixels = camera is not None and getattr(camera, "rgb_sensor_width_px", None) is not None
+    exposed = float(products.get("rgb_exposure_ms", 0.0)) > 0.0
+    for name, base in (("rgb", "mitsuba_path_rgb"), ("stereo", "mitsuba_stereo_pair")):
+        names[name] = camera_definition(base, sensor_pixels=sensor_pixels, exposed=exposed) + "_noisy"
+    if dofp and (camera is None or getattr(camera, "polarization_sensor_width_px", None) is None):
+        names["polarization"] = "mitsuba_stokes_dofp_noisy"
 
     def definition(name: str) -> str:
         return names[name] if noisy else names[name].removesuffix("_noisy")
@@ -317,6 +393,10 @@ def measurements_from_products(
             with _stage(clock, "physical", "camera_noise"):
                 rgb = np.asarray(camera(rgb, step, "rgb"), dtype=np.float64)
         report["rgb"] = definition("rgb")
+        report["camera_pixels"] = (
+            "film" if camera is None or getattr(camera, "rgb_sensor_width_px", None) is None else "sensor"
+        )
+        report["rgb_exposure_ms"] = float(products.get("rgb_exposure_ms", 0.0))
     if "polarization" in sensors:
         film = _product(products, "stokes")
         with _stage(clock, "physical", "polarization"):
@@ -326,8 +406,13 @@ def measurements_from_products(
                 # Sony IMX250MZR: extinction ratio, 2 x 2 analyzer mosaic, sensor noise, bilinear demosaicking.
                 from sensor_sim.sensors.dofp import dofp_measure
 
-                noise = None if camera is None else (lambda raw: camera.polarization(raw, step))
-                stokes = dofp_measure(stokes, noise)
+                noise = None if camera is None else (lambda raw, pixels: camera.polarization(raw, step, pixels))
+                pixels = (
+                    1.0
+                    if camera is None
+                    else camera.sensor_pixels(int(np.shape(stokes["s0"])[1]), camera.polarization_sensor_width_px)
+                )
+                stokes = dofp_measure(stokes, noise, sensor_pixels=pixels)
             dolp, aolp = linear_polarization(stokes)
         report["polarization_sensor"] = "dofp" if dofp else "ideal"
         measurements["polarization"] = {"stokes": stokes, "dolp": dolp, "aolp": aolp}
@@ -346,7 +431,11 @@ def measurements_from_products(
             "right_origin": right_origin,
             **disparity,
         }
-    if "itof" in sensors:
+    if "itof" in sensors and phasor:
+        with _stage(clock, "physical", "itof"):
+            measurements["itof"], itof_report = _phasor_itof(products["itof_phasor"], camera, step)
+        report.update(itof_report)
+    elif "itof" in sensors:
         wrist = packet["mitsuba_snapshot"]["wrist_camera"]
         with _stage(clock, "physical", "itof"):
             if subpixel:
@@ -393,10 +482,10 @@ def measurements_from_products(
     if "events" in sensors:
         frame = _product(products, "event_frame")
         with _stage(clock, "physical", "events"):
-            # v2e reads intensity on a 0-255 scale; see EVENT_DN_PER_RADIANCE.
+            # v2e reads ln(255 I) in HDR mode, or 255 I through its video curve (methods.event_input).
             sequence = products.get("subframes", []) + [(frame, t_end)]
             packet_rows = event_records(
-                [np.asarray(image) * EVENT_DN_PER_RADIANCE for image, _ in sequence], [t for _, t in sequence], events
+                [event_input(image, response) for image, _ in sequence], [t for _, t in sequence], events
             )
             positive, negative, timestamp = bin_event_packet(packet_rows, int(frame.shape[0]), int(frame.shape[1]))
         measurements["events"] = {
@@ -407,6 +496,8 @@ def measurements_from_products(
             "timestamp": timestamp,
         }
         report["event_rows"] = int(packet_rows.shape[0])
+        report["event_subframes"] = len(sequence)
+        report["event_response"] = response
     if "imu" in sensors:
         with _stage(clock, "physical", "imu"):
             dt = _pose_dt(packet)
@@ -475,7 +566,13 @@ def approximate_from_products(
     ideal kinematics without noise or rounding.
     """
     del luma_history
-    from sensor_sim.sensors.methods import APPROXIMATE, homodyne_phase, ideal_itof_amplitude
+    from sensor_sim.sensors.methods import (
+        APPROXIMATE,
+        CHEAP_SUFFIX,
+        LEGACY_EVENTS,
+        homodyne_phase,
+        ideal_itof_amplitude,
+    )
     from sensor_sim.sensors.polarization import fresnel_diffuse_stokes
 
     _t_start, _t_end, common = _interval(packet)
@@ -512,8 +609,19 @@ def approximate_from_products(
         measurements["itof"] = {"taps": None, "depth_m": depth, "phase": phase, "amplitude": amplitude}
     if "events" in sensors:
         current = _product(products, "approximate_event_frame")
+        response = products.get("event_response", "linlog")
         with _stage(clock, "approximate", "events"):
-            counts, reference = approximate_events(products.get("approximate_event_reference"), current)
+            # The physical stack's sub-frames: the same renders, read by the ideal pixel.
+            counts, reference = approximate_events(
+                products.get("approximate_event_reference"),
+                current,
+                response,
+                # The sub-frames are physical-tier renders; mixed with cheap frames their render difference
+                # would fire as events, so the cheap tier reads one frame per snapshot.
+                []
+                if products.get("approximate_render", "matched") == "cheap"
+                else [image for image, _ in products.get("subframes", [])],
+            )
         measurements["events"] = {
             "packet": np.zeros((0, 4), dtype=np.float64),
             "events_xy_tp": counts,
@@ -526,13 +634,19 @@ def approximate_from_products(
         with _stage(clock, "approximate", "imu"):
             signal = imu_signal(packet["pose_history"], _pose_dt(packet), physical=False, emulate=None)
         measurements["imu"] = {"imu": signal}
+    names = dict(APPROXIMATE)
+    if products.get("event_response", "linlog") != "log":
+        names["events"] = LEGACY_EVENTS["approximate"]
+    if products.get("approximate_render", "matched") == "cheap":
+        for name in ("rgb", "stereo", "polarization", "itof", "events"):
+            names[name] += CHEAP_SUFFIX
     measurements = {
-        name: {**common, **measurements[name], "definition": APPROXIMATE[name]}
+        name: {**common, **measurements[name], "definition": names[name]}
         for name in SENSOR_NAMES
         if name in measurements
     }
     if rgb is not None:
-        measurements["rgb"] = {**common, "definition": APPROXIMATE["rgb"]}
+        measurements["rgb"] = {**common, "definition": names["rgb"]}
     with _stage(clock, "approximate", "pack", "resize"):
         _stamp_policy(measurements, rgb, allow_dark=True)
     return measurements
@@ -803,7 +917,8 @@ def products_from_rendered(
             if view.get("normals") is not None:
                 products["itof_normals"] = view["normals"]
         if "itof" in rendered:
-            products["itof_samples"] = rendered["itof"]
+            key = "itof_phasor" if "power" in rendered["itof"] else "itof_samples"
+            products[key] = rendered["itof"]
         if "stereo_left" in rendered:
             products["stereo_left"] = rendered["stereo_left"]["rgb"]
             products["stereo_right"] = rendered["stereo_right"]["rgb"]
@@ -829,6 +944,43 @@ def products_from_rendered(
     return products
 
 
+def _expose_rgb(session: SensorSession, packet: dict, products: dict, seconds: dict[str, float]) -> None:
+    """Average the physical RGB and stereo frames over the exposure that ends at this snapshot (motion blur).
+
+    Each earlier frame is a render of the interpolated pose at the session's spp, on the camera's own scene: a
+    recorded Mitsuba graph replays one spp only, and a second spp on the same scene aborted Dr.Jit (2026-12-18).
+    The blur therefore costs count - 1 renders per camera; the snapshot's own render is the exposure's last
+    frame, and averaging count frames also lowers the render noise.
+    """
+    exposure_s = float(getattr(session, "rgb_exposure_s", 0.0))
+    keys = [key for key in ("rgb", "stereo_left", "stereo_right") if key in products]
+    if exposure_s <= 0.0 or not keys:
+        return
+    from sensor_sim.sensors.temporal import exposure_fractions, interpolate
+
+    a = session._previous_exposure_packet
+    session._previous_exposure_packet = freeze_packet(packet)
+    if a is None:
+        return
+    fractions = exposure_fractions(packet["time_s"] - a["time_s"], exposure_s, session.rgb_exposure_subframes)
+    if not fractions:
+        return
+    for key in keys:
+        start = time.perf_counter()
+        frames = [np.asarray(products[key], dtype=np.float64)]
+        for fraction in fractions:
+            p = interpolate(a, packet, fraction)
+            offset = None
+            if key != "rgb":
+                left, right = _eye_offsets(p)
+                offset = left if key == "stereo_left" else right
+            frames.append(
+                np.asarray(session.render(p, camera="rgb", spp=session.spp, offset=offset)["rgb"], dtype=np.float64)
+            )
+        products[key] = np.mean(frames, axis=0).astype(np.asarray(products[key]).dtype)
+        seconds[key] = seconds.get(key, 0.0) + time.perf_counter() - start
+
+
 def finalize_pair(
     session: SensorSession,
     packet: dict,
@@ -842,24 +994,56 @@ def finalize_pair(
     products: dict = products_from_rendered(rendered, versions=versions, event_reference=session._event_reference)
     products["indirect_itof"] = session.indirect_itof
     products["polarization_sensor"] = session.polarization_sensor
-    if "event_frame" in products and session.event_subframes > 1:
-        from sensor_sim.sensors.temporal import interpolate
+    products["event_response"] = session.event_response
+    products["imu_model"] = getattr(session, "imu_model", "visionsim")
+    products["approximate_render"] = getattr(session.render, "approximate_render", "matched")
+    if "event_frame" in products and session.event_subframes != 1:
+        from sensor_sim.sensors.methods import EVENT_MAX_LOG_STEP, EVENT_SUBFRAME_FLOOR, event_log_level
+        from sensor_sim.sensors.temporal import esim_subframes, interpolate
 
         start = time.perf_counter()
         a = session._previous_event_packet
-        if a is not None:
-            dt = packet["time_s"] - a["time_s"]
-            if dt <= 0:
-                raise ValueError("non-increasing event clock")
-            samples = []
-            for i in range(1, session.event_subframes):
-                fraction = i / session.event_subframes
+        dt = 0.0 if a is None else packet["time_s"] - a["time_s"]
+        if dt < 0:
+            raise ValueError("non-increasing event clock")
+        if a is not None and dt > 0 and session._previous_event_frame is not None:
+            # The same snapshot measured again (dt 0) has nothing between its frames.
+
+            def render(fraction: float) -> np.ndarray:
                 p = interpolate(a, packet, fraction)
-                image = session.render(p, camera="intensity", spp=session.spp, offset=None)["intensity"]
-                samples.append((image, a["time_s"] + dt * fraction))
-            products["subframes"] = samples
+                return session.render(p, camera="intensity", spp=session.spp, offset=None)["intensity"]
+
+            if session.event_subframes == 0:
+                # Adaptive: halve the interval until no lit pixel's log level moves by half a threshold between frames.
+                chosen, remaining = esim_subframes(
+                    render,
+                    lambda image: event_log_level(image, session.event_response),
+                    session._previous_event_frame,
+                    products["event_frame"],
+                    max_renders=session.event_subframes_max,
+                    max_step=EVENT_MAX_LOG_STEP,
+                    ignore_below=float(
+                        np.asarray(
+                            event_log_level(np.full((1, 1), EVENT_SUBFRAME_FLOOR), session.event_response)
+                        ).ravel()[0]
+                    ),
+                )
+                event_line(
+                    "event_subframes",
+                    snapshot_id=packet["snapshot_id"],
+                    rendered=len(chosen),
+                    max_log_step=round(remaining, 4),
+                    capped=int(remaining > EVENT_MAX_LOG_STEP),
+                )
+            else:
+                fractions = [i / session.event_subframes for i in range(1, session.event_subframes)]
+                chosen = [(fraction, render(fraction)) for fraction in fractions]
+            products["subframes"] = [(image, a["time_s"] + dt * fraction) for fraction, image in chosen]
         session._previous_event_packet = freeze_packet(packet)
+        session._previous_event_frame = products["event_frame"]
         seconds["events"] += time.perf_counter() - start
+    products["rgb_exposure_ms"] = float(getattr(session, "rgb_exposure_s", 0.0)) * 1000.0
+    _expose_rgb(session, packet, products, seconds)
     pair = paired_from_products(
         packet,
         products,

@@ -21,10 +21,22 @@ READ_BACK = (
     "save_stokes",
     "analyzer_gain",
     "event_subframes",
+    "event_subframes_max",
+    "event_response",
     "indirect_itof",
     "itof_subpixels",
+    "itof_model",
+    "itof_frequencies_mhz",
+    "itof_max_depth",
+    "itof_spp",
     "polarization_sensor",
     "room_material",
+    "arm_material",
+    "camera_pixels",
+    "imu_model",
+    "approximate_render",
+    "rgb_exposure_ms",
+    "rgb_exposure_subframes",
     "rectify_stereo",
     "stereo_parallel",
     "stereo_policy_res",
@@ -76,7 +88,7 @@ def path_depths(integrator) -> list[int]:
 
 def effective(session) -> dict:
     """What the loaded scenes, the wrist renderer, the session and the camera model will use."""
-    from sensor_sim.sensors.mitsuba.backend import _BOUND, room_bsdf_counts
+    from sensor_sim.sensors.mitsuba.backend import _BOUND, arm_bsdf_counts, room_bsdf_counts
 
     wrist = session.render
     scenes = {}
@@ -85,6 +97,7 @@ def effective(session) -> dict:
         ("rgb", wrist.rgb_scene),
         ("rgb_right", wrist.rgb_scene_right),
         ("rgb_approximate", wrist.rgb_scene_approximate),
+        *((("rgb_cheap", wrist.rgb_scene_cheap),) if getattr(wrist, "rgb_scene_cheap", None) is not None else ()),
     ):
         bound = _BOUND.get(id(scene))
         if bound is None:
@@ -98,6 +111,7 @@ def effective(session) -> dict:
             max_depth=path_depths(loaded.integrator()),
             integrator=text.split("[", 1)[0].strip(),
             room_bsdfs=room_bsdf_counts(scene),
+            arm_bsdfs=arm_bsdf_counts(scene),
         )
     camera = session.camera
     return dict(
@@ -108,6 +122,8 @@ def effective(session) -> dict:
             save_stokes=bool(getattr(wrist, "save_stokes", True)),
             analyzer_gain=int(wrist.analyzer_gain),
             room_material=str(getattr(wrist, "room_material", "diffuse")),
+            arm_material=str(getattr(wrist, "arm_material", "diffuse")),
+            approximate_render=str(getattr(wrist, "approximate_render", "matched")),
             stereo_policy_res=wrist.stereo_policy_res,
             stereo_shared_film=wrist.stereo_shared_film,
             raised_view=wrist.raised_view,
@@ -117,14 +133,29 @@ def effective(session) -> dict:
         session=dict(
             spp=session.spp,
             event_subframes=session.event_subframes,
+            event_subframes_max=int(getattr(session, "event_subframes_max", 16)),
+            event_response=str(getattr(session, "event_response", "linlog")),
             indirect_itof=session.indirect_itof,
             itof_subpixels=session.itof_subpixels,
             wrist_itof_subpixels=int(getattr(wrist, "itof_subpixels", 0)),
+            itof_model=str(getattr(session, "itof_model", "samples")),
+            wrist_itof_model=str(getattr(wrist, "itof_model", "samples")),
+            itof_frequencies_mhz=tuple(f"{f / 1e6:g}" for f in getattr(wrist, "itof_frequencies_hz", (20e6,))),
+            itof_max_depth=int(getattr(wrist, "itof_max_depth", 3)),
+            itof_spp=int(getattr(wrist, "itof_spp", 16)),
             rectify_stereo=session.rectify_stereo,
             stereo_parallel=session.stereo_parallel,
             polarization_sensor=str(getattr(session, "polarization_sensor", "ideal")),
+            imu_model=str(getattr(session, "imu_model", "visionsim")),
+            rgb_exposure_ms=round(float(getattr(session, "rgb_exposure_s", 0.0)) * 1000.0, 6),
+            rgb_exposure_subframes=int(getattr(session, "rgb_exposure_subframes", 4)),
         ),
-        camera=dict(max_e_per_unit=camera.max_e_per_unit),
+        camera=dict(
+            max_e_per_unit=camera.max_e_per_unit,
+            camera_pixels="film" if getattr(camera, "rgb_sensor_width_px", None) is None else "sensor",
+            rgb_sensor_width_px=getattr(camera, "rgb_sensor_width_px", None),
+            polarization_sensor_width_px=getattr(camera, "polarization_sensor_width_px", None),
+        ),
     )
 
 
@@ -142,7 +173,12 @@ def mismatches(state: dict, sensors) -> list[str]:
 
         if scene["variant"] != (VARIANT if name == "stokes" else RGB_VARIANT):
             errors.append(f"{name}.variant mismatch")
-        expected_depth = LEGACY_DEPTH[name] if sensors.max_depth == 0 else sensors.max_depth
+        if name == "rgb_cheap":
+            from sensor_sim.sensors.mitsuba.wrist import CHEAP_MAX_DEPTH
+
+            expected_depth = CHEAP_MAX_DEPTH
+        else:
+            expected_depth = LEGACY_DEPTH[name] if sensors.max_depth == 0 else sensors.max_depth
         if scene["max_depth"] != [expected_depth]:
             errors.append(f"{name}.max_depth {scene['max_depth']} != [{expected_depth}]")
         policy_res = sensors.stereo_policy_res and name != "stokes"
@@ -152,25 +188,45 @@ def mismatches(state: dict, sensors) -> list[str]:
         # pplastic leaves no matte room surface; the scene dict is what Mitsuba loaded.
         if sensors.room_material == "pplastic" and scene["room_bsdfs"].get("diffuse", 0):
             errors.append(f"{name}.room_bsdfs has {scene['room_bsdfs']['diffuse']} diffuse meshes under pplastic")
+        arm = scene.get("arm_bsdfs", {})
+        if sensors.arm_material == "pplastic" and arm.get("diffuse", 0):
+            errors.append(f"{name}.arm_bsdfs has {arm['diffuse']} diffuse links under pplastic")
+        if sensors.arm_material == "diffuse" and arm.get("pplastic", 0):
+            errors.append(f"{name}.arm_bsdfs has {arm['pplastic']} plastic links under diffuse")
     for key, actual in (
         ("film_px", w["film_px"]),
         ("max_depth", w["max_depth"]),
         ("save_stokes", w["save_stokes"]),
         ("analyzer_gain", w["analyzer_gain"]),
         ("room_material", w["room_material"]),
+        ("arm_material", w["arm_material"]),
+        ("approximate_render", w["approximate_render"]),
         ("polarization_sensor", s["polarization_sensor"]),
         ("stereo_policy_res", w["stereo_policy_res"]),
         ("stereo_shared_film", w["stereo_shared_film"]),
         ("spp", s["spp"]),
         ("event_subframes", s["event_subframes"]),
+        ("event_subframes_max", s["event_subframes_max"]),
+        ("event_response", s["event_response"]),
         ("indirect_itof", s["indirect_itof"]),
         ("itof_subpixels", s["itof_subpixels"]),
         ("itof_subpixels", s["wrist_itof_subpixels"]),
+        ("itof_model", s["itof_model"]),
+        ("itof_model", s["wrist_itof_model"]),
+        ("itof_max_depth", s["itof_max_depth"]),
+        ("itof_spp", s["itof_spp"]),
         ("rectify_stereo", s["rectify_stereo"]),
         ("stereo_parallel", s["stereo_parallel"]),
+        ("camera_pixels", state["camera"]["camera_pixels"]),
+        ("imu_model", s["imu_model"]),
+        ("rgb_exposure_ms", s["rgb_exposure_ms"]),
+        ("rgb_exposure_subframes", s["rgb_exposure_subframes"]),
     ):
         if actual != getattr(sensors, key):
             errors.append(f"{key} {actual!r} != {getattr(sensors, key)!r}")
+    wanted = tuple(f"{float(value):g}" for value in sensors.itof_frequencies_mhz)
+    if s["itof_frequencies_mhz"] != wanted:
+        errors.append(f"itof_frequencies_mhz {s['itof_frequencies_mhz']!r} != {wanted!r}")
     challenge = sensors.challenge
     expected = dict(
         raised_view=challenge.split("-")[-1] if challenge in CELLS else "",

@@ -59,12 +59,54 @@ parameters:
   name: Exposure time
   category: rgb
   kind: continuous
-  units: s
-  status: unsupported
+  units: ms
+  status: implemented_unverified
   sensors: [rgb, stereo]
+  stacks: [physical]
   change_class: measurement
-  description: No physical exposure time; exposure is a gain in electrons per radiance unit, and the snapshot is instantaneous (no motion blur).
-  depends_on: [camera.motion_blur]
+  description: "Physical RGB and stereo average rgb.exposure_subframes renders spread evenly over the exposure_ms that ends at each snapshot (global-shutter motion blur). 10 ms (default since 2026-12-18) is assumed: the D405 sets its exposure automatically and no log of it exists. 0 is an instant snapshot (before 2026-12-18). Brightness still comes from the electrons-per-radiance gain."
+  source: src/sensor_sim/config.py::SensorConfig.rgb_exposure_ms
+  config_path: sensors.rgb_exposure_ms
+  default: 10.0
+  range: [0.0, 50.0]
+  runtime: per_run
+  cost: n - 1 more renders per RGB and stereo camera per snapshot, at the session spp (a recorded graph replays one spp)
+  validation: tests/test_temporal_exposure.py (exposure fractions; a moving edge blurs by speed x exposure)
+
+- id: rgb.exposure_subframes
+  name: Exposure sub-frames
+  category: rgb
+  kind: integer
+  units: frames per exposure
+  status: implemented_unverified
+  sensors: [rgb, stereo]
+  stacks: [physical]
+  change_class: measurement
+  description: Frames averaged over rgb.exposure_time, the snapshot's own render included; every frame renders at the session spp.
+  source: src/sensor_sim/config.py::SensorConfig.rgb_exposure_subframes
+  config_path: sensors.rgb_exposure_subframes
+  default: 4
+  range: [2, 16]
+  runtime: per_run
+  depends_on: [rgb.exposure_time]
+
+- id: rgb.sensor_pixels
+  name: Sensor pixels behind a film pixel
+  category: rgb
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization]
+  stacks: [physical]
+  change_class: measurement
+  description: "sensor (default since 2026-12-18) reads each film pixel as the (sensor width / film width)^2 real pixels that the resize to the policy image averages: 100 D405 pixels (1280 px) and 366 IMX250MZR pixels (2448 px) at a 128 px film. Their electrons and read noise add, so noise falls as 1 / sqrt(pixels). film reads one sensor pixel per film pixel, the model before 2026-12-18."
+  source: src/sensor_sim/config.py::SensorConfig.camera_pixels
+  config_path: sensors.camera_pixels
+  default: sensor
+  range: [sensor, film]
+  runtime: per_run
+  physical: Sensor widths from the Intel D405 page (1280 x 720 colour from the left imager) and LUCID Triton (2448 x 2048 IMX250MZR)
+  validation: tests/test_dofp.py (S1 noise and DoLP floor of a full-resolution sensor; Bayer channel noise ratios)
 
 - id: rgb.max_gain
   name: Exposure limit (dim challenge)
@@ -198,20 +240,30 @@ parameters:
   category: rgb
   kind: categorical
   units: "-"
-  status: proposed
+  status: implemented_unverified
   sensors: [rgb, stereo]
+  stacks: [physical]
   change_class: measurement
-  description: The policy reads linear radiance; no sRGB curve or tone map (docs/sensors.md open issue 3).
+  description: "With rgb.sensor_pixels sensor the camera outputs 8-bit sRGB per sensor pixel (camera_noise.srgb8), full scale at the ADC range; the policy reads it back as linear radiance. Averaged blocks keep the rounding as uniform noise of one code over sqrt(pixels). No tone map. film keeps linear 10-bit output."
+  source: src/sensor_sim/sensors/camera_noise.py::srgb8
+  default: srgb8
+  runtime: none
+  depends_on: [rgb.sensor_pixels]
 
 - id: rgb.bayer_demosaic
   name: Bayer filter and demosaicing
   category: rgb
   kind: binary
   units: "-"
-  status: proposed
+  status: implemented_unverified
   sensors: [rgb, stereo]
+  stacks: [physical]
   change_class: measurement
-  description: Not modelled; every pixel has three channels. VisionSIM emulate_rgb_from_sequence (unused) does not mosaic either.
+  description: "With rgb.sensor_pixels sensor an RGGB mosaic: a film pixel's block puts a quarter of its pixels behind red, a quarter behind blue and half behind green, so red and blue carry sqrt(2) more noise than green. Blocks under 2 x 2 pixels are a film-scale mosaic, demosaicked bilinearly."
+  source: src/sensor_sim/sensors/camera_noise.py::bayer_demosaic
+  default: true
+  runtime: none
+  depends_on: [rgb.sensor_pixels]
 
 - id: rgb.distortion_blur_rolling
   name: Optical distortion, motion blur, rolling shutter at the sensor
@@ -221,7 +273,7 @@ parameters:
   status: proposed
   sensors: [rgb, stereo]
   change_class: measurement
-  description: None modelled; see camera.* in the rendering registry.
+  description: Motion blur is modelled (rgb.exposure_time); distortion and rolling shutter are not. The D405 has a global shutter.
   depends_on: [camera.lens_distortion, camera.motion_blur, camera.shutter]
 
 # ---------------------------------------------------------------- 2.2 Stereo
@@ -602,12 +654,14 @@ parameters:
   sensors: [itof]
   stacks: [physical, approximate]
   change_class: measurement
-  description: "Physical: own first-hit render with itof_subpixels^2 samples per pixel; VisionSIM simulate_measurements per sample on lens distance and visible albedo x cos theta (direct light at the lens, 1/d^2), taps box-averaged per pixel, then tap noise and least-squares phase decode. Approximate: ideal phase 2fd/c mod 1 and ideal amplitude albedo x cos theta / d^2 on the pixel-mean depth. Neither simulates multipath or NIR reflectance (Phase C1)."
-  source: src/sensor_sim/sensors/emulated.py::itof_taps
-  default: visionsim_direct_itof_subpixel_noisy
-  range: [visionsim_direct_itof_subpixel_noisy, visionsim_simulate_measurements_noisy, ideal_phase_amplitude]
-  runtime: code_change
-  references: ["Gupta et al. 2018; standard 4-phase CW-ToF"]
+  description: "Physical (since 2026-12-18, C1): phasor render. Paths from the lens connect to an isotropic point illuminator 10 mm beside it at every vertex up to itof.max_depth; each adds w = throughput x BSDF x cos / r^2 x pi with its phasor e^{i 2 pi f l / c}; per pixel the sums give VisionSIM's four sinusoidal taps (0.5 w + 0.25 w cos(phi - theta_k) + 0.025 albedo), then tap noise per frequency, decode and dual-frequency unwrapping. Shadows of the offset illuminator, mixed pixels and multipath follow. itof_model samples keeps the Phase A model (VisionSIM per first-hit sample). Approximate: ideal phase 2fd/c mod 1 at 20 MHz and ideal amplitude albedo x cos theta / d^2 on the pixel-mean depth."
+  source: src/sensor_sim/sensors/mitsuba/backend.py::trace_itof_phasor
+  config_path: sensors.itof_model
+  default: phasor
+  range: [phasor, samples]
+  runtime: per_run
+  references: ["Gupta et al. 2018; standard 4-phase CW-ToF", "Jongenelen et al. 2010 (dual-frequency unwrapping)"]
+  validation: tests/test_itof_phasor.py (plane against VisionSIM within 0.7 % of the taps; corner one-bounce phasor against quadrature within 0.1 %; offset-light shadow)
 
 - id: itof.frequency
   name: Modulation frequency
@@ -628,14 +682,70 @@ parameters:
   physical: Unambiguous range c / 2f = 7.49 m; depth noise scales about 1/f
 
 - id: itof.multi_frequency
-  name: Multiple modulation frequencies
+  name: Modulation frequencies (dual-frequency mode)
   category: itof
-  kind: binary
-  units: "-"
-  status: proposed
+  kind: categorical
+  units: MHz
+  status: implemented_unverified
   sensors: [itof]
+  stacks: [physical]
   change_class: measurement
-  description: Single frequency.
+  description: AF0130 dual-laser Mode 3.2, 100 and 120 MHz, unwrapped over their 20 MHz common divisor (7.49 m) by the brute-force wrap search; pixels whose two phases disagree by more than 62 mm are invalid. One value is a single-frequency phasor model. itof_model samples needs [20].
+  source: src/sensor_sim/config.py::SensorConfig.itof_frequencies_mhz
+  config_path: sensors.itof_frequencies_mhz
+  default: ["100", "120"]
+  range: [["100", "120"], ["20"]]
+  runtime: per_run
+  physical: Phase noise in metres scales as 1/f; 100 MHz is 5 times finer than 20 MHz at the same SNR
+  references: ["onsemi AF0130 data sheet (Mode 3.2)"]
+
+- id: itof.max_depth
+  name: iToF path depth
+  category: itof
+  kind: integer
+  units: vertices (Mitsuba max_depth)
+  status: implemented_unverified
+  sensors: [itof]
+  stacks: [physical]
+  change_class: measurement
+  description: 2 is direct light only; 3 adds one interreflection (multipath).
+  source: src/sensor_sim/config.py::SensorConfig.itof_max_depth
+  config_path: sensors.itof_max_depth
+  default: 3
+  range: [2, 8]
+  runtime: per_run
+  cost: Each extra vertex adds one intersection and one shadow ray per sample
+
+- id: itof.spp
+  name: iToF samples per pixel
+  category: itof
+  kind: integer
+  units: samples
+  status: implemented_unverified
+  sensors: [itof]
+  stacks: [physical]
+  change_class: measurement
+  description: Camera rays per wrist pixel of the phasor render, box-filtered over the pixel, so edge pixels mix their returns.
+  source: src/sensor_sim/config.py::SensorConfig.itof_spp
+  config_path: sensors.itof_spp
+  default: 16
+  range: [1, 1024]
+  runtime: per_run
+
+- id: itof.light_offset
+  name: Illuminator offset from the lens
+  category: itof
+  kind: continuous
+  units: m
+  status: implemented_unverified
+  sensors: [itof]
+  stacks: [physical]
+  change_class: measurement
+  description: Assumed 10 mm along the image's horizontal axis, on the camera's front face 10 mm ahead of the lens (the lens point lies inside the hand mesh); no AF0130 module geometry is public. Sets where the gripper casts iToF shadows, about 23 % of kitchen1 pixels.
+  source: src/sensor_sim/sensors/hardware.py::ITOF_LIGHT_OFFSET_M
+  constant: sensor_sim.sensors.hardware:ITOF_LIGHT_OFFSET_M
+  default: 0.01
+  runtime: code_change
 
 - id: itof.unambiguous_range
   name: Unambiguous range (phase wrapping)
@@ -787,7 +897,7 @@ parameters:
   runtime: code_change
 
 - id: itof.multipath
-  name: Multipath interference (indirect iToF)
+  name: Multipath interference (indirect iToF heuristic)
   category: itof
   kind: binary
   units: "-"
@@ -795,12 +905,12 @@ parameters:
   sensors: [itof]
   stacks: [physical]
   change_class: measurement
-  description: Opt-in (wrist17). Adds one diffuse bounce between visible depth patches at stride 8 px; no hidden surfaces or occlusion. Off by default, so the reference model has no multipath.
+  description: Opt-in heuristic (wrist17) for itof_model samples only. Adds one diffuse bounce between visible depth patches at stride 8 px; no hidden surfaces or occlusion. The phasor model (default) traces multipath instead (itof.max_depth).
   source: src/sensor_sim/config.py::SensorConfig.indirect_itof
   config_path: sensors.indirect_itof
   default: false
   runtime: per_run
-  validation: Corner and specular scenes against a transient render; none exists yet
+  validation: Superseded by the phasor model's corner test
 
 - id: itof.reflectance
   name: Reflectance used for the return
@@ -811,9 +921,9 @@ parameters:
   sensors: [itof]
   stacks: [physical]
   change_class: measurement
-  description: Visible-light albedo x cos theta, not near-infrared reflectance.
-  source: src/sensor_sim/sensors/measurements.py::view_cosine
-  default: visible_albedo_cosine
+  description: The mean of the RGB BSDF value at each vertex (phasor model), or visible albedo x cos theta (samples model). Not near-infrared reflectance; no NIR data exist for the scene materials (assumed).
+  source: src/sensor_sim/sensors/mitsuba/backend.py::trace_itof_phasor
+  default: visible_bsdf_mean
   runtime: code_change
 
 - id: itof.mixed_pixels
@@ -868,10 +978,10 @@ parameters:
   sensors: [events]
   stacks: [physical, approximate]
   change_class: measurement
-  description: "Physical: VisionSIM v2e EventEmulator on denoised linear luminance x 255, one frame per snapshot, state kept per episode. Approximate: frame differencing in log space against each pixel's last-event level, no noise."
+  description: "Physical: VisionSIM v2e EventEmulator in HDR mode on ln(255 I) of the denoised luminance, over adaptive sub-frames, state kept per episode (visionsim_generate_events_hdr, since 2026-12-18). Approximate: ideal level crossing on the same log levels and sub-frames against each pixel's last-event level, no noise (ideal_log_contrast_hdr). Before: linear luminance x 255 through v2e's video curve, one frame per snapshot."
   source: src/sensor_sim/sensors/stream.py::_live_events
-  default: visionsim_generate_events
-  range: [visionsim_generate_events, ideal_log_contrast]
+  default: visionsim_generate_events_hdr
+  range: [visionsim_generate_events_hdr, ideal_log_contrast_hdr, visionsim_generate_events, ideal_log_contrast]
   runtime: code_change
   references: ["Hu, Liu and Delbruck 2021 (v2e)", "Rebecq et al. 2018 (ESIM)"]
 
@@ -1003,20 +1113,71 @@ parameters:
   category: events
   kind: integer
   units: frames per 50 ms step
-  status: experimental
+  status: implemented_unverified
   sensors: [events]
-  stacks: [physical]
+  stacks: [physical, approximate]
   change_class: measurement
-  description: Opt-in (wrist17). Renders n-1 extra intensity frames at linearly interpolated poses (rigid slerp for links and T) between snapshots. Each adds a full event render.
+  description: 0 (default since 2026-12-18) renders frames at interpolated poses (rigid slerp for links and T) ESIM-style, halving the interval whose log level changes most until no interval moves the 99.9th-percentile pixel by more than half the contrast threshold, up to events.subframes_max renders. 1 is one frame per snapshot (before 2026-12-18); n > 1 renders n-1 uniform frames. Both stacks read the same sub-frames.
   source: src/sensor_sim/config.py::SensorConfig.event_subframes
   config_path: sensors.event_subframes
-  default: 1
-  range: [1, 256]
-  candidates: [1, 4, 16]
+  default: 0
+  range: [0, 256]
+  candidates: [0, 1, 4, 16]
   runtime: per_run
-  cost: One extra event render per sub-frame per snapshot
+  cost: One event render (about 9 ms at 128 px) per sub-frame per snapshot
   physical: "Temporal sampling: a 1 cm move shifts an edge about 8 px on a 256 px film, while ESIM samples under 1 px"
-  validation: Moving-edge correspondence against densely sampled frames (P2.6)
+  validation: Event count and timestamp error against 4096 uniform sub-frames on recorded Push-T steps (sensor fixes report, C2)
+
+- id: events.subframes_max
+  name: Most adaptive event sub-frames per control step
+  category: events
+  kind: integer
+  units: frames per 50 ms step
+  status: implemented_unverified
+  sensors: [events]
+  stacks: [physical, approximate]
+  change_class: measurement
+  description: Cap on the renders the adaptive sub-frame search adds per snapshot. A capped step is logged (event_subframes capped=1).
+  source: src/sensor_sim/config.py::SensorConfig.event_subframes_max
+  config_path: sensors.event_subframes_max
+  default: 16
+  range: [1, 256]
+  runtime: per_run
+  cost: Bounds the event render time per snapshot
+  validation: Share of capped steps on recorded Push-T episodes (sensor fixes report, C2)
+
+- id: events.response
+  name: Event pixel response
+  category: events
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [events]
+  stacks: [physical, approximate]
+  change_class: measurement
+  description: log (default since 2026-12-18) feeds ln(255 max(I, 1e-4)) to v2e in HDR mode and to the ideal pixel. linlog is v2e's video curve on 255 I, linear below 20 of 255, which flattened dark pixels.
+  source: src/sensor_sim/config.py::SensorConfig.event_response
+  config_path: sensors.event_response
+  default: log
+  range: [log, linlog]
+  runtime: per_run
+  physical: Real DVS pixels respond logarithmically over about 120 dB; the video curve exists to hide 8-bit noise that renders do not have
+  validation: v2e HDR intensity patch (third_party/visionsim-v2e-hdr-intensity.patch); dark-scene event counts
+
+- id: events.log_floor
+  name: Event log floor
+  category: events
+  kind: continuous
+  units: radiance
+  status: implemented_unverified
+  sensors: [events]
+  stacks: [physical, approximate]
+  change_class: measurement
+  description: Darkest radiance the log pixel resolves; 70 dB below the calibrated scene mean of 0.3.
+  source: src/sensor_sim/sensors/methods.py::EVENT_LOG_FLOOR
+  default: 0.0001
+  runtime: code_change
+  constant: sensor_sim.sensors.methods:EVENT_LOG_FLOOR
 
 - id: events.timestamp_resolution
   name: Timestamp resolution
@@ -1092,10 +1253,10 @@ parameters:
   sensors: [imu]
   stacks: [physical, approximate]
   change_class: measurement
-  description: "Physical: VisionSIM emulate_imu over the step's 25 hand poses at 500 Hz with BMI088 noise densities (white noise plus random-walk bias, bias carried across steps), then the BMI088 ADC. Approximate: specific force R^T(a - g) and angular velocity from the last three poses, no noise, no rounding. The policy reads the last reading of the step."
+  description: "Physical: VisionSIM emulate_imu over the step's 25 hand poses at 500 Hz with BMI088 noise densities (white noise plus random-walk bias, bias carried across steps), then the BMI088 output stage (imu.output_stage, default since 2026-12-18) and its ADC. Approximate: specific force R^T(a - g) and angular velocity from the last three poses, no noise, no rounding. The policy reads the last reading of the step."
   source: src/sensor_sim/sensors/stream.py::_live_imu
-  default: visionsim_emulate_imu_bmi088
-  range: [visionsim_emulate_imu_bmi088, ideal_kinematics]
+  default: visionsim_emulate_imu_bmi088_output
+  range: [visionsim_emulate_imu_bmi088_output, visionsim_emulate_imu_bmi088, ideal_kinematics]
   runtime: code_change
   references: ["Crassidis 2006", "Forster et al. 2015", "Leutenegger et al. 2015"]
 
@@ -1233,15 +1394,33 @@ parameters:
   default: finite_difference
   runtime: code_change
 
+- id: imu.output_stage
+  name: BMI088 output stage
+  category: imu
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [imu]
+  stacks: [physical]
+  change_class: measurement
+  description: "bmi088 (default since 2026-12-18) adds the part's fixed errors, drawn per episode with each data sheet typical value as one standard deviation (assumed): accelerometer cross-axis 0.5 %, alignment 0.5 deg, zero-g offset 20 mg; gyroscope sensitivity 1 %, cross-axis 1 %, zero-rate offset 1 deg/s, g-sensitivity 0.1 deg/s/g. Then a first-order low-pass per axis at the 400 Hz ODR bandwidths, 145 Hz accelerometer and 47 Hz gyroscope (filter order assumed). Every 50 ms snapshot lies on the 400 Hz grid. visionsim keeps noise and bias alone (2026-12-18, Phase A)."
+  source: src/sensor_sim/config.py::SensorConfig.imu_model
+  config_path: sensors.imu_model
+  default: bmi088
+  range: [bmi088, visionsim]
+  runtime: per_run
+  physical: Bosch BST-BMI088-DS000-19 rev 1.9 tables 4 and 5 and bandwidth registers
+  validation: "tests/test_imu_model.py: filter gain, error spreads, 10 min stationary Allan deviation. The gyroscope reads 0.17 deg/s rms through the 47 Hz filter against the data sheet's 0.1 deg/s: sqrt(2) from VisionSIM's two-sided noise convention, 1.2 from the first-order filter (open)."
+
 - id: imu.errors_unmodelled
-  name: Scale factor, axis misalignment, timestamp jitter, band-limiting filter
+  name: Timestamp jitter, temperature drift, nonlinearity
   category: imu
   kind: binary
   units: "-"
   status: proposed
   sensors: [imu]
   change_class: measurement
-  description: None modelled. Quantization and saturation moved into imu.adc on 2026-12-18.
+  description: Not modelled. Scale, cross-axis, alignment, offsets and the band-limiting filter moved into imu.output_stage on 2026-12-18; quantization and saturation into imu.adc.
 
 # ---------------------------------------------------------------- 2.7 shared temporal parameters
 - id: time.physics_hz

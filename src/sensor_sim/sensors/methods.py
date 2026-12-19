@@ -18,12 +18,12 @@ import numpy as np
 from sensor_sim.sensors.base import STEREO_BASELINE_M, STEREO_FOCAL_PX
 
 PHYSICAL = {
-    "rgb": "mitsuba_path_rgb_noisy",
-    "polarization": "mitsuba_stokes_dofp_noisy",
-    "stereo": "mitsuba_stereo_pair_noisy",
-    "itof": "visionsim_direct_itof_subpixel_noisy",
-    "events": "visionsim_generate_events",
-    "imu": "visionsim_emulate_imu_bmi088",
+    "rgb": "mitsuba_path_rgb_d405_exposed_noisy",
+    "polarization": "mitsuba_stokes_dofp_fullres_noisy",
+    "stereo": "mitsuba_stereo_pair_d405_exposed_noisy",
+    "itof": "mitsuba_phasor_itof_dual_noisy",
+    "events": "visionsim_generate_events_hdr",
+    "imu": "visionsim_emulate_imu_bmi088_output",
 }
 
 
@@ -32,13 +32,22 @@ APPROXIMATE = {
     "polarization": "fresnel_diffuse_from_normals",
     "stereo": "path_stereo_pair",
     "itof": "ideal_phase_amplitude",
-    "events": "ideal_log_contrast",
+    "events": "ideal_log_contrast_hdr",
     "imu": "ideal_kinematics",
 }
 
 
 IDEAL_PHYSICAL_POLARIZATION = "mitsuba_stokes_s012"
 """Physical polarization with ``sensors.polarization_sensor: ideal``: the Stokes render, S0-S2, no camera."""
+
+LEGACY_EVENTS = {"physical": "visionsim_generate_events", "approximate": "ideal_log_contrast"}
+"""Events before 2026-12-18 (``sensors.event_response: linlog``): v2e's video curve on radiance × 255."""
+
+SAMPLED_PHYSICAL_ITOF = "visionsim_direct_itof_subpixel_noisy"
+"""Physical iToF with ``sensors.itof_model: samples`` (2026-12-18, Phase A): VisionSIM per first-hit sample."""
+
+LEGACY_PHYSICAL_IMU = "visionsim_emulate_imu_bmi088"
+"""Physical IMU with ``sensors.imu_model: visionsim`` (2026-12-18, Phase A): VisionSIM noise and bias, then the ADC."""
 
 LEGACY_PHYSICAL_ITOF = "visionsim_simulate_measurements_noisy"
 """Physical iToF before 2026-12-18 (``sensors.itof_subpixels = 0``): VisionSIM on the pixel-averaged depth AOV."""
@@ -58,17 +67,74 @@ METHOD_TIERS = {
     "mitsuba_stereo_pair_noisy": ("gi_pair", "poisson_gaussian_camera", "instant"),
     "mitsuba_stereo_pair": ("gi_pair", "ideal", "instant"),
     "path_stereo_pair": ("gi_pair", "ideal", "instant"),
+    "mitsuba_phasor_itof_dual_noisy": ("phasor_multipath", "af0130_dual_frequency_noise", "instant"),
+    "mitsuba_phasor_itof_dual": ("phasor_multipath", "af0130_dual_frequency", "instant"),
+    "mitsuba_phasor_itof_noisy": ("phasor_multipath", "single_frequency_taps_noise", "instant"),
+    "mitsuba_phasor_itof": ("phasor_multipath", "single_frequency_taps", "instant"),
     "visionsim_direct_itof_subpixel_noisy": ("first_hit_subpixel", "visionsim_direct_taps_noise", "instant"),
     "visionsim_direct_itof_subpixel": ("first_hit_subpixel", "visionsim_direct_taps", "instant"),
     "visionsim_simulate_measurements_noisy": ("first_hit_pixel_mean", "visionsim_direct_taps_noise", "instant"),
     "visionsim_simulate_measurements": ("first_hit_pixel_mean", "visionsim_direct_taps", "instant"),
     "ideal_phase_amplitude": ("first_hit_pixel_mean", "ideal_phasor", "instant"),
+    "visionsim_generate_events_hdr": ("gi_denoised", "v2e_pixel_log", "esim_subframes"),
+    "ideal_log_contrast_hdr": ("gi_denoised", "ideal_level_crossing_log", "esim_subframes"),
     "visionsim_generate_events": ("gi_denoised", "v2e_pixel", "control_step_frames"),
     "ideal_log_contrast": ("gi_denoised", "ideal_level_crossing", "control_step_frames"),
     "visionsim_emulate_imu_bmi088": ("pose_history", "visionsim_noise_bias_bmi088_adc", "last_sample"),
+    "visionsim_emulate_imu_bmi088_output": (
+        "pose_history",
+        "visionsim_noise_bias_bmi088_errors_lowpass_adc",
+        "last_sample",
+    ),
     "ideal_kinematics": ("pose_history", "ideal", "last_sample"),
 }
 """Every definition string a measurement can carry, with its fidelity tier on each axis."""
+
+
+def camera_definition(base: str, *, sensor_pixels: bool, exposed: bool) -> str:
+    """Physical RGB or stereo name (``mitsuba_path_rgb`` or ``mitsuba_stereo_pair``) for its camera options.
+
+    ``_d405``: the film pixel is a block of D405 sensor pixels behind a Bayer mosaic, 8-bit sRGB out
+    (``sensors.camera_pixels: sensor``). ``_exposed``: frames averaged over the exposure (``rgb_exposure_ms``).
+    """
+    return base + ("_d405" if sensor_pixels else "") + ("_exposed" if exposed else "")
+
+
+CHEAP_SUFFIX = "_cheap"
+"""Approximate definitions rendered at the cheap tier (``sensors.approximate_render: cheap``)."""
+
+CHEAP_RENDER_TIER = "direct_4spp_denoised"
+
+
+def _camera_tiers() -> dict[str, tuple[str, str, str]]:
+    tiers = {}
+    for base, render in (("mitsuba_path_rgb", "gi"), ("mitsuba_stereo_pair", "gi_pair")):
+        for sensor_pixels in (False, True):
+            for exposed in (False, True):
+                name = camera_definition(base, sensor_pixels=sensor_pixels, exposed=exposed)
+                camera = "d405_bayer_block_srgb8" if sensor_pixels else "poisson_gaussian_camera"
+                temporal = "exposure_subframes" if exposed else "instant"
+                tiers[name + "_noisy"] = (render, camera, temporal)
+                tiers[name] = (render, "ideal", temporal)
+    tiers["mitsuba_stokes_dofp_fullres_noisy"] = ("polarized_gi", "imx250mzr_dofp_sensor_block_noise", "instant")
+    tiers["mitsuba_stokes_dofp_fullres"] = ("polarized_gi", "imx250mzr_dofp", "instant")
+    return tiers
+
+
+METHOD_TIERS.update(_camera_tiers())
+for _name in (
+    "path_rgb",
+    "path_stereo_pair",
+    "fresnel_diffuse_from_normals",
+    "ideal_phase_amplitude",
+    "ideal_log_contrast_hdr",
+    "ideal_log_contrast",
+):
+    _render, _sensor, _temporal = METHOD_TIERS[_name]
+    # Cheap approximate events read no sub-frames: those are rendered at the physical tier.
+    _temporal = "control_step_frames" if _temporal == "esim_subframes" else _temporal
+    METHOD_TIERS[_name + CHEAP_SUFFIX] = (CHEAP_RENDER_TIER, _sensor, _temporal)
+del _name, _render, _sensor, _temporal
 
 
 def method_tiers(definition: str) -> dict[str, str]:
@@ -112,8 +178,10 @@ EVENT_REFRACTORY_S = 0.0
 """Refractory period. v2e default: none."""
 
 
-def event_emulator_settings(seed: int | None) -> dict:
-    """Every ``EventEmulator`` argument the physical stack sets, so none falls back to a library default."""
+def event_emulator_settings(seed: int | None, hdr: bool = False) -> dict:
+    """Every ``EventEmulator`` argument the physical stack sets, so none falls back to a library default.
+
+    ``hdr`` feeds v2e ``ln(255 I)`` (``event_input``) instead of 255 I through its video curve."""
     return {
         "pos_thres": EVENT_CONTRAST,
         "neg_thres": EVENT_CONTRAST,
@@ -122,6 +190,7 @@ def event_emulator_settings(seed: int | None) -> dict:
         "leak_rate_hz": EVENT_LEAK_HZ,
         "refractory_period_s": EVENT_REFRACTORY_S,
         "shot_noise_rate_hz": EVENT_SHOT_NOISE_HZ,
+        "hdr": bool(hdr),
         "seed": seed,
     }
 
@@ -133,6 +202,25 @@ Our films peak near 1-2. v2e's ``lin_log`` is linear below 20 and logarithmic
 above, so radiance 0-1 fed as is falls entirely in the linear segment and a
 +50 % brightness step fires as few events as the shot noise."""
 
+
+EVENT_LOG_FLOOR = 1e-4
+"""Darkest radiance the log event pixel resolves (``event_response: log``). Assumed: real DVS pixels respond
+logarithmically over about 120 dB down to their dark current; 1e-4 is 70 dB below the calibrated mean of 0.3, and
+keeps ln finite on pixels that see no light."""
+
+EVENT_SUBFRAME_FLOOR = 0.01
+"""Radiance below which a pixel does not steer the adaptive event sub-frames (``event_subframes: 0``). Measured
+(sensor fixes report, C2): on recorded kitchen1 Push-T steps, every event of a 0.07 mm hand move came from pixels
+under 0.001, where the log response turns render jitter between poses into level changes; 0.01 is a thirtieth of
+the calibrated mean of 0.3. Those pixels still fire events; they only do not force more renders."""
+
+EVENT_RESPONSES = ("log", "linlog")
+"""``log`` (default since 2026-12-18): ln(255 max(I, floor)), v2e in HDR mode. ``linlog``: v2e's video curve,
+linear below 20 of 255, which flattened dark pixels (sensors.md issues 11-12)."""
+
+EVENT_MAX_LOG_STEP = 0.5 * 0.2
+"""Largest change of log level allowed between two event sub-frames: half the contrast threshold (ESIM, Rebecq et
+al. 2018), so no pixel can cross a threshold twice between frames without a sub-frame seeing it."""
 
 DVS_LINLOG_THRESHOLD = 20.0
 
@@ -146,13 +234,25 @@ def dvs_lin_log(intensity: np.ndarray) -> np.ndarray:
     return np.where(x <= DVS_LINLOG_THRESHOLD, x * slope, logged)
 
 
-def event_log_level(frame: np.ndarray) -> np.ndarray:
-    """Log level the event pixels compare, from linear radiance."""
-    return dvs_lin_log(np.asarray(frame) * EVENT_DN_PER_RADIANCE)
+def event_log_level(frame: np.ndarray, response: str = "linlog") -> np.ndarray:
+    """Log level the event pixels compare, from linear radiance (``EVENT_RESPONSES``)."""
+    scaled = np.asarray(frame, dtype=np.float64) * EVENT_DN_PER_RADIANCE
+    if response == "log":
+        return np.log(np.maximum(scaled, EVENT_LOG_FLOOR * EVENT_DN_PER_RADIANCE))
+    if response != "linlog":
+        raise ValueError(f"reason=event_response value={response}")
+    return dvs_lin_log(scaled)
+
+
+def event_input(frame: np.ndarray, response: str = "linlog") -> np.ndarray:
+    """The frame v2e reads: ln(255 I) as float32 in HDR mode, else 255 I for its own video curve."""
+    if response == "log":
+        return event_log_level(frame, "log").astype(np.float32)
+    return np.asarray(frame) * EVENT_DN_PER_RADIANCE
 
 
 def ideal_event_counts(
-    reference: np.ndarray, current: np.ndarray, contrast: float = EVENT_CONTRAST
+    reference: np.ndarray, current: np.ndarray, contrast: float = EVENT_CONTRAST, response: str = "linlog"
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Noise-free event camera (ESIM, v2e): ON counts, OFF counts and each pixel's new reference.
 
@@ -162,7 +262,7 @@ def ideal_event_counts(
     add up until they fire. There is no low-pass filter, threshold mismatch, leak, or shot noise.
     """
     reference = np.asarray(reference, dtype=np.float64)
-    delta = event_log_level(current) - reference
+    delta = event_log_level(current, response) - reference
     positive = np.floor(np.clip(delta, 0.0, None) / contrast)
     negative = np.floor(np.clip(-delta, 0.0, None) / contrast)
     return positive, negative, reference + (positive - negative) * contrast

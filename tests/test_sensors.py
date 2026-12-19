@@ -217,7 +217,8 @@ def test_physical_imu_noise_matches_the_bmi088_densities_after_the_adc():
     from sensor_sim.sensors.emulated import visionsim_imu
 
     poses = np.repeat(np.eye(4)[None], 2000, axis=0)
-    readings = list(visionsim_imu(poses, PHYSICS_DT))
+    # Seeded: unseeded, the 5 % tolerance on six axes of 2000 samples can fail by chance (seen once, 2026-12-18).
+    readings = list(visionsim_imu(poses, PHYSICS_DT, rng=np.random.default_rng(0)))
     signal = np.array([imu_adc(np.concatenate([r["acc_reading"], r["gyro_reading"]])) for r in readings])
     acc_sigma = hardware.IMU_ACC_NOISE_DENSITY / np.sqrt(PHYSICS_DT)  # 0.0504 m/s^2
     gyro_sigma = hardware.IMU_GYRO_NOISE_DENSITY / np.sqrt(PHYSICS_DT)  # 0.00546 rad/s, about 5 LSB
@@ -236,9 +237,18 @@ def test_every_definition_a_measurement_can_carry_has_three_fidelity_tiers():
     for name in names:
         tiers = method_tiers(name)
         assert set(tiers) == {"render", "sensor", "temporal"} and all(tiers.values())
-    # The two stacks share render and temporal tiers except where the audit records a difference (polarization).
-    for sensor in ("rgb", "stereo", "events", "imu"):
+    # The two stacks share render and temporal tiers except where the audit records a difference: polarization,
+    # and the physical RGB and stereo exposure (C3), which averages frames the approximate stack does not.
+    for sensor in ("events", "imu"):
         physical, approximate = method_tiers(PHYSICAL[sensor]), method_tiers(APPROXIMATE[sensor])
         assert (physical["render"], physical["temporal"]) == (approximate["render"], approximate["temporal"])
+    for sensor, legacy in (("rgb", "mitsuba_path_rgb_noisy"), ("stereo", "mitsuba_stereo_pair_noisy")):
+        physical, approximate = method_tiers(PHYSICAL[sensor]), method_tiers(APPROXIMATE[sensor])
+        assert physical["render"] == approximate["render"] and physical["temporal"] == "exposure_subframes"
+        assert method_tiers(legacy)["temporal"] == approximate["temporal"]
+    # Every cheap-tier approximate name has the cheap render tier.
+    for name in APPROXIMATE.values():
+        if name != "ideal_kinematics":
+            assert method_tiers(name + "_cheap")["render"] == "direct_4spp_denoised"
     with pytest.raises(KeyError, match="unknown_method"):
         method_tiers("fast_rgb")

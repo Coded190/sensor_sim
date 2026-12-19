@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import numpy as np
 
-LAYOUT_VERSION = 7
+LAYOUT_VERSION = 8
 """Raise this when a stored sensor tensor changes meaning. Training refuses demos, and eval
 refuses checkpoints, made with another layout. 1: iToF A/max(A) and a vertical stereo
 baseline. 2 (2026-12-12): iToF log amplitude and the horizontal 18 mm stereo rig.
@@ -31,7 +31,10 @@ method audit): physical IMU with BMI088 noise and ADC, approximate IMU unrounded
 physical iToF mixes sub-pixel returns per pixel; S3 dropped from both polarization stacks. 7 (2026-12-18, Phase B): room matte surfaces
 render as polarizing plastic (pplastic), physical polarization through the IMX250MZR
 division-of-focal-plane mosaic with its noise, saturated iToF pixels invalid (all taps 0),
-AF0130 iToF read noise 6 e-, and path depth 8 for every render."""
+AF0130 iToF read noise 6 e-, and path depth 8 for every render. 8 (2026-12-18, Phase C): events on ln radiance
+(v2e HDR) with adaptive ESIM sub-frames; physical iToF from path phasors at 100 and 120 MHz, unwrapped; RGB and
+stereo as D405 pixel blocks behind a Bayer mosaic with 8-bit sRGB output and a 10 ms exposure blur; polarization
+noise of full-resolution IMX250MZR blocks; BMI088 fixed errors and filters; the arm as polarizing plastic."""
 
 S0_FLOOR = 1e-4
 AMPLITUDE_FLOOR = 1e-9

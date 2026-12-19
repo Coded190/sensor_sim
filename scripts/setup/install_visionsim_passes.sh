@@ -4,7 +4,8 @@
 # uv sync reads third_party/visionsim. That tree is in this repo and already
 # contains the transmission and emission passes. If it is absent, this script
 # clones wision-lab/visionsim at eda2b4b and applies
-# third_party/visionsim-transmission-emission.patch and visionsim-v2e-quiet-frames.patch.
+# third_party/visionsim-transmission-emission.patch, visionsim-v2e-quiet-frames.patch and
+# visionsim-v2e-hdr-intensity.patch.
 # It does not push anywhere and it does not run uv sync.
 #
 # A full git clone prints little until the pack finishes, and a credential
@@ -20,6 +21,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 DEST="${VISIONSIM_ROOT:-"$ROOT/third_party/visionsim"}"
 PATCH="$ROOT/third_party/visionsim-transmission-emission.patch"
 EVENTS_PATCH="$ROOT/third_party/visionsim-v2e-quiet-frames.patch"
+HDR_PATCH="$ROOT/third_party/visionsim-v2e-hdr-intensity.patch"
 BASE="$(cat "$ROOT/third_party/visionsim_COMMIT")"
 REMOTE="https://github.com/wision-lab/visionsim.git"
 PULSE_PID=""
@@ -72,8 +74,8 @@ if [[ ! -f "$MARKER" ]] || ! grep -q "include_transmission_pass" "$MARKER"; then
   git -C "$DEST" fetch --depth 1 origin "$BASE"
   pulse_stop
   git -C "$DEST" checkout --detach FETCH_HEAD
-  git -C "$DEST" apply --check "$PATCH" "$EVENTS_PATCH"
-  git -C "$DEST" apply "$PATCH" "$EVENTS_PATCH"
+  git -C "$DEST" apply --check "$PATCH" "$EVENTS_PATCH" "$HDR_PATCH"
+  git -C "$DEST" apply "$PATCH" "$EVENTS_PATCH" "$HDR_PATCH"
   echo "event=visionsim_patch_applied dest=$DEST base=$BASE"
 else
   echo "event=visionsim_patch_present dest=$DEST"

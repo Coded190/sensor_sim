@@ -4,11 +4,14 @@ import numpy as np
 import pytest
 
 from sensor_sim.sensors.mitsuba.backend import (
+    _VISUALS,
     ROOM_PLASTIC_DISTRIBUTION,
     ROOM_PLASTIC_IOR,
     ROOM_PLASTIC_ROUGHNESS,
     MitsubaStepError,
+    apply_arm_material,
     apply_room_material,
+    arm_bsdf_counts,
     room_bsdf_counts,
 )
 
@@ -52,6 +55,32 @@ def test_room_plastic_replaces_only_matte_surfaces_and_keeps_their_albedo():
     assert apply_room_material(legacy, "diffuse") == 0 and room_bsdf_counts(legacy)["diffuse"] == 2
     with pytest.raises(MitsubaStepError, match="unknown_room_material"):
         apply_room_material(_room(), "lambert")
+
+
+def test_arm_plastic_converts_the_painted_links_only():
+    from types import SimpleNamespace
+
+    scene = _room()
+    apply_room_material(scene, "diffuse")
+    white = {"type": "rgb", "value": [0.9, 0.9, 0.9]}
+    for group in ("grp_link0", "grp_link1"):
+        scene[group] = {
+            "type": "shapegroup",
+            "mesh": {"type": "obj", "bsdf": {"type": "diffuse", "reflectance": white}},
+        }
+    _VISUALS[id(scene)] = [SimpleNamespace(group="grp_link0"), SimpleNamespace(group="grp_link1")]
+    try:
+        assert arm_bsdf_counts(scene) == {"diffuse": 2}
+        assert apply_arm_material(scene, "pplastic") == 2
+        link = scene["grp_link0"]["mesh"]["bsdf"]
+        assert link["type"] == "pplastic" and link["diffuse_reflectance"] == white
+        assert arm_bsdf_counts(scene) == {"pplastic": 2}
+        # The room keeps its own setting.
+        assert room_bsdf_counts(scene)["diffuse"] == 2
+        with pytest.raises(MitsubaStepError, match="unknown_arm_material"):
+            apply_arm_material(scene, "metal")
+    finally:
+        _VISUALS.pop(id(scene), None)
 
 
 def _fresnel_reflection_dolp(theta: float, n: float = 1.5) -> float:

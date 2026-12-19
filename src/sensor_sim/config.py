@@ -63,8 +63,20 @@ class SensorConfig:
     # Read back from the loaded integrators (sensors/mitsuba/readback.py).
     max_depth: int = 8
     save_stokes: bool = True
-    event_subframes: int = 1
+    # Event frames per snapshot: 0 halves the interval until no pixel's log level moves by half a threshold between
+    # frames, up to event_subframes_max renders (ESIM; default since 2026-12-18); 1 is one frame per snapshot.
+    event_subframes: int = 0
+    event_subframes_max: int = 16
+    # log: ln(255 I) into v2e's HDR mode and the ideal pixel; linlog: v2e's video curve (before 2026-12-18).
+    event_response: str = "log"
     indirect_itof: bool = False
+    # Physical iToF: phasor (default since 2026-12-18) traces paths to an illuminator beside the lens and sums
+    # their phasors per modulation frequency (shadows, mixed pixels, multipath up to itof_max_depth); samples is
+    # VisionSIM per first-hit sample (itof_subpixels), or on the pixel-mean depth when itof_subpixels is 0.
+    itof_model: str = "phasor"
+    itof_frequencies_mhz: tuple[str, ...] = ("100", "120")
+    itof_max_depth: int = 3
+    itof_spp: int = 16
     # Physical iToF renders this many first-hit samples per pixel axis and mixes their returns per pixel, so an
     # edge pixel holds both surfaces. 0 keeps the pre-2026-12-18 model: VisionSIM on the pixel-averaged depth.
     itof_subpixels: int = 4
@@ -76,6 +88,25 @@ class SensorConfig:
     # Matte room surfaces: "pplastic" (GGX polarizing plastic, sensors/mitsuba/backend.py ROOM_PLASTIC) or
     # "diffuse", Mitsuba's depolarizing matte material of every render before 2026-12-18. Changes every camera.
     room_material: str = "pplastic"
+    # The arm's painted links: "pplastic" like the room (default since 2026-12-18), or "diffuse" (matte, before).
+    arm_material: str = "pplastic"
+    # RGB, stereo and polarization pixels: "sensor" (default since 2026-12-18) reads each film pixel as the block
+    # of real sensor pixels the resize to the film averages (D405 1280 px wide behind an RGGB mosaic, 8-bit sRGB
+    # out; IMX250MZR 2448 px wide); "film" reads one sensor pixel per film pixel, the model before 2026-12-18.
+    camera_pixels: str = "sensor"
+    # Physical IMU: "bmi088" (default since 2026-12-18) adds the part's per-episode scale, cross-axis, alignment,
+    # offset and g-sensitivity errors and its 47 Hz gyroscope and 145 Hz accelerometer filters at 400 Hz output
+    # (sensors/imu_model.py); "visionsim" is VisionSIM noise and bias alone, then the ADC.
+    imu_model: str = "bmi088"
+    # Approximate stack renders: "matched" (default) uses the physical stack's spp and depth, so the stacks differ
+    # in the sensor model only; "cheap" renders direct light (depth 2) at 4 spp and denoises it with OptiX, the
+    # cost a fast simulator would pay (sensor method audit C5).
+    approximate_render: str = "matched"
+    # Physical RGB and stereo exposure: rgb_exposure_subframes renders spread over the rgb_exposure_ms before each
+    # snapshot, averaged (motion blur of a global shutter). 0 ms is an instant exposure (before 2026-12-18).
+    # 10 ms is assumed, not measured: the D405 sets its exposure automatically.
+    rgb_exposure_ms: float = 10.0
+    rgb_exposure_subframes: int = 4
     # Opt-in render speed-ups for the stereo pair (off in the reference runs).
     stereo_parallel: bool = False
     stereo_policy_res: bool = False
@@ -361,8 +392,26 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
     from sensor_sim.scenes.reduced import CELLS
     from sensor_sim.sensors.base import SENSOR_NAMES
 
-    if not 1 <= config.sensors.event_subframes <= 256:
-        raise ConfigError("event_subframes must be in [1,256]")
+    if not 0 <= config.sensors.event_subframes <= 256:
+        raise ConfigError("event_subframes must be in [0,256]")
+    if not 1 <= config.sensors.event_subframes_max <= 256:
+        raise ConfigError("event_subframes_max must be in [1,256]")
+    if config.sensors.event_response not in ("log", "linlog"):
+        raise ConfigError("event_response must be log or linlog")
+    if config.sensors.itof_model not in ("phasor", "samples"):
+        raise ConfigError("itof_model must be phasor or samples")
+    try:
+        frequencies = [float(value) for value in config.sensors.itof_frequencies_mhz]
+    except ValueError as exc:
+        raise ConfigError("itof_frequencies_mhz must be numbers") from exc
+    if not 1 <= len(frequencies) <= 2 or any(not 1.0 <= value <= 300.0 for value in frequencies):
+        raise ConfigError("itof_frequencies_mhz needs one or two frequencies in [1,300] MHz")
+    if config.sensors.itof_model == "samples" and frequencies != [20.0]:
+        raise ConfigError("itof_model samples is VisionSIM at 20 MHz: set itof_frequencies_mhz [20]")
+    if not 2 <= config.sensors.itof_max_depth <= 8:
+        raise ConfigError("itof_max_depth must be in [2,8]")
+    if not 1 <= config.sensors.itof_spp <= 1024:
+        raise ConfigError("itof_spp must be in [1,1024]")
     if config.sensors.max_depth not in (-1, 0) and not 1 <= config.sensors.max_depth <= 64:
         raise ConfigError("sensors.max_depth must be 0 (legacy), -1 (unbounded) or in [1,64]")
     if not 0 <= config.sensors.itof_subpixels <= 16:
@@ -375,6 +424,18 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
         raise ConfigError("sensors.analyzer_gain is its own polarization camera; set sensors.polarization_sensor=ideal")
     if config.sensors.room_material not in ("pplastic", "diffuse"):
         raise ConfigError("sensors.room_material must be pplastic or diffuse")
+    if config.sensors.approximate_render not in ("matched", "cheap"):
+        raise ConfigError("sensors.approximate_render must be matched or cheap")
+    if config.sensors.imu_model not in ("bmi088", "visionsim"):
+        raise ConfigError("sensors.imu_model must be bmi088 or visionsim")
+    if config.sensors.arm_material not in ("pplastic", "diffuse"):
+        raise ConfigError("sensors.arm_material must be pplastic or diffuse")
+    if config.sensors.camera_pixels not in ("sensor", "film"):
+        raise ConfigError("sensors.camera_pixels must be sensor or film")
+    if not 0.0 <= float(config.sensors.rgb_exposure_ms) <= 50.0:
+        raise ConfigError("sensors.rgb_exposure_ms must be in [0,50]")
+    if not 2 <= config.sensors.rgb_exposure_subframes <= 16:
+        raise ConfigError("sensors.rgb_exposure_subframes must be in [2,16]")
     if config.task.development_starts and config.sensors.challenge not in CELLS:
         raise ConfigError("development starts require a raised study cell")
     if config.sensors.challenge in CELLS and (

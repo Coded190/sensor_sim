@@ -157,16 +157,25 @@ def event_records(frames: list[np.ndarray], times: list[float], generate) -> np.
     return np.concatenate(rows, axis=0)
 
 
-def approximate_events(reference: np.ndarray | None, frame: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def approximate_events(
+    reference: np.ndarray | None, frame: np.ndarray, response: str = "linlog", subframes=()
+) -> tuple[np.ndarray, np.ndarray]:
     """Ideal event camera: ON and OFF counts per pixel (not an event list), and the next reference.
 
-    Without a ``reference`` this is the first frame: it sets the reference and fires nothing.
+    ``subframes`` are the frames between the last snapshot and ``frame``, oldest first. Each one moves the
+    reference, so an edge that passes and leaves fires both ways, as the physical stack sees it. Without a
+    ``reference`` this is the first frame: it sets the reference and fires nothing.
     """
     from sensor_sim.sensors.methods import event_log_level, ideal_event_counts
 
     if reference is None:
-        reference = event_log_level(frame)
-    positive, negative, reference = ideal_event_counts(reference, frame)
+        reference = event_log_level(frame, response)
+    positive = np.zeros(np.shape(frame), dtype=np.float64)
+    negative = np.zeros(np.shape(frame), dtype=np.float64)
+    for image in (*subframes, frame):
+        on, off, reference = ideal_event_counts(reference, image, response=response)
+        positive += on
+        negative += off
     return np.stack([positive, negative], axis=0), reference
 
 
@@ -221,14 +230,14 @@ def _visionsim():
         sys.path.insert(0, root)
 
 
-def visionsim_imu(poses: np.ndarray, dt: float):
-    """VisionSIM inertial readings, including gravity, from the live pose history."""
+def visionsim_imu(poses: np.ndarray, dt: float, rng: np.random.Generator | None = None):
+    """VisionSIM inertial readings, including gravity, from the live pose history. ``rng`` seeds the noise."""
     _visionsim()
     from visionsim.emulate.imu import emulate_imu
 
     from sensor_sim.sensors.methods import imu_settings
 
-    return emulate_imu(poses, dt=dt, **imu_settings())
+    return emulate_imu(poses, dt=dt, **imu_settings(), rng=rng)
 
 
 def visionsim_events(frames: list[np.ndarray], times: list[float]) -> np.ndarray:

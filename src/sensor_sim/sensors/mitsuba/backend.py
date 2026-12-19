@@ -215,6 +215,39 @@ def apply_room_material(scene: dict, material: str) -> int:
     return changed
 
 
+ARM_MATERIALS = ("pplastic", "diffuse")
+
+
+def apply_arm_material(scene: dict, material: str) -> int:
+    """Make the arm's painted links ``ROOM_PLASTIC`` (``pplastic``, default since 2026-12-18) or keep them matte.
+
+    Paint is a dielectric binder over pigment, so its specular reflection polarizes (Fresnel) like the room's
+    painted surfaces; no measurement of the Panda's finish was found, so the room's assumed roughness and index
+    apply. The link colours stay the diffuse reflectance. Returns the number of link meshes changed.
+    """
+    if material not in ARM_MATERIALS:
+        raise MitsubaStepError(f"reason=unknown_arm_material material={material}")
+    if material == "diffuse":
+        return 0
+    changed = 0
+    for group in {record.group for record in _VISUALS.get(id(scene), [])}:
+        mesh = scene[group]["mesh"]
+        if _innermost(mesh.get("bsdf")).get("type") == "diffuse":
+            mesh["bsdf"] = override_bsdf(mesh["bsdf"], ROOM_PLASTIC)
+            changed += 1
+    LOGGER.info(f"event=arm_material material={material} meshes={changed}")
+    return changed
+
+
+def arm_bsdf_counts(scene: dict) -> dict[str, int]:
+    """Innermost BSDF type of every arm link mesh, for the readback."""
+    counts: dict[str, int] = {}
+    for group in {record.group for record in _VISUALS.get(id(scene), [])}:
+        kind = str(_innermost(scene[group]["mesh"].get("bsdf")).get("type", "none"))
+        counts[kind] = counts.get(kind, 0) + 1
+    return counts
+
+
 def room_bsdf_counts(scene: dict) -> dict[str, int]:
     """Innermost BSDF type of every room mesh, for the readback. The arm's painted links are not room surfaces."""
     counts: dict[str, int] = {}
@@ -303,6 +336,7 @@ def load_kitchen_scene(
     *,
     room_colors: bool = False,
     room_material: str = "pplastic",
+    arm_material: str = "pplastic",
 ) -> dict:
     """Build the kitchen dict once and add the arm meshes, the room lighting (``lighting.json``), and the T."""
     import mitsuba as mi
@@ -326,6 +360,7 @@ def load_kitchen_scene(
     materials = scene_materials(bundle)
     apply_material_overrides(scene, materials["shapes"], room_face_normals=materials["room_face_normals"])
     ensure_dynamic(scene, link_names, model=load_urdf(PANDA_URDF), urdf_path=PANDA_URDF)
+    apply_arm_material(scene, arm_material)
     lighting = load_lighting(bundle.parent, room_colors)
     if lighting is None:
         add_ceiling_panel(scene)
@@ -823,12 +858,15 @@ def denoise_rgb(loaded, rgb: np.ndarray, albedo: np.ndarray, normals: np.ndarray
 
 
 @_using_scene_variant
-def render_rgb_products(scene: dict, spp: int, seed: int, *, denoise_intensity: bool = False) -> dict:
+def render_rgb_products(
+    scene: dict, spp: int, seed: int, *, denoise_intensity: bool = False, denoise_color: bool = False
+) -> dict:
     """RGB, lens distance, albedo, and (when the AOV is on) world shading normals from the path-traced wrist scene.
 
     ``intensity`` is Rec. 709 luminance. ``denoise_intensity`` takes it from a denoised copy of
     the film, for the event cameras: when the view moves, the render noise of two 32 spp frames
-    fires as many events as the motion. ``rgb`` is never denoised.
+    fires as many events as the motion. ``rgb`` is denoised only with ``denoise_color``, the cheap approximate
+    render tier (``sensors.approximate_render: cheap``); the luminance then comes from the denoised colour.
     """
 
     try:
@@ -863,8 +901,13 @@ def render_rgb_products(scene: dict, spp: int, seed: int, *, denoise_intensity: 
     normals = None
     if all(name in channels for name in NORMAL_NAMES):
         normals = np.stack([raw[:, :, channels[name]] for name in NORMAL_NAMES], axis=-1).astype(np.float64)
+    if denoise_color:
+        if albedo_rgb is None or normals is None:
+            raise MitsubaStepError("reason=color_denoise_guides_missing")
+        with span("optix_denoise"):
+            rgb = np.asarray(denoise_rgb(loaded, rgb, albedo_rgb, normals), dtype=np.float64)
     intensity = luminance(rgb)
-    if denoise_intensity:
+    if denoise_intensity and not denoise_color:
         if albedo_rgb is None or normals is None:
             raise MitsubaStepError("reason=event_denoise_guides_missing")
         with span("optix_denoise"):
@@ -873,7 +916,7 @@ def render_rgb_products(scene: dict, spp: int, seed: int, *, denoise_intensity: 
             intensity = luminance(denoise_rgb(loaded, gray, albedo_rgb, normals))
     LOGGER.info(
         f"event=rgb_products spp={int(spp)} seed={int(seed)} rgb={tuple(rgb.shape)} "
-        f"denoise_intensity={int(denoise_intensity)} "
+        f"denoise_intensity={int(denoise_intensity)} denoise_color={int(denoise_color)} "
         f"distance={None if distance is None else tuple(distance.shape)}",
     )
     return {
@@ -955,6 +998,177 @@ def render_itof_samples(scene: dict, factor: int, seed: int) -> dict:
         "albedo": np.asarray(albedo, dtype=np.float64),
         "normals": np.asarray(normals, dtype=np.float64),
         "factor": int(factor),
+    }
+
+
+def render_itof_phasor(
+    scene: dict,
+    *,
+    frequencies_hz: tuple[float, ...],
+    max_depth: int,
+    spp: int,
+    seed: int,
+    light_offset_m: float,
+) -> dict:
+    """Per-pixel returned power and phasors of a point illuminator beside the lens (physical iToF, C1).
+
+    Traces ``spp`` camera rays per wrist pixel, box-filtered, from the bound RGB scene's current wrist camera.
+    At every surface vertex up to ``max_depth`` (Mitsuba's convention: 2 is direct light only, 3 adds one
+    interreflection) it connects to an isotropic point light ``light_offset_m`` from the lens along the camera's
+    x axis, tests visibility, and adds ``w = throughput x BSDF x cos / r^2 x pi`` with path length ``l`` from the
+    lens to the light. ``w`` equals VisionSIM's ``albedo cos / d^2`` for a Lambertian first hit with the light at
+    the lens. The NIR reflectance is assumed equal to the mean of the RGB BSDF value. Scene lights are not used:
+    they add only the DC ambient term of the tap model. Returns ``power`` (H x W), ``real`` and ``imag``
+    (F x H x W) of ``sum w e^{i 2 pi f l / c}``, the first-hit diffuse ``albedo`` and mean first-hit ``distance_m``
+    from the lens (0 where nothing was hit).
+    """
+    from sensor_sim.sensors.mitsuba.variant import require_variant
+
+    if int(max_depth) < 2 or int(spp) < 1:
+        raise MitsubaStepError(f"reason=itof_phasor max_depth={max_depth} spp={spp}")
+    require_variant(scene_variant(scene))
+    if id(scene) not in _BOUND:
+        load_bound_scene(scene)
+    loaded, _params = _BOUND[id(scene)]
+    try:
+        out = trace_itof_phasor(
+            loaded,
+            loaded.sensors()[0],
+            frequencies_hz=frequencies_hz,
+            max_depth=max_depth,
+            spp=spp,
+            seed=seed,
+            light_offset_m=light_offset_m,
+        )
+    except MitsubaStepError:
+        raise
+    except Exception as exc:
+        text = str(exc).lower()
+        if "out of memory" in text or "outofmemory" in text:
+            raise MitsubaStepError(f"reason=mitsuba_oom detail={exc}") from exc
+        raise MitsubaStepError(f"reason=itof_phasor_failed detail={exc}") from exc
+    LOGGER.info(
+        f"event=itof_phasor film={out['power'].shape[1]}x{out['power'].shape[0]} spp={int(spp)} "
+        f"max_depth={int(max_depth)} frequencies_hz={','.join(str(int(f)) for f in frequencies_hz)}"
+    )
+    return out
+
+
+def _phasor_paths(loaded, sensor, seed, lens, light, width, height, spp, frequencies_hz, max_depth):
+    """Per-sample phasor sums of ``trace_itof_phasor``. Pure Dr.Jit, so ``dr.freeze`` can record and replay it."""
+    import drjit as dr
+    import mitsuba as mi
+
+    from sensor_sim.sensors.itof_phasor import SPEED_OF_LIGHT
+
+    count = width * height * spp
+    index = dr.arange(mi.UInt32, count)
+    rng = mi.PCG32(size=count, initstate=index, initseq=mi.UInt64(seed))
+    pixel = index // spp
+    position = mi.Vector2f(mi.Float(pixel % width), mi.Float(pixel // width)) + mi.Vector2f(
+        rng.next_float32(), rng.next_float32()
+    )
+    aperture = mi.Point2f(rng.next_float32(), rng.next_float32())
+    ray, _ = sensor.sample_ray(0.0, rng.next_float32(), position / mi.Vector2f(width, height), aperture)
+    context = mi.BSDFContext()
+    throughput = mi.Spectrum(1.0)
+    active = mi.Bool(True)
+    length = mi.Float(0.0)
+    previous = mi.Point3f(lens)
+    power = mi.Float(0.0)
+    real = [mi.Float(0.0) for _ in frequencies_hz]
+    imag = [mi.Float(0.0) for _ in frequencies_hz]
+    albedo = mi.Float(0.0)
+    first = mi.Float(0.0)
+    for depth in range(max_depth - 1):
+        si = loaded.ray_intersect(ray, active)
+        active &= si.is_valid()
+        length += dr.select(active, dr.norm(si.p - previous), 0.0)
+        previous = mi.Point3f(si.p)
+        bsdf = si.bsdf(ray)
+        if depth == 0:
+            first = dr.select(active, length, 0.0)
+            albedo = dr.select(active, dr.mean(bsdf.eval_diffuse_reflectance(si, active)), 0.0)
+        towards = light - si.p
+        squared = dr.squared_norm(towards)
+        distance = dr.sqrt(squared)
+        direction = towards / distance
+        visible = active & ~loaded.ray_test(si.spawn_ray_to(light), active)
+        value = bsdf.eval(context, si, si.to_local(direction), visible)
+        weight = dr.select(visible, dr.mean(throughput * value) * dr.pi / squared, 0.0)
+        power += weight
+        total = length + distance
+        for k, frequency in enumerate(frequencies_hz):
+            angle = (2.0 * dr.pi * float(frequency) / SPEED_OF_LIGHT) * total
+            real[k] += weight * dr.cos(angle)
+            imag[k] += weight * dr.sin(angle)
+        if depth + 2 < max_depth:
+            sample, sample_weight = bsdf.sample(
+                context, si, rng.next_float32(), mi.Point2f(rng.next_float32(), rng.next_float32()), active
+            )
+            throughput *= sample_weight
+            active &= dr.any(dr.mean(sample_weight) > 0.0)
+            ray = si.spawn_ray(si.to_world(sample.wo))
+    return power, real, imag, albedo, first
+
+
+_FROZEN_PHASOR: dict = {}
+"""``dr.freeze`` of ``_phasor_paths``, made once. Tracing the scene's BSDF calls cost 0.8 s per snapshot on kitchen1
+even with every kernel cached (2026-12-18); the frozen function replays the recording instead."""
+
+
+def trace_itof_phasor(loaded, sensor, *, frequencies_hz, max_depth, spp, seed, light_offset_m) -> dict:
+    """The tracer of ``render_itof_phasor`` on a loaded ``mi.Scene`` and sensor (``cuda_ad_rgb``)."""
+    import drjit as dr
+    import mitsuba as mi
+
+    size = sensor.film().crop_size()
+    width, height = int(size[0]), int(size[1])
+    to_world = sensor.world_transform()
+    lens = mi.Point3f(to_world @ mi.Point3f(0.0, 0.0, 0.0))
+    side = dr.normalize(to_world @ mi.Vector3f(1.0, 0.0, 0.0))
+    forward = dr.normalize(to_world @ mi.Vector3f(0.0, 0.0, 1.0))
+    # The emitter sits on the camera's front face, NEAR_CLIP_M ahead of the lens: the wrist camera's lens point lies
+    # inside the hand mesh (93 % of shadow rays to it were blocked on kitchen1, 2026-12-18), and camera rays only
+    # leave it because they start on the near-clip plane.
+    light = mi.Point3f(lens + forward * NEAR_CLIP_M + side * float(light_offset_m))
+    # Values that change every snapshot enter as opaque variables, not literals, so the recording is reused.
+    dr.make_opaque(lens, light)
+    seed_value = dr.opaque(mi.UInt32, int(seed))
+    if "function" not in _FROZEN_PHASOR:
+        _FROZEN_PHASOR["function"] = dr.freeze(_phasor_paths)
+    arguments = (
+        loaded,
+        sensor,
+        seed_value,
+        lens,
+        light,
+        width,
+        height,
+        int(spp),
+        tuple(frequencies_hz),
+        int(max_depth),
+    )
+    with span("mi.render", spp=int(spp), what="itof_phasor"):
+        try:
+            power, real, imag, albedo, first = _FROZEN_PHASOR["function"](*arguments)
+        except Exception as exc:  # a frozen function that cannot record falls back to tracing every call
+            LOGGER.info(f"event=itof_phasor_unfrozen detail={type(exc).__name__}")
+            power, real, imag, albedo, first = _phasor_paths(*arguments)
+        dr.eval(power, real, imag, albedo, first)
+
+    def per_pixel(values) -> np.ndarray:
+        return np.asarray(values, dtype=np.float64).reshape(height, width, int(spp)).mean(axis=-1)
+
+    hits = np.asarray(first, dtype=np.float64).reshape(height, width, int(spp))
+    hit_count = (hits > 0.0).sum(axis=-1)
+    return {
+        "power": per_pixel(power),
+        "real": np.stack([per_pixel(values) for values in real]),
+        "imag": np.stack([per_pixel(values) for values in imag]),
+        "albedo": per_pixel(albedo),
+        "distance_m": np.where(hit_count > 0, hits.sum(axis=-1) / np.maximum(hit_count, 1), 0.0),
+        "frequencies_hz": tuple(float(f) for f in frequencies_hz),
     }
 
 

@@ -1,0 +1,15 @@
+diff --git a/visionsim/emulate/dvs/v2e/emulator.py b/visionsim/emulate/dvs/v2e/emulator.py
+--- a/visionsim/emulate/dvs/v2e/emulator.py
++++ b/visionsim/emulate/dvs/v2e/emulator.py
+@@ -320,7 +320,10 @@
+         inten01: npt.NDArray | None = None
+ 
+         if self.cutoff_hz > 0 or self.shot_noise_rate_hz > 0:
+-            inten01 = rescale_intensity_frame(new_frame_f64.copy())
++            # In HDR mode the frame holds ln(intensity) with ln(255) for white: the bandwidth and the
++            # shot-noise rate depend on the intensity, so undo the log before rescaling.
++            intensity = np.minimum(np.exp(new_frame_f64), 255.0) if self.log_input else new_frame_f64.copy()
++            inten01 = rescale_intensity_frame(intensity)
+ 
+         # --- Initialise IIR state on the very first frame -------------------
+         if self.lp_log_frame is None:

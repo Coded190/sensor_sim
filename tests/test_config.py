@@ -21,7 +21,20 @@ def test_shipped_configs_load():
     # The file spells out every default except the film, which stays at its historical 512 px, and the depth and
     # room material, pinned to what the comparison rendered (defaults changed 2026-12-18).
     assert experiment == replace(
-        ExperimentConfig(), sensors={"film_px": 512, "max_depth": 0, "room_material": "diffuse"}
+        ExperimentConfig(),
+        sensors={
+            "film_px": 512,
+            "max_depth": 0,
+            "room_material": "diffuse",
+            "event_subframes": 1,
+            "event_response": "linlog",
+            "itof_model": "samples",
+            "itof_frequencies_mhz": ("20",),
+            "camera_pixels": "film",
+            "rgb_exposure_ms": 0.0,
+            "imu_model": "visionsim",
+            "arm_material": "diffuse",
+        },
     )
     smoke = load_config(repo_path("configs", "smoke.yaml"))
     assert smoke.name == "smoke" and smoke.scenes == ("kitchen1",) and smoke.sensors.spp == 1

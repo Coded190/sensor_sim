@@ -45,6 +45,31 @@ IMU_ACC_BIAS_WALK = 5.5e-5
 IMU_GYRO_BIAS_WALK = 2e-5
 """rad/(s² √Hz). ASSUMED: VisionSIM's default. The flyer states bias stability below 2 °/h, not a random walk."""
 
+# Output stage (sensor method audit C4, 2026-12-18). Bosch BMI088 data sheet BST-BMI088-DS000-19, revision 1.9
+# (January 2024): tables 4 and 5, the accelerometer ACC_CONF bandwidth table and the gyroscope GYRO_BANDWIDTH
+# register. Each "typical" value below is drawn per episode as one standard deviation (ASSUMED: the data sheet
+# gives typical values, not distributions).
+IMU_ODR_HZ = 400.0
+"""Both parts at 400 Hz. Every 50 ms snapshot lies on the 400 Hz grid, so the policy reads the sample at it."""
+IMU_ACC_BANDWIDTH_HZ = 145.0
+"""Accelerometer -3 dB cut-off at ODR 400 Hz, normal mode (acc_bwp 0x0A)."""
+IMU_GYRO_BANDWIDTH_HZ = 47.0
+"""Gyroscope GYRO_BANDWIDTH 0x03: ODR 400 Hz, filter bandwidth 47 Hz (table 5: 0.1 °/s rms noise at 47 Hz)."""
+IMU_ACC_CROSS_AXIS = 0.005
+"""Table 4: cross-axis sensitivity 0.5 % between any two axes."""
+IMU_ACC_ALIGNMENT_DEG = 0.5
+"""Table 4: alignment error 0.5° relative to the package outline."""
+IMU_ACC_OFFSET_G = 0.020
+"""Table 4: zero-g offset 20 mg (±6 g range, 25 °C). The data sheet gives no accelerometer sensitivity tolerance."""
+IMU_GYRO_SENSITIVITY_TOLERANCE = 0.01
+"""Table 5: sensitivity tolerance ±1 % (±2000 °/s, 25 °C)."""
+IMU_GYRO_CROSS_AXIS = 0.01
+"""Table 5: cross-axis sensitivity ±1 %."""
+IMU_GYRO_OFFSET_DPS = 1.0
+"""Table 5: zero-rate offset ±1 °/s with offset cancellation off."""
+IMU_GYRO_G_SENSITIVITY_DPS_PER_G = 0.1
+"""Table 5: g-sensitivity 0.1 °/s/g (maximum), sensitivity to acceleration on all three axes."""
+
 # ---------------------------------------------------------------- Polarization camera: Sony IMX250MZR
 # Monochrome division-of-focal-plane sensor, 2448 x 2048, 3.45 µm pixels, read through its 12-bit ADC.
 POL_PART = "Sony IMX250MZR"
@@ -61,12 +86,32 @@ POL_MOSAIC_DEG = ((90.0, 45.0), (135.0, 0.0))
 this order (90, 45, 135, 0); which corner holds which angle was not verified on Sony's data sheet. The choice
 moves demosaicking artefacts by one pixel and changes no statistic."""
 
+POL_SENSOR_WIDTH_PX = 2448
+"""IMX250MZR active width (LUCID Triton 5.0 MP: 2448 x 2048 px, 3.45 um, global shutter). The policy image is a
+resize of the full frame, so each film pixel averages (2448 / film width)^2 sensor pixels, a quarter of them
+behind each analyzer (``sensors.camera_pixels: sensor``)."""
+
+# ---------------------------------------------------------------- RGB and stereo: Intel RealSense D405
+RGB_SENSOR_WIDTH_PX = 1280
+"""D405 colour stream width (Intel product page: 1280 x 720, global shutter; the ISP makes it from the left imager).
+Each film pixel averages (1280 / film width)^2 sensor pixels behind an RGGB Bayer mosaic. The film is assumed to map
+the full sensor width."""
+
 # ---------------------------------------------------------------- iToF: onsemi AF0130
 ITOF_PART = "onsemi AF0130"
 ITOF_READ_NOISE_E = 6.0
 """AF0130 data sheet (AF0130/D): read noise below 6 e- with on-chip memory (C1:4, the four-tap readout we model),
 below 3 e- from the storage gates. The upper bound is used. Full well and ADC depth are not published (ASSUMED
 in ``camera_noise.py``)."""
+
+ITOF_FREQUENCIES_HZ = (100e6, 120e6)
+"""AF0130 data sheet, dual-laser Mode 3.2 (100 + 120 MHz). The two phases unwrap over the 20 MHz common divisor,
+7.49 m, the range of the single 20 MHz mode used before 2026-12-18 (``sensors.itof_frequencies_mhz``)."""
+ITOF_LIGHT_OFFSET_M = 0.010
+"""Distance from the lens to the illuminator, along the image's horizontal axis. ASSUMED: wrist ToF modules place
+the VCSEL beside the lens; no AF0130 module geometry is public. It sets where the gripper casts iToF shadows (about
+23 % of kitchen1 pixels). The illuminator also sits NEAR_CLIP_M (10 mm) ahead of the lens, on the camera's front
+face, because the lens point lies inside the hand mesh."""
 
 # ---------------------------------------------------------------- Parts and what each one sets
 PARTS = {
@@ -91,7 +136,10 @@ PARTS = {
     "itof": {
         "part": "onsemi AF0130",
         "why": "An iToF sensor with a public data sheet that supports our 20 MHz (up to 200 MHz).",
-        "values": "Applied: read noise 6 e- (below 6 e- with on-chip memory). Full well and ADC not published: ASSUMED.",
+        "values": (
+            "Applied: read noise 6 e- (below 6 e- with on-chip memory) and the dual-frequency mode 3.2 (100 + 120 MHz). "
+            "Full well, ADC and illuminator offset not published: ASSUMED."
+        ),
     },
     "events": {
         "part": "v2e/VisionSIM DVS pixel defaults",
