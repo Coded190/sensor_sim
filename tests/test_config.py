@@ -8,6 +8,14 @@ from sensor_sim.config import ConfigError, ExperimentConfig, load_config, replac
 from sensor_sim.paths import repo_path
 
 
+def test_new_act_baseline_uses_matched_render_settings():
+    control = load_config(repo_path("configs", "experiments", "kitchen1-control.yaml"))
+    assert control.policy.type == "act"
+    for config in (ExperimentConfig(), control):
+        assert (config.sensors.film_px, config.sensors.spp) == (128, 32)
+        assert (config.eval.target_film_px, config.eval.target_spp) == (0, 0)
+
+
 def test_shipped_configs_load():
     experiment = load_config(repo_path("configs", "experiments", "place-t-sensor-comparison.yaml"))
     # The file spells out every default except the film, which stays at its historical 512 px.
@@ -22,7 +30,7 @@ RENDER_PINS = {
     "experiments/kitchen1-control.yaml": (128, 32),
     "experiments/kitchen1-directional.yaml": (256, 32),
     "experiments/kitchen1-raised.yaml": (256, 64),
-    "experiments/place-t-profile.yaml": (512, 32),
+    "experiments/place-t-profile.yaml": (256, 32),
     "experiments/place-t-sensor-comparison.yaml": (512, 32),
     "experiments/push-t-kitchen1-prelim.yaml": (256, 32),
     "experiments/push-t-kitchen1-rq1-act.yaml": (256, 32),

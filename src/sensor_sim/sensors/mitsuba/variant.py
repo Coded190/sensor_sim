@@ -29,12 +29,19 @@ CHANNEL_NAMES = (
 VARIANT = "cuda_ad_spectral_polarized"
 
 
-def require_variant() -> str:
+RGB_VARIANT = "cuda_ad_rgb"
+
+
+def require_variant(name: str = VARIANT) -> str:
     import mitsuba as mi
 
-    if VARIANT not in mi.variants():
-        raise VariantError(f"reason=variant_missing variant={VARIANT}")
-    mi.set_variant(VARIANT)
-    if mi.variant() != VARIANT:
+    if name not in mi.variants():
+        raise VariantError(f"reason=variant_missing variant={name}")
+    mi.set_variant(name)
+    if mi.variant() != name:
         raise VariantError(f"reason=variant_mismatch variant={mi.variant()}")
-    return VARIANT
+    return name
+
+
+def scene_variant(scene: dict) -> str:
+    return VARIANT if scene.get("integrator", {}).get("type") == "stokes" else RGB_VARIANT

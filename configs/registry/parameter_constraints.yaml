@@ -1,0 +1,18 @@
+# Render presets (src/sensor_sim/presets.py; `sensor-sim --preset NAME`, scripts/experiments/fidelity_replay.py).
+# Tuple order: film px, spp, stack, path depth. Depth null keeps the legacy depths (RGB unbounded, Stokes 8); a number
+# sets sensors.max_depth for every integrator. The first P4.6 pilot (visionsim4/raised) changed RGB depth only.
+schema: 1
+presets:
+  development: [128, 32, physical, null]
+  historical: [256, 64, physical, null]
+  fast: [128, 32, fast, null]
+  reference: null  # needs P5.1 convergence
+  custom: null     # explicit tuple required
+pilot:
+  development: development
+  repeat: development
+  historical: historical
+  fast: fast
+  samples: [128, 16, physical, null]
+  depth4: [128, 32, physical, 4]
+  depth8: [128, 32, physical, 8]

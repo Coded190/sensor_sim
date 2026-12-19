@@ -37,22 +37,43 @@ parameters:
   kind: categorical
   units: "-"
   status: implemented_unverified
-  sensors: [rgb, stereo, polarization, itof, events]
+  sensors: [polarization]
   change_class: execution
-  description: One variant for every render in the process, including plain RGB, stereo and event frames.
+  description: Physical Stokes transport only.
   source: src/sensor_sim/sensors/mitsuba/variant.py::VARIANT
   constant: sensor_sim.sensors.mitsuba.variant:VARIANT
   default: cuda_ad_spectral_polarized
-  range: [cuda_ad_rgb, cuda_ad_mono_polarized, cuda_ad_spectral_polarized]
-  candidates: [cuda_ad_rgb, cuda_ad_spectral_polarized]
+  range: [cuda_ad_mono_polarized, cuda_ad_spectral_polarized]
+  candidates: [cuda_ad_spectral_polarized]
   runtime: code_change
   reinit_renderer: true
   backends: [mitsuba]
   cost: "Cornell box, 128 px, 32 spp, RTX 5080 (toy scene, not kitchen1): path 2.6-2.8 ms in spectral_polarized against 1.6 ms in rgb, about 1.7x. Measured 2026-12-17, evidence mitsuba-capabilities.json"
   physical: Spectral transport with Mueller matrices; RGB films are its projection to RGB. Only polarization needs the polarized part
-  relevance: Rendering RGB, stereo and events in cuda_ad_rgb could cut their cost if the films stay within tolerance
+  relevance: Compare physical polarization with the fast normal-based estimate
   validation: Render the same kitchen1 states in both variants and compare films against the P2.6 tolerances
-  notes: Mitsuba sets one variant per process, so a split needs two processes or two scene loads under different variants
+  notes: Monochrome polarized transport uses one beauty channel. The experimental adapter expands it to three channels before Stokes extraction. Validate spatial errors and timing before changing the default.
+
+- id: render.rgb_variant
+  name: RGB and auxiliary film variant
+  category: method
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, itof, events, polarization]
+  change_class: measurement
+  description: RGB transport for all AOV paths including fast polarization normals. Events denoise replicated luminance.
+  source: src/sensor_sim/sensors/mitsuba/variant.py::RGB_VARIANT
+  constant: sensor_sim.sensors.mitsuba.variant:RGB_VARIANT
+  default: cuda_ad_rgb
+  range: [cuda_ad_rgb]
+  runtime: code_change
+  reinit_renderer: true
+  backends: [mitsuba]
+  cost: Avoids spectral sampling and Mueller transport
+  physical: RGB tristimulus approximation changes colour and variance
+  relevance: Appearance and event thresholds during wrist motion
+  validation: Check loaded variant and event error on a moving plane
 
 - id: render.integrator.rgb
   name: Integrator of RGB, stereo, iToF and event renders
@@ -111,7 +132,7 @@ parameters:
   kind: binary
   units: "-"
   status: implemented_unverified
-  sensors: [rgb, stereo, polarization, itof, events]
+  sensors: [polarization]
   change_class: measurement
   description: True. RGB material and light values are upsampled to spectra and the film is projected back to RGB.
   source: src/sensor_sim/sensors/mitsuba/variant.py::VARIANT
@@ -177,6 +198,30 @@ parameters:
   relevance: Candidate factor A3; differs from the polarization render's depth 8
   validation: Sweep on kitchen1 states, error against a high-spp unbounded reference
   references: ["Mitsuba 3 path integrator documentation; third_party/mitsuba3/src/render/integrator.cpp max_depth default -1"]
+
+- id: render.max_depth
+  name: Path depth of every Mitsuba integrator
+  category: light_transport
+  kind: integer
+  units: path vertices (0 legacy, -1 unbounded)
+  status: verified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: execution
+  description: One control for the Stokes path tracer and the three RGB-family path tracers. 0 keeps the legacy depths (render.max_depth.rgb unbounded, render.max_depth.polarization 8). Read back from every loaded integrator by sensors/mitsuba/readback.py.
+  source: src/sensor_sim/sensors/mitsuba/wrist.py::path_tracers
+  default: 0
+  config_path: sensors.max_depth
+  range: [-1, 64]
+  candidates: [1, 2, 4, 8, 16, -1]
+  runtime: per_run
+  reinit_renderer: true
+  backends: [mitsuba]
+  depends_on: [render.max_depth.rgb, render.max_depth.polarization]
+  physical: Depth 2 is direct light only; larger depths add interreflection, glass transmission and multi-bounce polarization
+  validation: Readback of every loaded integrator and an image change against legacy depth on kitchen1 replay states (tests/test_render_controls.py)
+  evidence: ["tests/test_render_controls.py (7 GPU cases passed 2026-12-17)", "$SENSOR_SIM_RESULTS_DIR/visionsim-rl-fidelity/experiment/phase4/readback.json: depth 2 read back in Stokes and RGB, RGB MAE 0.035, polarization MAE 5.7e-4 against legacy; depth -1 against Stokes 8 polarization MAE 2.4e-15"]
+  verified: 2026-12-17
+  notes: Replaces the RGB-only depth mutation of the first P4.6 pilot (depth4 and depth8 there changed RGB only).
 
 - id: render.max_depth.polarization
   name: Maximum path depth of the Stokes render
@@ -335,7 +380,7 @@ parameters:
   physical: Monte Carlo noise; not a physical sensor property
   relevance: Factor A1; cheapest fidelity control
   validation: Render sweep against high-spp references; 128/32 optical acceptance
-  evidence: /mnt/hologram/projects/sensor-sim/results/push-t-kitchen1-rq1-act/experiment/plans/2026-12-17-control/render-128/readme.md (256/256 reset views passed at 128/32; two of eight push views weak)
+  evidence: $SENSOR_SIM_RESULTS_DIR/push-t-kitchen1-rq1-act/experiment/plans/2026-12-17-control/render-128/readme.md (256/256 reset views passed at 128/32; two of eight push views weak)
   verified: 2026-12-17
   notes: eval.target_spp overrides it for an evaluation without changing the checkpoint source
 
@@ -360,7 +405,7 @@ parameters:
   physical: Supersampling factor per policy pixel (film_px / 128)^2 times spp
   relevance: Factor A2
   validation: Render sweep; 128/32 optical acceptance
-  evidence: /mnt/hologram/projects/sensor-sim/results/push-t-kitchen1-rq1-act/experiment/plans/2026-12-17-control/render-128/readme.md
+  evidence: $SENSOR_SIM_RESULTS_DIR/push-t-kitchen1-rq1-act/experiment/plans/2026-12-17-control/render-128/readme.md
   verified: 2026-12-17
   notes: Must be a multiple of 128 (eval.target_film_px check). Historical configs pin 256 or 512 (tests/test_config.py RENDER_PINS)
 
@@ -496,7 +541,7 @@ parameters:
   kind: categorical
   units: "-"
   status: implemented_unverified
-  sensors: [rgb, stereo, polarization, itof, events]
+  sensors: [polarization]
   change_class: execution
   description: Spectral variant default (several wavelengths per path sample, visible range). Not configurable.
   source: src/sensor_sim/sensors/mitsuba/variant.py::VARIANT
@@ -612,6 +657,7 @@ parameters:
   description: Half diffuse orange, half smooth copper in the nominal scene. Challenges and raised cells replace it.
   source: src/sensor_sim/sensors/mitsuba/backend.py::TEE_BSDF
   default: TEE_BSDF
+  notes: scripts/experiments/visible_t.py::LOOKS selects one of eight visible colors and finishes per episode for the ACT study. Each material change rebuilds the bound scenes.
   runtime: rebuild
   rebuild_scene: true
   depends_on: [scene.challenge]

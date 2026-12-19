@@ -12,9 +12,9 @@ verified:
   time.stack: [physical, fast]
 
 pending:
-  render.max_depth.rgb:
+  render.max_depth:
     values: [1, 2, 4, 8, 16]
-    blocker: Fixed in code (unbounded for RGB, 8 for Stokes). Expose one depth for both integrators, read it back from the loaded integrator, and verify on kitchen1 states (P4.2)
+    blocker: Exposed as sensors.max_depth for every integrator and read back (P4.2). Needs the P5.1 converged reference before depth errors can be quoted as fidelity
   render.denoise.rgb:
     values: [false, true]
     blocker: RGB and stereo are never denoised. Add a switch around the existing guided OptixDenoiser and validate films against tolerances

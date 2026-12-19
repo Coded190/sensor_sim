@@ -755,7 +755,7 @@ def write_index(out: Path, sensors: dict, cells: list[dict], runs: dict[str, Pat
         title = html.escape(name)
         parts.append(f"<h2>Sensors: {title}</h2><img src='{name}.png' alt='sensor images of {title}'><br>")
         parts.append(f"<img src='{name}-imu.png' alt='IMU curves of {title}'><br>")
-        parts.append(f"<video src='{name}.mp4' controls preload=metadata width=700></video>")
+        parts.append(f"<video src='{name}.mp4' controls preload=none width=700></video>")
         head = [
             "input",
             "min per channel",
@@ -794,7 +794,7 @@ def write_index(out: Path, sensors: dict, cells: list[dict], runs: dict[str, Pat
             for video in cell["videos"]:
                 parts.append(
                     f"<div>{video['kind']}, episode {video['index']}<br>"
-                    f"<video src='{video['file']}' controls preload=metadata width=600></video>"
+                    f"<video src='{video['file']}' controls preload=none width=600></video>"
                     f"<p class=note>RGB measured again differs from the recorded RGB by {video['rgb_difference']} "
                     "of 255 levels on average.</p></div>"
                 )

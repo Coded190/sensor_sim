@@ -179,6 +179,22 @@ SENSOR_SIM_ISAAC_VENV=/path/to/your/isaacsim-venv
 - Data from workflows removed in December 2026 is packed under
   `/mnt/hologram/projects/sensor-sim/legacy/pre-refactor-2026-12/` (see its README).
 
+### Updating a grid on Speckle
+
+Check the run's `grid/start.sh` before restarting. The one-seed launcher used
+`~/sensor_sim_grid` for the grid and `~/sensor_sim/third_party/visionsim` for
+`SENSOR_SIM_VISIONSIM`. If you reuse that split, update both checkouts to the
+same revision while the grid is stopped. The event emulator changed in `87d5f90`.
+
+`--same-as` checks the committed files in the grid checkout. It cannot detect
+an older external VisionSIM. Compare the emulator files before launching.
+From the grid checkout, this command should produce no output.
+
+```bash
+cmp third_party/visionsim/visionsim/emulate/dvs/v2e/emulator.py \
+    ~/sensor_sim/third_party/visionsim/visionsim/emulate/dvs/v2e/emulator.py
+```
+
 ## Troubleshooting
 
 | Message | Cause |

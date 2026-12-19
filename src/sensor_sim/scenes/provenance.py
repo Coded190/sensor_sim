@@ -48,6 +48,7 @@ def scene_provenance(config: ExperimentConfig, scene: str) -> dict:
         "methods.py",
         "policy_inputs.py",
         "mitsuba/backend.py",
+        "mitsuba/variant.py",
         "mitsuba/wrist.py",
     )
 

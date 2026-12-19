@@ -68,6 +68,7 @@ class MitsubaWrist:
         film_px: int | None = None,
         challenge: str = "",
         room_colors: bool = False,
+        max_depth: int = 0,
     ) -> None:
         from sensor_sim.scenes.bundle import bundle_dir, write_triangle_ply
         from sensor_sim.scenes.challenges import (
@@ -163,6 +164,14 @@ class MitsubaWrist:
         self.rgb_scene["integrator"] = rgb_integrator(reuse, normals=True)
         self.rgb_scene_fast["integrator"] = rgb_integrator(reuse, normals=True)
         self.rgb_scene_right["integrator"] = rgb_integrator(reuse)
+        self.max_depth = int(max_depth)
+        if self.max_depth:
+            # One depth for every path tracer, however deep the Stokes and AOV wrappers nest it.
+            for render_scene in (self.scene, self.rgb_scene, self.rgb_scene_right, self.rgb_scene_fast):
+                tracers = list(path_tracers(render_scene["integrator"]))
+                if len(tracers) != 1:
+                    raise ValueError(f"reason=path_depth_target tracers={len(tracers)}")
+                tracers[0]["max_depth"] = self.max_depth
         if self.stereo_policy_res:
             self._policy_res_film(self.rgb_scene)
             self._policy_res_film(self.rgb_scene_right)
@@ -311,6 +320,15 @@ class MitsubaWrist:
         return products
 
 
+def path_tracers(integrator: dict):
+    """Every ``path`` integrator dict inside a nested integrator dict."""
+    if integrator.get("type") == "path":
+        yield integrator
+    for value in integrator.values():
+        if isinstance(value, dict):
+            yield from path_tracers(value)
+
+
 def build_session(scene: str, *, spp: int, sensors, seed: int = 0, frames_dir: Path | None = None):
     """A ``SensorSession`` that renders with ``MitsubaWrist``. ``sensors`` is a ``SensorConfig``."""
     from sensor_sim.scenes.bundle import require_bundle
@@ -330,6 +348,7 @@ def build_session(scene: str, *, spp: int, sensors, seed: int = 0, frames_dir: P
         film_px=sensors.film_px,
         challenge=sensors.challenge,
         room_colors=sensors.room_colors,
+        max_depth=sensors.max_depth,
     )
     wrist.save_stokes = sensors.save_stokes
     wrist.analyzer_gain = sensors.analyzer_gain

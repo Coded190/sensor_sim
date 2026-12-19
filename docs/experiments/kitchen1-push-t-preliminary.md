@@ -119,7 +119,7 @@ The main grid alone cannot answer RQ1 and RQ2: it has one training seed, every s
 
 | Study | Question | What runs | New trainings | New evals |
 |---|---|---|---|---|
-| `cross` | RQ2: does a policy trained on fast sensors work on physical ones? | ACT checkpoints on the other sensor version, against the policy trained on that version | 0 | 16 |
+| `cross` | Supplementary transfer: how well do policies tolerate a switch in sensor version? | ACT checkpoints on the other sensor version, against the policy trained on that version | 0 | 16 |
 | `drop` | RQ1: redundancy and sensor loss | ACT `all`, with and without modality dropout (0.3, RGB included), with each sensor missing in turn | 2 | 26 |
 | `samples` | RQ1: sample efficiency | ACT on 10 and 20 demos for `s0_rgb`, `stereo`, `itof`, `all`; 50 demos come from the grid. Same number of steps | 16 | 16 |
 | `seeds` | Is a gain larger than the training noise? | ACT, all 16 cells, training seeds 1 and 2 | 32 | 32 |
@@ -172,7 +172,11 @@ Without options the script runs both shares on one machine.
 
 ### Final check: look at the data and the policies
 
-Run this after both grids finish. RUN1 and RUN2 are the two run folders.
+Run this after both grids finish. Set RUN1 and RUN2 to the original run folders with demos and traces.
+
+For `grid-one-seed` (layout 4), run the command from a separate checkout of `e6cdb46` with its own environment. The demo views use saved observations. For policy videos, `verify_run.py` recomputes non-RGB sensors with the code it imports and does not check the layout. Layout 5 would show corrected iToF and event images that the policies never saw.
+
+Physical events draw fresh noise. Share 2's grid fingerprint matches `d8563c1`. The verification checkout at `e6cdb46` already includes the quiet-frame fix in `87d5f90`. Use the saved demo observations to inspect the original [dim-light event dropouts](../sensors.md#open-issues-not-changed).
 
 ```
 uv run python scripts/experiments/verify_run.py --run fourier=$RUN1 --run rtx5080=$RUN2 --out outputs/verification
@@ -196,7 +200,7 @@ Open `outputs/verification/index.html`. It shows:
 `push_t_figures.py` draws the result charts (PNG and SVG) and writes `results.csv`, one row per eval. RUN is a folder with the evals and traces of both machines. The check page must exist first.
 
 ```
-uv run python scripts/experiments/push_t_figures.py --run $RUN --checks outputs/verification --out outputs/report-push-t-kitchen1
+uv run python scripts/experiments/push_t_figures.py --run $RUN --checks outputs/verification --out outputs/push-t-kitchen1-draft
 ```
 
 ## What a run records, and where to look
@@ -339,11 +343,20 @@ The `s0_rgb` physical checkpoint of seed 0 got 17 of 30 on one machine and 16 on
 
 ### RQ2: does measurement fidelity become performance?
 
+The RQ2 comparison trains and evaluates ACT separately within each sensor
+version. A controlled follow-up pairs demonstrations, starts and training seeds
+and matches samples per pixel across sensor versions.
+
 - **In the normal room, no overall effect was found.** Physical minus fast, over all 8 ACT conditions: −2.8 ± 5.7 points of success and −2.6 ± 7.8 of coverage over three seeds. One seed each of Diffusion (+0.2 ± 3.8 coverage) and SmolVLA (+1.5 ± 3.1) agrees. An effect smaller than about 6 to 8 points would not have been seen.
 - **One exception: `all`.** ACT did worse with physical than with fast sensors in all three seeds (67 against 75 of 90).
 - **Lead: fidelity matters in dim light.** Physical sensors score 8.9 ± 6.2 points of coverage below fast ones, and 9.6 without the two cells with the emulator fault. In camouflage the difference is +0.2 ± 2.7. So a study on fast sensors alone would be too optimistic in the dark.
-- **Lead: fast and physical sensors are not interchangeable.** A policy trained on one and tested on the other loses most of its success with `all`, `itof`, `stokes` and `events`: `all` falls to 9 (fast to physical) and 0 (physical to fast). RGB alone transfers (16 and 19). So equal scores do not mean equal measurements, and a policy for real sensors should be trained on physical ones.
 - **Lower action error goes with higher success, loosely.** Over the 48 ACT cells, the rank correlation of held-out action error and successes is −0.43.
+
+### Supplementary cross-version transfer
+
+Switching the sensor version at evaluation reduced success most with `all`,
+`itof`, `stokes` and `events`. The `all` condition scored 9 for fast to
+physical and 0 for physical to fast. RGB alone scored 16 and 19, respectively.
 
 ### Limits
 

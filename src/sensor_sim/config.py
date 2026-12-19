@@ -57,6 +57,9 @@ class SensorConfig:
     # Film width and height of every wrist camera (fast and physical). The
     # policy reads 128 x 128; an integer multiple is box-averaged down to it.
     film_px: int = 128
+    # Path depth of every Mitsuba integrator (RGB family and Stokes). 0 keeps the legacy depths, unbounded RGB
+    # and 8 for Stokes; -1 is unbounded. Read back from the loaded integrators (sensors/mitsuba/readback.py).
+    max_depth: int = 0
     save_stokes: bool = True
     event_subframes: int = 1
     indirect_itof: bool = False
@@ -334,6 +337,8 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
 
     if not 1 <= config.sensors.event_subframes <= 256:
         raise ConfigError("event_subframes must be in [1,256]")
+    if config.sensors.max_depth not in (-1, 0) and not 1 <= config.sensors.max_depth <= 64:
+        raise ConfigError("sensors.max_depth must be 0 (legacy), -1 (unbounded) or in [1,64]")
     if config.sensors.analyzer_gain < 0:
         raise ConfigError("negative analyzer gain")
     if config.task.development_starts and config.sensors.challenge not in CELLS:

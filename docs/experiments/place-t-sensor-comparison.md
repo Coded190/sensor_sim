@@ -4,11 +4,27 @@ Config: [`configs/experiments/place-t-sensor-comparison.yaml`](../../configs/exp
 
 ## Question
 
-Does a policy that reads physically rendered sensors (full Stokes polarization,
-a rendered stereo pair, iToF correlation taps, emulated events and IMU) control
-the robot better than one that reads cheap approximations of the same sensors,
-and which sensors help over RGB alone? And can the physical sensors be produced
-within the control loop's time budget?
+- **RQ1.** Which added measurements improve task success over wrist RGB alone?
+- **RQ2.** Which version of each sensor produces better task performance? Train
+  and evaluate one ACT policy on the fast version and another on the physical
+  version. Pair expert trajectories, evaluation starts and training seeds.
+  Hold the scene, input condition and ACT recipe fixed. Match render samples
+  per pixel to isolate the sensor model, and report success and goal coverage
+  by sensor and training seed.
+
+The cross-version checkpoint study measures transfer. The timing study measures
+whether the sensor stack fits within the control loop's time budget.
+
+## Kitchen1 camouflage controls
+
+The original `camouflage` condition gives the matte T the counter's diffuse
+color. It is the geometry and low-color-contrast control. For the polarization
+pilot, replay the same T, wrist poses and matte counter with a second T that
+uses the same diffuse color in the renderer's polarizing plastic material.
+Compare local RGB contrast and degree of linear polarization (DoLP) inside
+the visible T and in a nearby ring. Use the paired replay to check that the
+polarization cue survives at task viewpoints before interpreting ACT scores.
+The current simulator models polarization without sensor noise.
 
 ## Task
 

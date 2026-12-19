@@ -241,3 +241,25 @@ def test_rgb_integrator_replays_the_inner_path_tracer():
     assert reused["reuse_graph"] and reused["integrator"]["reuse_graph"]
     plain = rgb_integrator(False)
     assert "reuse_graph" not in plain and "reuse_graph" not in plain["integrator"]
+
+
+def test_gpu_chart_drops_stages_after_the_last_recorded_kernel(tmp_path):
+    pytest.importorskip("matplotlib")
+    from sensor_sim.eval.profile_report import chart_gpu_timeline
+
+    stage = "control_step/sense/physical/rgb"
+    ms = 1_000_000
+    (tmp_path / "stats_nvtx_pushpop_trace.csv").write_text(
+        "Start (ns),End (ns),Name\n"
+        f"0,{100 * ms},:control_step/sense\n"
+        f"0,{100 * ms},:{stage}/render\n"
+        f"{2 * ms},{99 * ms},:{stage}/render/mi.render\n"  # nested: counted once
+        f"{500 * ms},{600 * ms},:{stage}\n",  # the trace had already stopped
+        encoding="utf-8",
+    )
+    (tmp_path / "stats_cuda_gpu_trace.csv").write_text(
+        f"Start (ns),Duration (ns),Name\n{5 * ms},{90 * ms},render\n{110 * ms},{ms},other\n", encoding="utf-8"
+    )
+    _path, summary = chart_gpu_timeline(tmp_path, tmp_path)
+    assert summary["sense/physical/rgb"]["wall_s"] == pytest.approx(0.1)
+    assert summary["sense/physical/rgb"]["gpu_utilization"] == pytest.approx(0.9)

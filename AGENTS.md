@@ -43,3 +43,7 @@ Settings of one machine go in `.env` (template `.env.example`), never in code, c
 Keep generated output, datasets, local review files, tools, and Blender files out of git. Check `git status` before committing. Use one imperative sentence ending with a period for each commit message. State why the change exists.
 
 Write short, concrete sentences. Give values with units. Identify what was measured and what was assumed.
+
+## VisionSim-RL meeting follow-up
+
+For work related to the December 17 experiment, read and update [meeting answers](docs/experiments/2026-12-17-visionsim-rl/meeting-answers.md) and its linked progress log when a finding, test or decision changes. Keep the original specification intact.

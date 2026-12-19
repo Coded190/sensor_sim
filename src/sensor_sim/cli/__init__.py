@@ -15,7 +15,8 @@
 
 Every command reads an experiment config (``--config``, default
 ``configs/experiments/place-t-sensor-comparison.yaml``) and accepts
-``--set key=value`` overrides. Commands that write create or reuse a run
+``--set key=value`` overrides and ``--preset NAME`` (film, spp, stack and path depth
+from ``configs/registry/parameter_constraints.yaml``; a ``--set`` of the same key is refused). Commands that write create or reuse a run
 directory under ``SENSOR_SIM_OUTPUT_DIR`` (default ``outputs/``).
 """
 
@@ -42,6 +43,11 @@ def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--config", type=Path, help="experiment YAML (default: place-t-sensor-comparison.yaml)")
     common.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE")
+    common.add_argument(
+        "--preset",
+        help="render preset from configs/registry/parameter_constraints.yaml: development (128/32), historical (256/64) "
+        "or fast; reference and custom are refused",
+    )
     common.add_argument("--scenes", help="comma-separated rooms; overrides scenes in the config")
     common.add_argument("--backend", help="overrides sim.type in the config")
     common.add_argument("--seed", type=int, help="overrides seed in the config")
@@ -129,10 +135,20 @@ def _scene_setup(args, config) -> int:
 
 
 def _config(args):
-    from sensor_sim.config import load_config, replace
+    from sensor_sim.config import ConfigError, load_config, replace
 
     path = args.config if args.config is not None else (DEFAULT_CONFIG if DEFAULT_CONFIG.is_file() else None)
     config = load_config(path, args.overrides)
+    if args.preset:
+        from sensor_sim.presets import apply
+
+        if getattr(args, "version", None):
+            raise ConfigError(f"--preset {args.preset} sets the sensor stack; drop --version")
+        config = apply(config, args.preset, args.overrides)
+        if args.command == "collect":
+            if any(o.partition("=")[0].strip() in ("collect.versions", "collect") for o in args.overrides):
+                raise ConfigError("--preset conflicts with explicit collection versions")
+            config = replace(config, collect={"versions": (config.policy.version,)})
     if args.scenes:
         config = replace(config, scenes=tuple(part for part in args.scenes.split(",") if part))
     if args.backend:

@@ -1278,6 +1278,6 @@ parameters:
   range: [physical, fast]
   candidates: [physical, fast]
   runtime: per_run
-  evidence: /mnt/hologram/projects/sensor-sim/results/push-t-kitchen1-rq1-act/experiment/plans/2026-12-17-control/rq2-results.json (controlled RQ2, 18/18 jobs, physical and fast at matched spp)
+  evidence: $SENSOR_SIM_RESULTS_DIR/push-t-kitchen1-rq1-act/experiment/plans/2026-12-17-control/rq2-results.json (controlled RQ2, 18/18 jobs, physical and fast at matched spp)
   verified: 2026-12-17
   validation: Paired fast and physical films share snapshot_id and wrist view (require_same_view)

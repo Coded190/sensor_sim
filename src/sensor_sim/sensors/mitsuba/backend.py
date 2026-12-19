@@ -10,6 +10,7 @@ RGB and S0 only."""
 from __future__ import annotations
 
 import json
+import threading
 from functools import lru_cache
 from pathlib import Path
 
@@ -18,7 +19,7 @@ import numpy as np
 from sensor_sim.scenes.artifacts import plate_tilt
 from sensor_sim.sensors.camera_noise import luminance
 from sensor_sim.sensors.mitsuba.scene_dict import sanitize_id as _sanitize
-from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES, VARIANT
+from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES, VARIANT, scene_variant
 from sensor_sim.utils.events import LOGGER
 from sensor_sim.utils.profiler import span
 
@@ -35,6 +36,7 @@ NEAR_CLIP_M = 0.01
 CUBE_HALF_M = 0.02
 
 
+_VARIANT_LOCK = threading.RLock()
 _BOUND: dict[int, tuple] = {}
 
 
@@ -253,6 +255,19 @@ def load_kitchen_scene(bundle: Path, geometry_dir: Path, link_names: list[str], 
     return scene
 
 
+def _using_scene_variant(fn):
+    """Keep variant selection and use atomic across stereo and stream threads."""
+    from functools import wraps
+
+    @wraps(fn)
+    def call(scene, *args, **kwargs):
+        with _VARIANT_LOCK:
+            return fn(scene, *args, **kwargs)
+
+    return call
+
+
+@_using_scene_variant
 def ensure_dynamic(scene: dict, link_names: list[str], model=None, urdf_path=None) -> None:
     """Add the T cubes, and the arm visuals when ``model`` is given.
 
@@ -260,9 +275,10 @@ def ensure_dynamic(scene: dict, link_names: list[str], model=None, urdf_path=Non
     is the small fixture and the instance-pose test. The kitchen loader passes
     the URDF model, and those cubes are not installed.
     """
+
     from sensor_sim.sensors.mitsuba.variant import require_variant
 
-    require_variant()
+    require_variant(scene_variant(scene))
     # Copper conductor. Aluminum was polarized but gray. Red plastic is
     # colored but its diffuse lobe does not polarize.
     copper = {"type": "conductor", "material": "Cu"}
@@ -276,14 +292,12 @@ def ensure_dynamic(scene: dict, link_names: list[str], model=None, urdf_path=Non
     _install_instance(scene, "dyn_t_bar", copper)
 
 
+@_using_scene_variant
 def apply_snapshot(scene: dict, snapshot: dict) -> dict:
     """Copy the arm, the T, and the wrist sensor. Static shapegroups stay put."""
     import mitsuba as mi
 
-    from sensor_sim.sensors.mitsuba.variant import require_variant
-
     try:
-        require_variant()
         if "goal_transform" in snapshot:
             if "grp_goal" not in scene:
                 if id(scene) in _BOUND:
@@ -334,13 +348,14 @@ def apply_snapshot(scene: dict, snapshot: dict) -> dict:
     return {"usd_reread": False, "ply_rewritten": False, "scene_reloaded": False}
 
 
+@_using_scene_variant
 def load_bound_scene(scene: dict):
     """``load_dict`` once. Later poses use the traversed instance parameters."""
     import mitsuba as mi
 
     from sensor_sim.sensors.mitsuba.variant import require_variant
 
-    require_variant()
+    require_variant(scene_variant(scene))
     try:
         with span("mi.load_dict"):
             # OptiX thread reordering crashes long runs with CUDA_ERROR_ILLEGAL_ADDRESS (driver 595.99.02).
@@ -406,6 +421,7 @@ def render_wrist(scene: dict, exr_path: Path, spp: int, seed: int) -> np.ndarray
     return render_wrist_products(scene, exr_path, spp, seed)["stokes"]
 
 
+@_using_scene_variant
 def render_wrist_products(scene: dict, exr_path: Path | None, spp: int, seed: int) -> dict:
     """RGB-denoised 15-channel Stokes film plus ``depth.T`` when the AOV is enabled.
 
@@ -420,7 +436,8 @@ def render_wrist_products(scene: dict, exr_path: Path | None, spp: int, seed: in
         loaded, _params = _BOUND[id(scene)]
         mi.set_log_level(mi.LogLevel.Info)
         with span("mi.render", spp=int(spp)):
-            raw = np.array(mi.render(loaded, spp=int(spp), seed=int(seed)))
+            # Dispatch on the loaded scene. Switching the global variant per frame reloads Python plugins.
+            raw = np.array(loaded.integrator().render(loaded, spp=int(spp), seed=int(seed)))
         names = film_channel_names(loaded)
         distance = None
         if "depth.T" in names:
@@ -520,14 +537,12 @@ def denoise_stokes_image(
     """
     import mitsuba as mi
 
-    from sensor_sim.sensors.mitsuba.variant import require_variant
-
     if image.ndim != 3 or image.shape[2] != 15:
         raise MitsubaStepError(f"reason=stokes_channel_count shape={image.shape}")
     guided = albedo is not None and normals is not None
     if guided and to_sensor is None:
         raise MitsubaStepError("reason=denoise_guides_missing_transform")
-    require_variant()
+    mi = getattr(mi, VARIANT, mi)
     height, width, _channels = image.shape
     denoiser = mi.OptixDenoiser(mi.ScalarVector2u(width, height), albedo=guided, normals=guided)
     denoised = np.array(image, dtype=np.float32, copy=True)
@@ -606,7 +621,7 @@ def _write_arm(
             if bound:
                 key = f"{record.key}.to_world"
                 if key in params:
-                    params[key] = mi.Transform4f(matrix)
+                    params[key] = getattr(mi, scene_variant(scene)).Transform4f(matrix)
             else:
                 scene[record.key]["to_world"] = mi.ScalarTransform4f(matrix)
         return
@@ -622,7 +637,7 @@ def _write_arm(
             if not bound:
                 LOGGER.info(f"event=wrist_link_hidden link={name}")
         if bound:
-            params[f"{key}.to_world"] = mi.Transform4f(matrix)
+            params[f"{key}.to_world"] = getattr(mi, scene_variant(scene)).Transform4f(matrix)
         else:
             scene[key]["to_world"] = mi.ScalarTransform4f(matrix)
 
@@ -706,6 +721,7 @@ def _guided_denoiser(width: int, height: int):
     """One denoiser per film size. Building it takes 6-55 ms and using it about 1 ms."""
     import mitsuba as mi
 
+    mi = mi.cuda_ad_rgb
     return mi.OptixDenoiser(mi.ScalarVector2u(width, height), albedo=True, normals=True)
 
 
@@ -713,6 +729,7 @@ def denoise_rgb(loaded, rgb: np.ndarray, albedo: np.ndarray, normals: np.ndarray
     """OptiX-denoised radiance, guided by the albedo and normals of the same render."""
     import mitsuba as mi
 
+    mi = mi.cuda_ad_rgb
     height, width = rgb.shape[:2]
     denoiser = _guided_denoiser(width, height)
     films = [mi.TensorXf(np.ascontiguousarray(film, dtype=np.float32)) for film in (rgb, albedo, normals)]
@@ -722,6 +739,7 @@ def denoise_rgb(loaded, rgb: np.ndarray, albedo: np.ndarray, normals: np.ndarray
     return np.maximum(restored, 0.0)
 
 
+@_using_scene_variant
 def render_rgb_products(scene: dict, spp: int, seed: int, *, denoise_intensity: bool = False) -> dict:
     """RGB, lens distance, albedo, and (when the AOV is on) world shading normals from the path-traced wrist scene.
 
@@ -729,14 +747,14 @@ def render_rgb_products(scene: dict, spp: int, seed: int, *, denoise_intensity: 
     the film, for the event cameras: when the view moves, the render noise of two 32 spp frames
     fires as many events as the motion. ``rgb`` is never denoised.
     """
-    import mitsuba as mi
 
     try:
         if id(scene) not in _BOUND:
             load_bound_scene(scene)
         loaded, _params = _BOUND[id(scene)]
         with span("mi.render", spp=int(spp)):
-            raw = np.array(mi.render(loaded, spp=int(spp), seed=int(seed)))
+            # Dispatch on the loaded scene. Switching the global variant per frame reloads Python plugins.
+            raw = np.array(loaded.integrator().render(loaded, spp=int(spp), seed=int(seed)))
         aov = [str(name) for name in loaded.integrator().aov_names()]
         channels = rgb_channel_map(int(raw.shape[-1]), aov)
         LOGGER.info(
@@ -767,7 +785,9 @@ def render_rgb_products(scene: dict, spp: int, seed: int, *, denoise_intensity: 
         if albedo_rgb is None or normals is None:
             raise MitsubaStepError("reason=event_denoise_guides_missing")
         with span("optix_denoise"):
-            intensity = luminance(denoise_rgb(loaded, rgb, albedo_rgb, normals))
+            # Events threshold scalar brightness. Give OptiX three identical luminance channels.
+            gray = np.repeat(intensity[..., None], 3, axis=-1)
+            intensity = luminance(denoise_rgb(loaded, gray, albedo_rgb, normals))
     LOGGER.info(
         f"event=rgb_products spp={int(spp)} seed={int(seed)} rgb={tuple(rgb.shape)} "
         f"denoise_intensity={int(denoise_intensity)} "
@@ -807,9 +827,9 @@ def _push_pose(scene: dict, snapshot: dict) -> None:
         return
     params = bound[1]
     if "goal_transform" in snapshot:
-        params["goal_outline.to_world"] = mi.Transform4f(snapshot["goal_transform"])
+        params["goal_outline.to_world"] = getattr(mi, scene_variant(scene)).Transform4f(snapshot["goal_transform"])
     wrist = snapshot["wrist_camera"]
-    params["sensor.to_world"] = mi.Transform4f.look_at(
+    params["sensor.to_world"] = getattr(mi, scene_variant(scene)).Transform4f.look_at(
         origin=list(wrist["origin_m"]),
         target=list(wrist["target_m"]),
         up=list(wrist["up"]),
@@ -825,9 +845,9 @@ def _push_pose(scene: dict, snapshot: dict) -> None:
     else:
         stem, bar = _t_piece_matrices(pose)
     if "dyn_t_stem.to_world" in params:
-        params["dyn_t_stem.to_world"] = mi.Transform4f(stem)
+        params["dyn_t_stem.to_world"] = getattr(mi, scene_variant(scene)).Transform4f(stem)
     if "dyn_t_bar.to_world" in params:
-        params["dyn_t_bar.to_world"] = mi.Transform4f(bar)
+        params["dyn_t_bar.to_world"] = getattr(mi, scene_variant(scene)).Transform4f(bar)
     with span("params.update"):
         params.update()
 

@@ -16,7 +16,7 @@ task:
 sensors:
   renderer: mitsuba
   spp: 32              # fast and physical renders
-  film_px: 512         # pinned: the default was 512 when these profiles ran; it is 128 since cfbd179
+  film_px: 256         # as in push-t-kitchen1-prelim.yaml; 512 until 2026-12-13
 
 policy:
   type: act            # train once per policy with --set policy.type=<act|diffusion>

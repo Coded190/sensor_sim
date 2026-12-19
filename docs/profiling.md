@@ -62,11 +62,17 @@ physical RGB the whole polarization render (Stokes, denoise, EXR write), rendere
 the centre view a second time for iToF, and rendered it twice at 1 spp for fast
 polarization and fast iToF. Their iToF taps carried no phase and their physical
 events were mostly noise. See [sensors.md](sensors.md).
-With the same snapshots and views, the new render list also made every physical
-`mi.render` 50–95 ms faster (polarization 174 → 98 ms), while Nsight showed the
-same GPU kernel time. The saving is CPU-side and its cause is not isolated: GPU
-clock idling and the event change were tested and ruled out. Compare render times
+In the spans pass, every physical `mi.render` was also 50–95 ms faster after that
+change (polarization 174 → 98 ms). Nsight does not show this: in the snapshots
+whose kernels it recorded, both versions took the same wall time (113 and 111 ms)
+and the same GPU time (110 and 109 ms). The cause is unknown. Compare render times
 only between runs of the same code.
+
+GPU utilization in reports made before 2026-12-13 is wrong. Nsight stopped
+recording kernels at about 72 s of a 96 s run, and the chart counted the later
+stages as 0 % busy. It also counted nested ranges more than once. In the recorded snapshots the GPU was busy for 97–99 % of each
+physical `mi.render`. The chart now drops stages that end after the last recorded
+kernel. Profile one policy in the `nsys` pass: the kernels of SmolVLA fill the trace.
 
 Published deployment rates are drawn as reference lines only. They are not
 pass/fail criteria, and they were measured on other hardware.
@@ -84,7 +90,7 @@ pass/fail criteria, and they were measured on other hardware.
 - ACT predicts 8 actions with one forward pass. It does not use temporal ensembling.
 - Diffusion encodes the observation once per chunk, then runs 8 denoising passes of its noise head. It is a small in-repo model, not the paper's U-Net.
 - SmolVLA (`lerobot/smolvla_base`, about 450M parameters) predicts its native 50 actions. The first 8 are executed. It sees only the wrist RGB image (the plain render) and state, so it is the RGB-only baseline. It runs in a LeRobot subprocess, and the time spent passing data over IPC is reported separately.
-- Both stacks render at 32 spp (until 2026-12-13 the fast one rendered at 1 spp), on a 512×512 film (kitchen1's wrist camera).
+- Both stacks render at 32 spp (until 2026-12-13 the fast one rendered at 1 spp), on a 256×256 film (512×512 until 2026-12-13).
 - Under Isaac, Mitsuba is the patched build with `reuse_graph`. Each spp and film size keeps its own recorded graph. `profile_summary.json` records the interpreter and whether graph reuse was active.
 
 ## Passes and tools

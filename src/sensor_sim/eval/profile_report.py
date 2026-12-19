@@ -851,6 +851,40 @@ def _col(row: dict, *needles: str) -> str | None:
     return None
 
 
+def _end(row: dict, start: str | None, duration: str | None) -> float | None:
+    try:
+        return float(row.get(start, "")) + float(row.get(duration, ""))
+    except (TypeError, ValueError):
+        return None
+
+
+def _stage_intervals(ranges: list[tuple[float, float, str]]) -> list[tuple[float, float, str]]:
+    """Merge the nested ranges of each stage, so ``render`` and the ``mi.render`` inside it count once.
+
+    A range that only holds other stages, such as ``sense``, is left out.
+    """
+    merged: list[tuple[float, float, str]] = []
+    for stage in {item[2] for item in ranges}:
+        current: tuple[float, float] | None = None
+        for start, end in sorted(item[:2] for item in ranges if item[2] == stage):
+            if current is not None and start < current[1]:
+                current = (current[0], max(current[1], end))
+                continue
+            if current is not None:
+                merged.append((*current, stage))
+            current = (start, end)
+        if current is not None:
+            merged.append((*current, stage))
+    # A parent comes before the stage it holds, also when both cover the same time.
+    merged.sort(key=lambda item: (item[0], -item[1], item[2].count("/")))
+    kept = []
+    for index, item in enumerate(merged):
+        following = merged[index + 1] if index + 1 < len(merged) else None
+        if following is None or following[0] >= item[1]:
+            kept.append(item)
+    return kept
+
+
 def chart_gpu_timeline(nsys_dir: Path, out: Path) -> tuple[Path | None, dict]:
     """GPU kernel time inside each top-level NVTX stage, plus a timeline excerpt."""
     ranges = _csv_rows(next(iter(sorted(nsys_dir.glob("stats_nvtx_pushpop_trace*.csv"))), Path("/nonexistent")))
@@ -882,15 +916,19 @@ def chart_gpu_timeline(nsys_dir: Path, out: Path) -> tuple[Path | None, dict]:
             stage = f"policy/{parts[2]}/{parts[3]}"
         else:
             stage = parts[1]
-        depth = len(parts)
-        stage_ranges.append((float(row[r_start]), float(row[r_end]), stage, depth))
-    # Keep the shallowest range that defines each stage.
-    best: dict[tuple[float, float], tuple[str, int]] = {}
-    for start, end, stage, depth in stage_ranges:
-        key = (start, end)
-        if key not in best or depth < best[key][1]:
-            best[key] = (stage, depth)
-    intervals = sorted((start, end, stage) for (start, end), (stage, _d) in best.items())
+        stage_ranges.append((float(row[r_start]), float(row[r_end]), stage))
+    intervals = _stage_intervals(stage_ranges)
+    # Nsight can stop recording kernels before the run ends. A stage after the last kernel has no GPU data,
+    # and counting it as 0 % busy once made the renders look CPU-bound, so it is dropped.
+    kernel_ends = [end for row in kernels if (end := _end(row, k_start, k_dur)) is not None]
+    if not kernel_ends:
+        return None, {}
+    total = len(intervals)
+    intervals = [item for item in intervals if item[1] <= max(kernel_ends)]
+    dropped = total - len(intervals)
+    event_line("profile_gpu_window", stages=len(intervals), dropped_after_last_kernel=dropped)
+    if not intervals:
+        return None, {}
     starts = np.asarray([item[0] for item in intervals])
     busy: dict[str, float] = defaultdict(float)
     wall: dict[str, float] = defaultdict(float)
@@ -947,7 +985,9 @@ def chart_gpu_timeline(nsys_dir: Path, out: Path) -> tuple[Path | None, dict]:
         )
     axis.set_yticks(y, stages)
     axis.set_xscale("log")
-    axis.set_xlabel("seconds summed over the nsys pass (light: wall time in stage, solid: GPU kernel time)")
+    axis.set_xlabel(
+        f"seconds summed while Nsight recorded kernels; {dropped} later stages dropped (light: wall, solid: GPU)"
+    )
     axis.set_title("Nsight Systems: GPU busy time inside each stage", loc="left")
     axis.grid(axis="y", visible=False)
     axis.set_xlim(right=axis.get_xlim()[1] * 6)

@@ -90,3 +90,17 @@ def test_duplicate_ids_are_rejected(copy):
     path.write_text(yaml.safe_dump(data, sort_keys=False))
     with pytest.raises(ValueError, match="duplicate id"):
         load_registry(copy)
+
+
+def test_meeting_inventory_does_not_promote_unverified_controls():
+    from pathlib import Path
+    from runpy import run_path
+
+    module = run_path(str(Path(__file__).resolve().parents[1] / "scripts/experiments/registry_tables.py"))
+    registry = load_registry()
+    for entry in registry.parameters.values():
+        row = module["meeting_row"](entry, registry)
+        assert row["status"] == entry["status"]
+        assert all(row[field] for field in ("cost", "physical", "relevance", "range", *registry.backends))
+        if "default" in entry and entry["default"] is not None:
+            assert entry["default"] == row["default"]
