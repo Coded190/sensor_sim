@@ -73,7 +73,7 @@ def configure_raised(wrist, challenge):
 
     if challenge not in CELLS:
         raise ValueError(challenge)
-    for scene in (wrist.scene, wrist.rgb_scene, wrist.rgb_scene_fast, wrist.rgb_scene_right):
+    for scene in (wrist.scene, wrist.rgb_scene, wrist.rgb_scene_approximate, wrist.rgb_scene_right):
         for name in list(scene):
             if name.startswith(("mesh_", "group_mesh_")) and name not in ("mesh_25", "group_mesh_25_room"):
                 del scene[name]

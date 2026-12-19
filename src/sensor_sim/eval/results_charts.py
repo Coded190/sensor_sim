@@ -11,7 +11,7 @@ from sensor_sim.training.log import LOG_NAME, read_log
 
 BLUE, ORANGE = "#257de0", "#f47230"  # a pair that stays distinct for colour-blind readers
 INK, MUTED, GRID = "#191919", "#666666", "#e6e6e6"
-VERSION_STYLE = {"physical": (BLUE, "o", -0.16), "fast": (ORANGE, "s", 0.16)}
+VERSION_STYLE = {"physical": (BLUE, "o", -0.16), "approximate": (ORANGE, "s", 0.16)}
 FRAMES_SHOWN = 8
 
 

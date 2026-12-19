@@ -38,7 +38,7 @@ def collect_episode(
     policy=None,
     expert=None,
     disturb=None,
-    versions: tuple[str, ...] = ("fast", "physical"),
+    versions: tuple[str, ...] = ("approximate", "physical"),
     sensors: tuple[str, ...] = ALL_SENSORS,
 ) -> tuple[list[dict], dict]:
     """Expert-driven rollout with requested sensor stacks measured at every step.
@@ -61,7 +61,7 @@ def collect_episode(
             images[name] = []
     for _step in range(steps):
         packet = env.packet()
-        if versions == ("fast", "physical") and sensors == ALL_SENSORS:
+        if versions == ("approximate", "physical") and sensors == ALL_SENSORS:
             pair = session.measure_pair(packet)
         else:
             pair = session.measure_pair(packet, versions=versions, sensors=sensors)
@@ -71,7 +71,7 @@ def collect_episode(
                     {"view": wrist_view(session.view_packet(packet) if isinstance(session, SensorSession) else packet)},
                 )
         if len(versions) == 2:
-            require_same_view(pair["fast"], pair["physical"])
+            require_same_view(pair["approximate"], pair["physical"])
         import time
 
         started = time.perf_counter()
@@ -95,7 +95,7 @@ def collect_episode(
         rgb_max = {}
         for stack in versions:
             observation = pair[stack]["policy"]
-            require_policy_rgb(observation["images"]["rgb"], allow_dark=stack == "fast")
+            require_policy_rgb(observation["images"]["rgb"], allow_dark=stack == "approximate")
             for name, image in observation["images"].items():
                 images[f"{stack}_{name}"].append(image)
             for name, measurement in observation.get("extra", {}).items():
@@ -137,7 +137,7 @@ def collect_episode(
                 "view_matched": 1,
                 "definitions": definitions,
                 "render_seconds": pair["render_seconds"],
-                "fast_seconds": pair["fast_seconds"],
+                "approximate_seconds": pair["approximate_seconds"],
                 "physical_seconds": pair["physical_seconds"],
                 "policy_in_clock": 0,
                 "rgb_max": rgb_max,

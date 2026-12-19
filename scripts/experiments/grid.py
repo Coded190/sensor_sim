@@ -641,7 +641,7 @@ class Grid:
     def _study_cross(self) -> None:
         for policy in self.study_policies if self.share else self.policies:
             for condition in self.conditions:
-                for version, other in (("fast", "physical"), ("physical", "fast")):
+                for version, other in (("approximate", "physical"), ("physical", "approximate")):
                     self._study_job("cross", policy, condition, version, showing=(f"eval.version={other}",))
 
     def _study_camouflage(self) -> None:
@@ -1211,7 +1211,7 @@ def main() -> int:
     parser.add_argument("--same-as", type=Path, help="fingerprint.json of the run this one must match")
     parser.add_argument("--allow-uncommitted", action="store_true", help="for tests of the driver only")
     parser.add_argument("--policies", default="act,diffusion,smolvla")
-    parser.add_argument("--versions", default="physical,fast")
+    parser.add_argument("--versions", default="physical,approximate")
     parser.add_argument("--conditions", default=None, help="default: eval.conditions from the config")
     parser.add_argument("--stages", default="collect,train,eval,report", help="job families to run")
     parser.add_argument(

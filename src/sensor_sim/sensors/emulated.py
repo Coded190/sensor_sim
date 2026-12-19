@@ -79,7 +79,37 @@ def itof_taps(depth: np.ndarray, albedo: np.ndarray, simulate, ambient_power: fl
     return taps
 
 
-def fast_depth(depth: np.ndarray) -> dict:
+def box_mean(array: np.ndarray, factor: int) -> np.ndarray:
+    """Average ``factor`` × ``factor`` blocks of the last two axes (sub-pixels into pixels)."""
+    values = np.asarray(array, dtype=np.float64)
+    if factor == 1:
+        return values
+    *lead, height, width = values.shape
+    if height % factor or width % factor:
+        raise ClosedLoopError(f"reason=subpixel_grid shape={values.shape} factor={factor}")
+    blocks = values.reshape(*lead, height // factor, factor, width // factor, factor)
+    return blocks.mean(axis=(-3, -1))
+
+
+def itof_subpixel_taps(samples: dict, wrist: dict, itof) -> np.ndarray:
+    """Taps of each wrist pixel from its sub-pixel first-hit samples (``render_itof_samples``).
+
+    Each sample is one return: VisionSIM's direct model gives its taps from its distance and its albedo
+    times the cosine to the lens (the light source sits at the lens). The taps are linear in each
+    return, so their box average is the taps of a pixel that sees all of them. At an edge the pixel
+    holds two phasors and decodes to a depth between or beyond them, as a real sensor's flying pixels do.
+    ``itof(depth, albedo)`` is the session's tap model (``visionsim_itof``).
+    """
+    from sensor_sim.sensors.polarization import view_cosine
+
+    factor = int(samples["factor"])
+    distance = np.asarray(samples["distance_m"], dtype=np.float64)
+    cosine = view_cosine(samples["normals"], wrist)
+    taps = np.asarray(itof(distance, np.asarray(samples["albedo"], dtype=np.float64) * cosine), dtype=np.float64)
+    return box_mean(taps, factor)
+
+
+def approximate_depth(depth: np.ndarray) -> dict:
     """Idealized range. No correlation taps."""
     return {"depth_m": np.asarray(depth, dtype=np.float64), "taps": None}
 
@@ -87,17 +117,24 @@ def fast_depth(depth: np.ndarray) -> dict:
 def imu_signal(
     poses: np.ndarray, dt: float, *, physical: bool, emulate, expert: np.ndarray | None = None
 ) -> np.ndarray:
-    """Specific force and angular velocity from live poses. ``expert`` is ignored."""
+    """Specific force and angular velocity from live poses. ``expert`` is ignored.
+
+    Physical: ``emulate`` (VisionSIM noise and bias) then the IMU's ADC. Otherwise the ideal kinematics,
+    unrounded. Until 2026-12-18 the rounding (0.05) sat in the approximate stack and physical had none.
+    """
     del expert
     poses = np.asarray(poses, dtype=np.float64)
     if poses.ndim != 3 or poses.shape[1:] != (4, 4) or poses.shape[0] < 3:
         raise ClosedLoopError(f"reason=imu_poses shape={poses.shape}")
     if physical:
+        from sensor_sim.sensors.methods import imu_adc
+
         readings = list(emulate(poses, dt=dt))
         last = readings[-1]
         acc = np.asarray(last["acc_reading"], dtype=np.float64).reshape(3)
         gyro = np.asarray(last["gyro_reading"], dtype=np.float64).reshape(3)
-        return np.concatenate([acc, gyro]).astype(np.float32)
+        # The part's ADC: saturation and one-LSB rounding (BMI088, sensors/hardware.py).
+        return imu_adc(np.concatenate([acc, gyro]))
     from sensor_sim.sensors.methods import ideal_imu
 
     return ideal_imu(poses, dt)
@@ -120,7 +157,7 @@ def event_records(frames: list[np.ndarray], times: list[float], generate) -> np.
     return np.concatenate(rows, axis=0)
 
 
-def fast_events(reference: np.ndarray | None, frame: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def approximate_events(reference: np.ndarray | None, frame: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Ideal event camera: ON and OFF counts per pixel (not an event list), and the next reference.
 
     Without a ``reference`` this is the first frame: it sets the reference and fires nothing.
@@ -189,7 +226,9 @@ def visionsim_imu(poses: np.ndarray, dt: float):
     _visionsim()
     from visionsim.emulate.imu import emulate_imu
 
-    return emulate_imu(poses, dt=dt)
+    from sensor_sim.sensors.methods import imu_settings
+
+    return emulate_imu(poses, dt=dt, **imu_settings())
 
 
 def visionsim_events(frames: list[np.ndarray], times: list[float]) -> np.ndarray:
@@ -197,7 +236,9 @@ def visionsim_events(frames: list[np.ndarray], times: list[float]) -> np.ndarray
     _visionsim()
     from visionsim.emulate.dvs.v2e.emulator import EventEmulator
 
-    emulator = EventEmulator()
+    from sensor_sim.sensors.methods import event_emulator_settings
+
+    emulator = EventEmulator(**event_emulator_settings(None))
     return event_records(frames, times, emulator.generate_events)
 
 

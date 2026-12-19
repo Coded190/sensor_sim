@@ -5,14 +5,14 @@ schema: 1
 presets:
   development: [128, 32, physical, null]
   historical: [256, 64, physical, null]
-  fast: [128, 32, fast, null]
+  approximate: [128, 32, approximate, null]
   reference: null  # needs P5.1 convergence
   custom: null     # explicit tuple required
 pilot:
   development: development
   repeat: development
   historical: historical
-  fast: fast
+  approximate: approximate
   samples: [128, 16, physical, null]
   depth4: [128, 32, physical, 4]
   depth8: [128, 32, physical, 8]

@@ -19,7 +19,7 @@ def test_named_presets_resolve():
     for name, expected in (
         ("development", (128, 32, "physical", 0)),
         ("historical", (256, 64, "physical", 0)),
-        ("fast", (128, 32, "fast", 0)),
+        ("approximate", (128, 32, "approximate", 0)),
     ):
         c = config("--preset", name)
         assert (c.sensors.film_px, c.sensors.spp, c.policy.version, c.sensors.max_depth) == expected
@@ -39,7 +39,7 @@ def test_named_presets_resolve():
         ("--preset", "developmnt"),
         ("--preset", "development", "--set", "sensors.spp=64"),
         ("--preset", "development", "--set", "sensors.max_depth=2"),
-        ("--preset", "fast", "--version", "physical"),
+        ("--preset", "approximate", "--version", "physical"),
     ],
 )
 def test_bad_presets_fail_before_any_work(argv):
@@ -79,8 +79,8 @@ def test_legacy_configs_keep_their_values():
 
 
 def test_collect_preset_selects_capture_stack():
-    args = build_parser().parse_args(["collect", "--preset", "fast"])
-    assert _config(args).collect.versions == ("fast",)
+    args = build_parser().parse_args(["collect", "--preset", "approximate"])
+    assert _config(args).collect.versions == ("approximate",)
     args.overrides = ["collect.versions=physical"]
     with pytest.raises(ConfigError):
         _config(args)

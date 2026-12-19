@@ -1,12 +1,15 @@
-"""Fast and physical place_t sensors.
+"""Approximate and physical sensors, and the fidelity tiers each method sits at.
 
 Physical RGB is a path-traced render of the wrist view read through a
 Poisson-Gaussian camera model (``camera_noise``). Physical polarization is a
-Mitsuba Stokes render. Physical stereo is two camera renders through the same
-camera model.
-Physical iToF reads depth and albedo from the RGB render and calls VisionSIM;
-events and IMU are VisionSIM calls too. ``FAST`` names are the cheaper
-simulator of that same sensor. docs/sensors.md lists each method and its source."""
+Mitsuba Stokes render reduced to S0-S2, the components a division-of-focal-plane
+camera measures. Physical stereo is two camera renders through the same camera model.
+Physical iToF renders its own sub-pixel depth, albedo and normal samples and calls
+VisionSIM per sample, so the taps of a pixel mix the returns it sees. Events and
+IMU are VisionSIM calls; the IMU then goes through the BMI088 ADC (``hardware``).
+``APPROXIMATE`` names the approximate simulator of the same sensor: the same information,
+from an analytic function of renderer ground truth, without detector effects.
+docs/sensors.md lists each method and its source."""
 
 from __future__ import annotations
 
@@ -16,22 +19,59 @@ from sensor_sim.sensors.base import STEREO_BASELINE_M, STEREO_FOCAL_PX
 
 PHYSICAL = {
     "rgb": "mitsuba_path_rgb_noisy",
-    "polarization": "mitsuba_stokes",
+    "polarization": "mitsuba_stokes_s012",
     "stereo": "mitsuba_stereo_pair_noisy",
-    "itof": "visionsim_simulate_measurements_noisy",
+    "itof": "visionsim_direct_itof_subpixel_noisy",
     "events": "visionsim_generate_events",
-    "imu": "visionsim_emulate_imu",
+    "imu": "visionsim_emulate_imu_bmi088",
 }
 
 
-FAST = {
+APPROXIMATE = {
     "rgb": "path_rgb",
     "polarization": "fresnel_diffuse_from_normals",
     "stereo": "path_stereo_pair",
-    "itof": "idealized_depth",
+    "itof": "ideal_phase_amplitude",
     "events": "ideal_log_contrast",
-    "imu": "ideal_kinematics_quantized",
+    "imu": "ideal_kinematics",
 }
+
+
+LEGACY_PHYSICAL_ITOF = "visionsim_simulate_measurements_noisy"
+"""Physical iToF before 2026-12-18 (``sensors.itof_subpixels = 0``): VisionSIM on the pixel-averaged depth AOV."""
+
+
+METHOD_TIERS = {
+    # definition: (render R, sensor model S, temporal sampling T). See docs/experiments/2026-12-17-visionsim-rl/
+    # sensor-method-audit.md. "gi" is the converged path-traced render both stacks share.
+    "mitsuba_path_rgb_noisy": ("gi", "poisson_gaussian_camera", "instant"),
+    "mitsuba_path_rgb": ("gi", "ideal", "instant"),
+    "path_rgb": ("gi", "ideal", "instant"),
+    "mitsuba_stokes_s012": ("polarized_gi", "ideal_linear_stokes", "instant"),
+    "mitsuba_stokes": ("polarized_gi", "ideal_full_stokes", "instant"),
+    "fresnel_diffuse_from_normals": ("gi_normals", "analytic_diffuse_fresnel", "instant"),
+    "mitsuba_stereo_pair_noisy": ("gi_pair", "poisson_gaussian_camera", "instant"),
+    "mitsuba_stereo_pair": ("gi_pair", "ideal", "instant"),
+    "path_stereo_pair": ("gi_pair", "ideal", "instant"),
+    "visionsim_direct_itof_subpixel_noisy": ("first_hit_subpixel", "visionsim_direct_taps_noise", "instant"),
+    "visionsim_direct_itof_subpixel": ("first_hit_subpixel", "visionsim_direct_taps", "instant"),
+    "visionsim_simulate_measurements_noisy": ("first_hit_pixel_mean", "visionsim_direct_taps_noise", "instant"),
+    "visionsim_simulate_measurements": ("first_hit_pixel_mean", "visionsim_direct_taps", "instant"),
+    "ideal_phase_amplitude": ("first_hit_pixel_mean", "ideal_phasor", "instant"),
+    "visionsim_generate_events": ("gi_denoised", "v2e_pixel", "control_step_frames"),
+    "ideal_log_contrast": ("gi_denoised", "ideal_level_crossing", "control_step_frames"),
+    "visionsim_emulate_imu_bmi088": ("pose_history", "visionsim_noise_bias_bmi088_adc", "last_sample"),
+    "ideal_kinematics": ("pose_history", "ideal", "last_sample"),
+}
+"""Every definition string a measurement can carry, with its fidelity tier on each axis."""
+
+
+def method_tiers(definition: str) -> dict[str, str]:
+    """``{"render", "sensor", "temporal"}`` of one definition string. Unknown definitions raise."""
+    if definition not in METHOD_TIERS:
+        raise KeyError(f"reason=unknown_method definition={definition}")
+    render, sensor, temporal = METHOD_TIERS[definition]
+    return {"render": render, "sensor": sensor, "temporal": temporal}
 
 
 ITOF_HZ = 20e6
@@ -41,14 +81,44 @@ SPEED_OF_LIGHT = 299_792_458.0
 
 
 EVENT_CONTRAST = 0.2
-"""ON/OFF log-intensity threshold. The VisionSIM v2e default, so fast and physical fire at the same contrast."""
+"""ON/OFF log-intensity threshold. The VisionSIM v2e default, so approximate and physical fire at the same contrast."""
 
 
 EVENT_SHOT_NOISE_HZ = 1.0
 """Noise events per pixel and second of the physical camera, the v2e paper's default.
 
 VisionSIM's default of 5 Hz stands for low light. v2e also needs rate × frame time well below 1;
-at our 50 ms it is 0.05, against 0.25 at 5 Hz. Fast events have no noise."""
+at our 50 ms it is 0.05, against 0.25 at 5 Hz. Approximate events have no noise."""
+
+
+EVENT_THRESHOLD_SIGMA = 0.03
+"""Per-pixel threshold mismatch (standard deviation, log units). v2e default."""
+
+
+EVENT_CUTOFF_HZ = 30.0
+"""Photoreceptor low-pass cutoff. v2e default."""
+
+
+EVENT_LEAK_HZ = 0.1
+"""Leak events per pixel and second. v2e default."""
+
+
+EVENT_REFRACTORY_S = 0.0
+"""Refractory period. v2e default: none."""
+
+
+def event_emulator_settings(seed: int | None) -> dict:
+    """Every ``EventEmulator`` argument the physical stack sets, so none falls back to a library default."""
+    return {
+        "pos_thres": EVENT_CONTRAST,
+        "neg_thres": EVENT_CONTRAST,
+        "sigma_thres": EVENT_THRESHOLD_SIGMA,
+        "cutoff_hz": EVENT_CUTOFF_HZ,
+        "leak_rate_hz": EVENT_LEAK_HZ,
+        "refractory_period_s": EVENT_REFRACTORY_S,
+        "shot_noise_rate_hz": EVENT_SHOT_NOISE_HZ,
+        "seed": seed,
+    }
 
 
 EVENT_DN_PER_RADIANCE = 255.0
@@ -93,19 +163,6 @@ def ideal_event_counts(
     return positive, negative, reference + (positive - negative) * contrast
 
 
-def stokes_policy_image(stokes: dict[str, np.ndarray]) -> np.ndarray:
-    """S1, S2, S3 each divided by S0, clipped to [-1, 1], then shifted into [0, 1]."""
-    s0 = np.asarray(stokes["s0"], dtype=np.float64)
-    channels = []
-    for name in ("s1", "s2", "s3"):
-        divided = np.zeros_like(s0)
-        mask = s0 > 1e-4
-        divided[mask] = np.asarray(stokes[name], dtype=np.float64)[mask] / s0[mask]
-        divided = np.clip(divided, -1.0, 1.0)
-        channels.append((divided + 1.0) * 0.5)
-    return np.stack(channels, axis=-1).astype(np.float32)
-
-
 def disparity_from_depth(
     distance_m: np.ndarray, focal_px: float = STEREO_FOCAL_PX, baseline_m: float = STEREO_BASELINE_M
 ) -> np.ndarray:
@@ -125,6 +182,23 @@ def homodyne_phase(distance_m: np.ndarray, frequency_hz: float = ITOF_HZ) -> np.
     distance = np.asarray(distance_m, dtype=np.float64)
     cycles = (2.0 * float(frequency_hz) * distance) / SPEED_OF_LIGHT
     return np.mod(cycles, 1.0)
+
+
+def ideal_itof_amplitude(distance_m: np.ndarray, albedo: np.ndarray, cosine: np.ndarray) -> np.ndarray:
+    """Noise-free first-harmonic tap amplitude of a direct return: unit × albedo × cos θ / d².
+
+    The same radiometry as the physical taps (VisionSIM ``simulate_measurements`` with the light at the
+    lens), so both stacks carry phase and amplitude in one unit. ``ITOF_UNIT_AMPLITUDE`` is an albedo-1
+    surface facing the lens at 1 m. A pixel that hit nothing (distance ≤ 0) returns 0.
+    """
+    from sensor_sim.sensors.policy_inputs import ITOF_UNIT_AMPLITUDE
+
+    distance = np.asarray(distance_m, dtype=np.float64)
+    signal = np.asarray(albedo, dtype=np.float64) * np.asarray(cosine, dtype=np.float64)
+    amplitude = np.zeros_like(distance)
+    hit = distance > 1e-9
+    amplitude[hit] = ITOF_UNIT_AMPLITUDE * signal[hit] / distance[hit] ** 2
+    return amplitude
 
 
 def v2e_counts(luminance: np.ndarray, contrast: float = EVENT_CONTRAST) -> tuple[np.ndarray, np.ndarray]:
@@ -196,10 +270,31 @@ def ideal_imu(poses: np.ndarray, dt_s: float, gravity: np.ndarray | None = None)
     return np.concatenate([force, omega]).astype(np.float32)
 
 
-def quantize(signal: np.ndarray, step: float = 0.05) -> np.ndarray:
-    """Fast IMU. The ideal kinematic signal, rounded to ``step``."""
-    values = np.asarray(signal, dtype=np.float64)
-    return (np.round(values / step) * step).astype(np.float32)
+def imu_settings() -> dict:
+    """Every noise argument of VisionSIM ``emulate_imu`` the physical stack sets (BMI088, ``hardware``)."""
+    from sensor_sim.sensors import hardware
+
+    return {
+        "std_acc": hardware.IMU_ACC_NOISE_DENSITY,
+        "std_gyro": hardware.IMU_GYRO_NOISE_DENSITY,
+        "std_bias_acc": hardware.IMU_ACC_BIAS_WALK,
+        "std_bias_gyro": hardware.IMU_GYRO_BIAS_WALK,
+    }
+
+
+def imu_adc(signal: np.ndarray) -> np.ndarray:
+    """Physical IMU output stage: saturate at the BMI088 ranges, then round to one LSB.
+
+    ``signal`` is ``[ax, ay, az, wx, wy, wz]`` in m/s² and rad/s. ±24 g in 7.18e-3 m/s² steps;
+    ±2000 °/s in 1.065e-3 rad/s steps (data sheet tables 4 and 5).
+    """
+    from sensor_sim.sensors import hardware
+
+    values = np.asarray(signal, dtype=np.float64).reshape(6)
+    limit = np.array([hardware.IMU_ACC_LIMIT] * 3 + [hardware.IMU_GYRO_LIMIT] * 3)
+    step = np.array([hardware.IMU_ACC_LSB] * 3 + [hardware.IMU_GYRO_LSB] * 3)
+    counts = np.round(np.clip(values, -limit, limit) / step)
+    return (counts * step).astype(np.float32)
 
 
 def trajectory_from_expert(base_xyz: np.ndarray, expert: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

@@ -20,7 +20,7 @@ def run(root):
     model = panda_model()
     base = np.asarray(room_pose(load_placement("kitchen1"))["base"])
     tee = load_setup_tee(data_root(), "kitchen1")
-    for spp, stack in [(32, "physical"), (32, "fast"), (1, "fast")]:
+    for spp, stack in [(32, "physical"), (32, "approximate"), (1, "approximate")]:
         folder = root / str(spp) / "episodes/kitchen1"
         rows = json.loads((folder / "transitions.json").read_text())
         with np.load(folder / "observations.npz") as z:

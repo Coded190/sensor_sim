@@ -13,19 +13,21 @@
     steps/                     intermediate checkpoints when training.save_every is set
   eval/<scene>/<version>/<condition>/<policy>/seed<k>.json
                                <k> is ``config.checkpoint_key`` or ``eval_key``: the training seed,
-                               plus any study setting (``seed0-demos10``, ``seed0-on_fast``)
+                               plus any study setting (``seed0-demos10``, ``seed0-on_approximate``)
   traces/<scene>/<version>/<condition>/<policy>/seed<k>.npz   what the arm and the T did at every eval step
   timelines/                   per-eval sensor/policy timing intervals
   checks/<scene>/              smoke.json, sensors.json
   frames/<scene>/              rendered Stokes films (EXR)
   report/                      results.md, results.csv, results.json, dataset.json, latency.json,
-                               physical_vs_fast.json, sensor_gain.json, charts/
+                               physical_vs_approximate.json, sensor_gain.json, charts/
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+
+from sensor_sim.stacks import legacy_path
 
 
 @dataclass(frozen=True)
@@ -45,10 +47,11 @@ class RunLayout:
         return self.root / "checkpoints" / scene / version / condition / policy / f"seed{seed}"
 
     def eval_file(self, scene: str, version: str, condition: str, policy: str, seed: int | str) -> Path:
-        return self.root / "eval" / scene / version / condition / policy / f"seed{seed}.json"
+        # Runs before 2026-12-18 wrote the approximate stack under ``fast`` (sensor_sim.stacks).
+        return legacy_path(self.root / "eval" / scene / version / condition / policy / f"seed{seed}.json")
 
     def trace_file(self, scene: str, version: str, condition: str, policy: str, seed: int | str) -> Path:
-        return self.root / "traces" / scene / version / condition / policy / f"seed{seed}.npz"
+        return legacy_path(self.root / "traces" / scene / version / condition / policy / f"seed{seed}.npz")
 
     def timeline(self, scene: str, policy: str, version: str, condition: str) -> Path:
         # One file per eval cell: evals of different conditions may run at the same time.

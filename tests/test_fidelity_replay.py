@@ -29,7 +29,7 @@ def test_domains():
         "custom",
         "typo",
         [128, True, "physical", None],
-        [129, 32, "fast", None],
+        [129, 32, "approximate", None],
         [128, 32, "physical", 3],
         [128, 32, "physical", 0],
         [128, 32, "physical", -1],

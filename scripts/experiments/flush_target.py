@@ -32,7 +32,7 @@ def install(wrist, label):
 
     configure(wrist, "matte")
     transform = mi.ScalarTransform4f
-    for scene in (wrist.scene, wrist.rgb_scene, wrist.rgb_scene_right, wrist.rgb_scene_fast):
+    for scene in (wrist.scene, wrist.rgb_scene, wrist.rgb_scene_right, wrist.rgb_scene_approximate):
         for i, (site, center, scale) in enumerate(tiles()):
             angle = 90.0 if site == label else 0.0
             scene[f"sheet{i}"] = dict(

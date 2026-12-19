@@ -1,6 +1,6 @@
 # sensor_sim
 
-Closed-loop robot policy learning with physically rendered versus fast sensors.
+Closed-loop robot policy learning with physically rendered versus approximate sensors.
 
 A Franka Panda in Isaac Sim pushes a T-shaped block to a goal in three furnished
 rooms. Each control step, the wrist sensors (polarization, stereo, iToF, event
@@ -63,7 +63,7 @@ experiment unless `--run-dir` is given.
 | `sensor-sim collect` | expert episodes, both sensor stacks per step | yes |
 | `sensor-sim train` | train the policy for one sensor condition and stack | |
 | `sensor-sim eval` | closed-loop evaluation with a continuous sensor stream | yes |
-| `sensor-sim report` | latency, physical-vs-fast and sensor-gain tables and charts | |
+| `sensor-sim report` | latency, physical-vs-approximate and sensor-gain tables and charts | |
 | `sensor-sim profile` | time sensors, policy forwards and chunk budgets; flamegraphs ([docs/profiling.md](docs/profiling.md)) | yes |
 | `sensor-sim publish-run` | copy a finished run to `SENSOR_SIM_RESULTS_DIR` | |
 
@@ -71,7 +71,7 @@ Common options include `--config FILE`, repeatable `--set key=value` such as
 `--set training.steps=500`, `--scenes a,b`, `--backend NAME`, `--seed N`,
 `--output-dir DIR`, `--run-dir DIR`, and `--log-level LEVEL`.
 
-`train` and `eval` also take `--condition` and `--version {physical,fast}`.
+`train` and `eval` also take `--condition` and `--version {physical,approximate}` (`fast` is still accepted as the old name of approximate).
 Commands that step physics re-run themselves under Isaac Sim's Python.
 
 Configs live in `configs/`: `experiments/place-t-sensor-comparison.yaml` is the
@@ -101,7 +101,7 @@ The experiment, its metrics and the full-scale settings are described in
 ```bash
 uv run sensor-sim collect
 for condition in s0_rgb stokes stereo imu itof events stereo_imu all; do
-  for version in physical fast; do
+  for version in physical approximate; do
     uv run sensor-sim train --condition $condition --version $version
     uv run sensor-sim eval  --condition $condition --version $version
   done
@@ -147,5 +147,5 @@ restored under `src/sensor_sim/policies/` for the timing profile.
 | `run_closed_loop.py export-bundles` | `sensor-sim scenes export` |
 | `build_place_setup.py`, `read_place_setup.py`, `render_fit_gate.py` | `sensor-sim scenes build`, `scenes read`, `scenes fit-check` |
 | `reports/rss_place_t/...` | `data/scenes/<room>/` (inputs), `outputs/` (results) |
-| Latency, physical versus fast, and sensor gain metrics | `latency.json` / `physical_vs_fast.json` / `sensor_gain.json` |
+| Latency, physical versus approximate, and sensor gain metrics | `latency.json` / `physical_vs_approximate.json` / `sensor_gain.json` |
 | `grid`, `contact-probe`, diffusion, SmolVLA, `phase0`–`phase4`, `film-*`, `scene-gen` | removed (tag `pre-refactor-2026-12`) |

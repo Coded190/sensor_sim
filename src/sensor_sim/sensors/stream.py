@@ -49,7 +49,7 @@ class SensorStream:
     Policy always consumes ``latest_complete`` only — never mixed snapshot_ids.
     """
 
-    def __init__(self, session: SensorSession, versions: tuple[str, ...] = ("fast", "physical")) -> None:
+    def __init__(self, session: SensorSession, versions: tuple[str, ...] = ("approximate", "physical")) -> None:
         self.session = session
         self.versions = tuple(versions)
         self._in_flight: _InFlightSnapshot | None = None
@@ -122,7 +122,9 @@ class SensorStream:
         return str(self._in_flight.packet.get("snapshot_id"))
 
     def _start(self, packet: dict) -> None:
-        jobs = grab_jobs(packet, spp=self.session.spp, versions=self.versions)
+        jobs = grab_jobs(
+            packet, spp=self.session.spp, versions=self.versions, itof_subpixels=self.session.itof_subpixels
+        )
         self._in_flight = _InFlightSnapshot(
             packet=packet,
             versions=self.versions,
@@ -182,7 +184,7 @@ class SensorStream:
         right = self._in_flight.jobs[1][0]
         pairs = {
             ("stereo_left", "stereo_right"),
-            ("fast_stereo_left", "fast_stereo_right"),
+            ("approximate_stereo_left", "approximate_stereo_right"),
         }
         return (left, right) in pairs
 
@@ -350,6 +352,9 @@ class SensorSession:
         self.event_subframes = 1
         self.rectify_stereo = False
         self.indirect_itof = False
+        # Physical iToF sub-pixel samples per axis (SensorConfig.itof_subpixels). A bare session has no
+        # renderer for the ``itof`` camera, so it keeps the pixel-mean model; build_session sets the config value.
+        self.itof_subpixels = 0
         self._previous_event_packet: dict | None = None
         self.render = render
         self.spp = int(spp)
@@ -395,15 +400,16 @@ class SensorSession:
             _visionsim()
             from visionsim.emulate.dvs.v2e.emulator import EventEmulator
 
-            from sensor_sim.sensors.methods import EVENT_SHOT_NOISE_HZ
+            from sensor_sim.sensors.methods import event_emulator_settings
 
             event_seed = int(np.random.SeedSequence([self._seed, EVENT_STREAM]).generate_state(1)[0])
-            self._emulator = EventEmulator(seed=event_seed, shot_noise_rate_hz=EVENT_SHOT_NOISE_HZ)
+            settings = event_emulator_settings(event_seed)
+            self._emulator = EventEmulator(**settings)
+            # Every argument is set here (sensor method audit A4); the line records each value the emulator holds.
             event_line(
                 "event_emulator",
                 function="visionsim.emulate.dvs.v2e.emulator.EventEmulator.generate_events",
-                refractory_s=getattr(self._emulator, "refractory_period_s", None),
-                shot_noise_hz=EVENT_SHOT_NOISE_HZ,
+                **{name: getattr(self._emulator, name, None) for name in settings if name != "seed"},
             )
         return self._emulator.generate_events(np.asarray(frame), float(stamp))
 
@@ -411,10 +417,13 @@ class SensorSession:
         _visionsim()
         from visionsim.emulate.imu import emulate_imu
 
+        from sensor_sim.sensors.methods import imu_settings
+
         readings = list(
             emulate_imu(
                 poses,
                 dt=float(dt),
+                **imu_settings(),
                 init_bias_acc=self._bias_acc,
                 init_bias_gyro=self._bias_gyro,
                 rng=self._imu_rng,
@@ -453,7 +462,7 @@ class SensorSession:
     def measure_pair(
         self,
         packet: dict,
-        versions: tuple[str, ...] = ("fast", "physical"),
+        versions: tuple[str, ...] = ("approximate", "physical"),
         sensors: tuple[str, ...] = ALL_SENSORS,
     ) -> dict:
         """Each camera and each VisionSIM call is its own timed step.
@@ -465,7 +474,8 @@ class SensorSession:
         packet = self.view_packet(packet)
         seconds: dict[str, float] = {}
         rendered: dict[str, dict] = {}
-        for name, camera, spp, offset in grab_jobs(packet, spp=self.spp, versions=versions, sensors=sensors):
+        jobs = grab_jobs(packet, spp=self.spp, versions=versions, sensors=sensors, itof_subpixels=self.itof_subpixels)
+        for name, camera, spp, offset in jobs:
             started = time.perf_counter()
             with span(*job_frames(name), spp=int(spp)):
                 rendered[name] = self.render(packet, camera=camera, spp=int(spp), offset=offset)
@@ -481,6 +491,6 @@ def measure_packet(packet: dict, *, version: str, session: SensorSession | None 
     """Both versions require the wrist renderer. There is no analytic film."""
     if session is None:
         raise ClosedLoopError("reason=physical_shortcut")
-    if version not in ("fast", "physical"):
+    if version not in ("approximate", "physical"):
         raise ClosedLoopError(f"reason=unknown_version version={version}")
     return session.measure_pair(packet)[version]

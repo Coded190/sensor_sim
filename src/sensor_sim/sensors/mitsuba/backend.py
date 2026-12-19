@@ -381,6 +381,7 @@ def release_scene(scene: dict) -> None:
     its dict could also be matched by a new scene at the same address.
     """
     _BOUND.pop(id(scene), None)
+    _ITOF.pop(id(scene), None)
     _VISUALS.pop(id(scene), None)
     _TEE_MESH.discard(id(scene))
 
@@ -664,7 +665,7 @@ def install_tee_mesh(scene: dict, obj_path: Path, bsdf: dict | None = None) -> N
 def rgb_integrator(reuse_graph: bool, *, normals: bool = False) -> dict:
     """Path tracing plus depth and albedo AOVs, and shading normals when ``normals``.
 
-    iToF, fast polarization and the event denoiser read the normals; the AOV pass costs little
+    iToF, approximate polarization and the event denoiser read the normals; the AOV pass costs little
     next to the path kernel.
 
     ``AOVIntegrator::render`` renders its inner integrator with that
@@ -799,6 +800,79 @@ def render_rgb_products(scene: dict, spp: int, seed: int, *, denoise_intensity: 
         "albedo": np.asarray(albedo, dtype=np.float64),
         "intensity": intensity,
         "normals": normals,
+    }
+
+
+ITOF_AOVS = "depth:depth,albedo:albedo,sh_normal:sh_normal"
+
+_ITOF: dict[int, dict] = {}
+"""Per loaded RGB scene: the iToF camera, its traversed parameters and its AOV integrator. Reusing them lets the
+``reuse_graph`` patch replay the recorded kernel; a new camera per call re-traced it (1.3 s per snapshot, measured
+on kitchen1 2026-12-18)."""
+
+
+@_using_scene_variant
+def render_itof_samples(scene: dict, factor: int, seed: int) -> dict:
+    """Lens distance, albedo and world normals of ``factor`` × ``factor`` point samples per wrist pixel.
+
+    The camera is the scene's current wrist sensor with a film ``factor`` times larger, a box filter and one
+    sample per sub-pixel, so every sub-pixel value is one ray's first hit, not an average. The physical iToF
+    turns each sample into taps and box-averages the taps, which sums the returns of a pixel the way the
+    sensor does. The pixel-averaged depth AOV instead gave one mean depth at an edge (sensor method audit,
+    2026-12-18). Rendered on the loaded RGB scene, after ``apply_snapshot`` moved it to the centre view.
+    """
+    import mitsuba as mi
+
+    from sensor_sim.sensors.mitsuba.variant import require_variant
+
+    if int(factor) < 1:
+        raise MitsubaStepError(f"reason=itof_subpixels factor={factor}")
+    variant = scene_variant(scene)
+    require_variant(variant)
+    if id(scene) not in _BOUND:
+        load_bound_scene(scene)
+    loaded, _params = _BOUND[id(scene)]
+    wrist_dict = scene["sensor"]
+    width, height = int(wrist_dict["film"]["width"]), int(wrist_dict["film"]["height"])
+    key = (width, height, int(factor), float(wrist_dict["fov"]), float(wrist_dict.get("near_clip", 0.01)))
+    try:
+        entry = _ITOF.get(id(scene))
+        if entry is None or entry["key"] != key:
+            # Mitsuba transforms do not deep-copy; only the film and sampler change, so copy those dicts.
+            sensor_dict = dict(wrist_dict)
+            sensor_dict["film"] = dict(wrist_dict["film"], width=width * int(factor), height=height * int(factor))
+            sensor_dict["film"]["rfilter"] = {"type": "box"}
+            sensor_dict["sampler"] = {"type": "independent", "sample_count": 1}
+            with span("mi.load_dict", what="itof_sensor"):
+                sensor = mi.load_dict(sensor_dict)
+                integrator = mi.load_dict({"type": "aov", "aovs": ITOF_AOVS, "reuse_graph": True})
+            entry = {"key": key, "sensor": sensor, "params": mi.traverse(sensor), "integrator": integrator}
+            _ITOF[id(scene)] = entry
+        else:
+            # The bound wrist camera already holds this snapshot's centre view (``_push_pose``).
+            entry["params"]["to_world"] = loaded.sensors()[0].world_transform()
+            entry["params"].update()
+        sensor, integrator = entry["sensor"], entry["integrator"]
+        with span("mi.render", spp=1, what="itof"):
+            raw = np.array(integrator.render(loaded, sensor, seed=int(seed), spp=1))
+    except Exception as exc:
+        text = str(exc).lower()
+        if "out of memory" in text or "outofmemory" in text:
+            raise MitsubaStepError(f"reason=mitsuba_oom detail={exc}") from exc
+        raise MitsubaStepError(f"reason=itof_render_failed detail={exc}") from exc
+    channels = rgb_channel_map(int(raw.shape[-1]), [str(name) for name in integrator.aov_names()])
+    missing = [name for name in ("depth.T", *ALBEDO_NAMES, *NORMAL_NAMES) if name not in channels]
+    if missing:
+        raise MitsubaStepError(f"reason=itof_channels missing={','.join(missing)} width={raw.shape[-1]}")
+    distance = lens_distance(sensor, raw[:, :, channels["depth.T"]])
+    albedo = np.stack([raw[:, :, channels[name]] for name in ALBEDO_NAMES], axis=-1).mean(axis=-1)
+    normals = np.stack([raw[:, :, channels[name]] for name in NORMAL_NAMES], axis=-1)
+    LOGGER.info(f"event=itof_samples factor={int(factor)} film={width}x{height} samples={tuple(distance.shape)}")
+    return {
+        "distance_m": np.asarray(distance, dtype=np.float64),
+        "albedo": np.asarray(albedo, dtype=np.float64),
+        "normals": np.asarray(normals, dtype=np.float64),
+        "factor": int(factor),
     }
 
 

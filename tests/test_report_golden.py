@@ -1,6 +1,6 @@
 """The report from a fixed run matches the output of the code before the refactor.
 
-The fixture is one kitchen1 ACT collect (40 transitions) and one fast/all eval,
+The fixture is one kitchen1 ACT collect (40 transitions) and one approximate/all eval,
 copied before the generated results were deleted. The golden JSON was written
 from exactly these files by the pre-refactor report (then called RQ1-RQ3).
 Descriptive text fields were reworded since then and are not compared; every
@@ -35,7 +35,7 @@ def test_report_matches_the_pre_refactor_golden(tmp_path):
     run = RunLayout(tmp_path / "run")
     config = ExperimentConfig()  # three rooms; only kitchen1 has data, the others report sensor_missing
     write_report(config, run)
-    for name in ("latency.json", "physical_vs_fast.json", "sensor_gain.json"):
+    for name in ("latency.json", "physical_vs_approximate.json", "sensor_gain.json"):
         got = json.loads((run.report / name).read_text(encoding="utf-8"))
         want = json.loads((FIXTURE / "golden" / name).read_text(encoding="utf-8"))
         assert _comparable(got) == _comparable(want), name

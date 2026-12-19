@@ -43,7 +43,7 @@
           ],
           "snapshot_id": "isaac-0",
           "definitions": {
-            "fast": {
+            "approximate": {
               "polarization": "coarse_from_beauty",
               "stereo": "spp1_stereo_pair",
               "itof": "idealized_depth",
@@ -58,7 +58,7 @@
               "imu": "visionsim_emulate_imu"
             }
           },
-          "fast": {
+          "approximate": {
             "median_s": 35.01702809805283,
             "p95_s": 35.17555045702611,
             "p99_s": 35.23843789584644,
@@ -83,7 +83,7 @@
             "clock": "sensor_only_frames_2_end"
           },
           "per_sensor": {
-            "fast": {
+            "approximate": {
               "polarization": {
                 "median_s": 7.004006939008832,
                 "p95_s": 7.121994010503113,

@@ -1,6 +1,6 @@
 # sensor_sim
 
-Mitsuba 3 sensor simulation for closed-loop robot learning. The reference experiment runs an ACT policy on a Franka Panda in Isaac Sim and compares physical and fast sensors in kitchen1, diningroom, and ultramodern.
+Mitsuba 3 sensor simulation for closed-loop robot learning. The reference experiment runs an ACT policy on a Franka Panda in Isaac Sim and compares physical and approximate sensors in kitchen1, diningroom, and ultramodern.
 
 Start with [README.md](README.md) and [docs/setup.md](docs/setup.md).
 

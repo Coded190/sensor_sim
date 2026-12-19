@@ -147,6 +147,7 @@ class FakeFrankaEnv:
             "state_names": PANDA_STATE_NAMES,
             "hand_pose": self.hand.copy(),
             "pose_history": np.stack(history),
+            "pose_dt": PHYSICS_DT,  # one pose per physics tick (step appends CONTROL_TICKS poses)
             "t_position": self.t_position.copy(),
             "t_yaw": float(self.t_yaw),
             **({"episode_start": self.episode_start} if self.directional else {}),

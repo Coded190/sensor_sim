@@ -39,7 +39,7 @@ def _args(run_dir: Path, **changes) -> argparse.Namespace:
         "overrides": [],
         "run_dir": run_dir,
         "policies": "act,diffusion,smolvla",
-        "versions": "physical,fast",
+        "versions": "physical,approximate",
         "conditions": None,
         "stages": "collect,train,eval,report",
         "studies": "",
@@ -70,11 +70,11 @@ def test_the_full_grid_has_two_collects_48_trains_48_evals_and_a_report(tmp_path
 
 
 def test_smolvla_trains_in_the_lerobot_environment_with_the_config_steps(tmp_path):
-    job = grid.Grid(_args(tmp_path)).jobs["train-smolvla-stereo-fast"]
+    job = grid.Grid(_args(tmp_path)).jobs["train-smolvla-stereo-approximate"]
     assert job.argv[1].endswith("train_smolvla.py")
     assert job.argv[job.argv.index("--steps") + 1] == str(load_config(CONFIG).recipe("smolvla").steps)
     assert "--freeze-vision" not in job.argv
-    frozen = grid.Grid(_args(tmp_path, freeze_vision=True)).jobs["train-smolvla-stereo-fast"]
+    frozen = grid.Grid(_args(tmp_path, freeze_vision=True)).jobs["train-smolvla-stereo-approximate"]
     assert "--freeze-vision" in frozen.argv and frozen.kind == "train_smolvla_frozen"
 
 
@@ -119,12 +119,12 @@ def scheduler_only(monkeypatch):
 
 def test_an_eval_is_done_only_when_newer_than_its_checkpoint(tmp_path, scheduler_only):
     scheduler = grid.Grid(_args(tmp_path))
-    job = scheduler.jobs["eval-act-imu-fast"]
+    job = scheduler.jobs["eval-act-imu-approximate"]
     assert not scheduler.is_done(job)
     metrics = scheduler.checkpoint(job) / "metrics.json"
     metrics.parent.mkdir(parents=True)
     metrics.write_text(json.dumps({"training_semantics": ACT_SEMANTICS}))
-    result = scheduler.run.eval_file(scheduler.scene, "fast", "imu", "act", 0)
+    result = scheduler.run.eval_file(scheduler.scene, "approximate", "imu", "act", 0)
     result.parent.mkdir(parents=True)
     episodes = load_config(CONFIG).eval.episodes
     result.write_text(json.dumps({"episodes": [{}] * episodes}))
@@ -139,7 +139,7 @@ def test_an_eval_is_done_only_when_newer_than_its_checkpoint(tmp_path, scheduler
 
 def test_a_checkpoint_is_stale_after_new_demos_or_another_step_count(tmp_path, scheduler_only):
     scheduler = grid.Grid(_args(tmp_path))
-    job = scheduler.jobs["train-act-imu-fast"]
+    job = scheduler.jobs["train-act-imu-approximate"]
     metrics = scheduler.checkpoint(job) / "metrics.json"
     metrics.parent.mkdir(parents=True)
     steps = load_config(CONFIG).train.steps
@@ -164,7 +164,7 @@ def test_a_checkpoint_is_stale_after_new_demos_or_another_step_count(tmp_path, s
 
 def test_a_smolvla_checkpoint_counts_only_with_the_current_vision_recipe(tmp_path):
     scheduler = grid.Grid(_args(tmp_path))
-    job = scheduler.jobs["train-smolvla-imu-fast"]
+    job = scheduler.jobs["train-smolvla-imu-approximate"]
     folder = scheduler.checkpoint(job)
     folder.mkdir(parents=True)
     (folder / "metrics.json").write_text(
@@ -183,7 +183,7 @@ def test_resume_marks_finished_jobs_done(tmp_path):
     (episodes / "collect_summary.json").write_text(json.dumps({"kept": load_config(CONFIG).collect.episodes}))
     jobs = grid.Grid(_args(tmp_path)).jobs
     assert jobs["collect"].status == "done"
-    assert jobs["train-act-all-fast"].status == "pending"
+    assert jobs["train-act-all-approximate"].status == "pending"
 
 
 def test_stopping_kills_a_job_that_ignores_sigterm():
@@ -201,14 +201,14 @@ def test_stopping_kills_a_job_that_ignores_sigterm():
 def test_a_crashed_job_is_retried_and_a_python_error_is_not(tmp_path, capsys):
     scheduler = grid.Grid(_args(tmp_path))
     scheduler.logs.mkdir(parents=True)
-    crashed, broken = scheduler.jobs["eval-act-imu-fast"], scheduler.jobs["eval-act-all-fast"]
+    crashed, broken = scheduler.jobs["eval-act-imu-approximate"], scheduler.jobs["eval-act-all-approximate"]
     for job, code in ((crashed, "import os; os.abort()"), (broken, "raise SystemExit(1)")):
         job.process = subprocess.Popen([sys.executable, "-c", code], stderr=subprocess.DEVNULL)
         job.process.wait()
         job.status, job.attempts = "running", 1
     scheduler.reap([])
     assert crashed.status == "pending" and broken.status == "failed"
-    assert "event=grid_crash job=eval-act-imu-fast signal=6" in capsys.readouterr().out
+    assert "event=grid_crash job=eval-act-imu-approximate signal=6" in capsys.readouterr().out
     crashed.process = subprocess.Popen([sys.executable, "-c", "import os; os.abort()"], stderr=subprocess.DEVNULL)
     crashed.process.wait()
     crashed.status, crashed.attempts = "running", grid.MAX_ATTEMPTS
@@ -312,7 +312,7 @@ def test_skip_main_leaves_only_what_the_studies_need(tmp_path):
     challenges = pending("challenges")
     assert len(challenges) == 2 * (2 + 16 + 16 + 1) and "collect" not in challenges
     seeds = pending("seeds")
-    assert "collect" in seeds and "train-act-all-fast-1" in seeds and "train-act-all-fast" not in seeds
+    assert "collect" in seeds and "train-act-all-approximate-1" in seeds and "train-act-all-approximate" not in seeds
     # The main checkpoints are not made here, so their cross-version evals cannot run.
     assert not any(name.startswith(("eval", "train", "collect")) for name in pending("cross"))
 
@@ -357,7 +357,7 @@ def test_the_seed_study_can_run_diffusion_alone(tmp_path):
     jobs = grid.Grid(_args(tmp_path, studies="seeds", study_policies="diffusion")).jobs
     added = [job for name, job in jobs.items() if name not in main and job.kind != "report"]
     assert len(added) == 2 * 2 * 16 and {job.policy for job in added} == {"diffusion"}
-    job = jobs["train-diffusion-itof-fast-2"]
+    job = jobs["train-diffusion-itof-approximate-2"]
     config = _job_config(job)
     assert (config.policy.type, config.train_seed, job.checkpoint_key) == ("diffusion", 2, "2")
     with pytest.raises(SystemExit, match="study-policies"):
@@ -366,7 +366,7 @@ def test_the_seed_study_can_run_diffusion_alone(tmp_path):
 
 def test_a_new_driver_takes_over_a_job_that_still_runs(tmp_path, scheduler_only):
     first = grid.Grid(_args(tmp_path))
-    name = "train-act-imu-fast"
+    name = "train-act-imu-approximate"
     metrics = first.checkpoint(first.jobs[name]) / "metrics.json"
     # Like an installed command: the process shows its interpreter before the job's own arguments.
     argv = [str(tmp_path / "job.py"), "--run-dir", str(tmp_path)]
@@ -405,7 +405,7 @@ def test_a_new_driver_takes_over_a_job_that_still_runs(tmp_path, scheduler_only)
 
 def test_a_taken_over_job_that_ends_without_output_is_retried(tmp_path):
     scheduler = grid.Grid(_args(tmp_path, stages="train"))
-    job = scheduler.jobs["train-act-imu-fast"]
+    job = scheduler.jobs["train-act-imu-approximate"]
     process = subprocess.Popen(["sleep", "60"], start_new_session=True)
     job.process = grid.AdoptedProcess(process.pid, lambda: scheduler.is_done(job))
     job.status, job.gpu, job.attempts = "running", 0, 1
@@ -477,7 +477,7 @@ def test_grid_refuses_missing_act_artifact_identity(tmp_path):
     from sensor_sim.errors import ClosedLoopError
 
     scheduler = grid.Grid(_args(tmp_path))
-    job = scheduler.jobs["train-act-imu-fast"]
+    job = scheduler.jobs["train-act-imu-approximate"]
     path = scheduler.checkpoint(job) / "metrics.json"
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps({"training_semantics": ACT_SEMANTICS, "steps": load_config(CONFIG).train.steps}))

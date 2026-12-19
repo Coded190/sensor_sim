@@ -2,7 +2,7 @@
 
 from sensor_sim.errors import ClosedLoopError
 from sensor_sim.sensors.base import ALL_SENSORS
-from sensor_sim.sensors.measurements import SENSOR_FILMS, condition_spec
+from sensor_sim.sensors.measurements import condition_spec, sensor_films
 
 
 def streams(conditions):
@@ -33,7 +33,14 @@ def capture_plan(config):
         "conditions": list(config.collect.conditions),
         "streams": list(sensors),
         "derived": sorted(set().union(*(keys(v, sensors) for v in versions))),
-        "films": sorted({film for v in versions for name in sensors for film in SENSOR_FILMS[v][name]}),
+        "films": sorted(
+            {
+                film
+                for v in versions
+                for name in sensors
+                for film in sensor_films(v, name, config.sensors.itof_subpixels)
+            }
+        ),
     }
 
 

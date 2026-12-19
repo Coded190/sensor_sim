@@ -29,7 +29,7 @@ MATERIALS = {
 def configure(wrist, material):
     # Isolate the actual support and dynamic meshes under a uniform dome.
     value, roughness, ior = MATERIALS[material]
-    for scene in (wrist.scene, wrist.rgb_scene, wrist.rgb_scene_fast, wrist.rgb_scene_right):
+    for scene in (wrist.scene, wrist.rgb_scene, wrist.rgb_scene_approximate, wrist.rgb_scene_right):
         for name in list(scene):
             if name.startswith(("mesh_", "group_mesh_")) and name not in ("mesh_25", "group_mesh_25_room"):
                 del scene[name]

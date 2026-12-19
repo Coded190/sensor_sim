@@ -1,16 +1,17 @@
-"""Policy input layouts that are identical for the fast and the physical version of a sensor.
+"""Policy input layouts that are identical for the approximate and the physical version of a sensor.
 
 Each function takes maps already resized to the policy grid (C×H×W) and returns
-float32 C×H×W. The fast and physical versions of a modality go through the same
+float32 C×H×W. The approximate and physical versions of a modality go through the same
 function, so the encoder sees the same layout and value range and the only
 difference between the two is the measurement.
 
 Layouts (channels):
 
-- polarization: DoLP, S1/S0, S2/S0. S3 is dropped because fast S3 is always 0.
+- polarization: DoLP, S1/S0, S2/S0. S3 is dropped because approximate S3 is always 0.
 - iToF: I/A, Q/A, log amplitude in [0, 1]. Physical I and Q are the first-harmonic
-  fit of the four taps; fast uses the ideal phase with a constant amplitude of 1.
-- events: log(1 + positive count), log(1 + negative count). Fast events carry
+  fit of the four taps; approximate uses the ideal phase and the ideal amplitude
+  (``methods.ideal_itof_amplitude``), in the same unit.
+- events: log(1 + positive count), log(1 + negative count). Approximate events carry
   counts only, with no timestamps, so no time channel is used for either version.
 """
 
@@ -18,14 +19,16 @@ from __future__ import annotations
 
 import numpy as np
 
-LAYOUT_VERSION = 5
+LAYOUT_VERSION = 6
 """Raise this when a stored sensor tensor changes meaning. Training refuses demos, and eval
 refuses checkpoints, made with another layout. 1: iToF A/max(A) and a vertical stereo
 baseline. 2 (2026-12-12): iToF log amplitude and the horizontal 18 mm stereo rig.
-3 (2026-12-12): shot and read noise on the physical iToF taps. 4 (2026-12-13): fast renders at
+3 (2026-12-12): shot and read noise on the physical iToF taps. 4 (2026-12-13): approximate renders at
 the physical spp, and colored rooms with see-through glass by default. 5 (2026-12-13): iToF
 distance from the lens instead of the near clip plane, iToF amplitude with the surface angle,
-denoised event frames, fast events with a per-pixel memory, and 1 Hz event noise."""
+denoised event frames, approximate events with a per-pixel memory, and 1 Hz event noise. 6 (2026-12-18, sensor
+method audit): physical IMU with BMI088 noise and ADC, approximate IMU unrounded; approximate iToF amplitude 1/d² instead of 1;
+physical iToF mixes sub-pixel returns per pixel; S3 dropped from both polarization stacks."""
 
 S0_FLOOR = 1e-4
 AMPLITUDE_FLOOR = 1e-9
@@ -81,10 +84,16 @@ def itof_input_from_taps(taps: np.ndarray) -> np.ndarray:
     return np.stack([i / safe, q / safe, log_amplitude(amplitude)]).astype(np.float32)
 
 
-def itof_input_from_phase(phase: np.ndarray) -> np.ndarray:
-    """Ideal iToF: phase in cycles [0, 1), unit amplitude everywhere."""
+def itof_input_from_phase(phase: np.ndarray, amplitude: np.ndarray) -> np.ndarray:
+    """Ideal iToF: phase in cycles [0, 1) and the ideal tap amplitude, in the layout of ``itof_input_from_taps``.
+
+    Until layout 6 the third channel was a constant 1, so the approximate policy never saw the 1/d² falloff
+    that the physical policy reads.
+    """
     angle = 2.0 * np.pi * np.asarray(phase, dtype=np.float64)
-    return np.stack([np.cos(angle), np.sin(angle), np.ones_like(angle)]).astype(np.float32)
+    return np.stack([np.cos(angle), np.sin(angle), log_amplitude(np.asarray(amplitude, dtype=np.float64))]).astype(
+        np.float32
+    )
 
 
 def events_input(positive: np.ndarray, negative: np.ndarray) -> np.ndarray:

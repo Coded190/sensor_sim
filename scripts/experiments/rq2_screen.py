@@ -18,7 +18,7 @@ from sensor_sim.scenes.layout import load_setup_tee
 from sensor_sim.scenes.provenance import scene_provenance
 from sensor_sim.sensors.measurements import grab_jobs
 
-RECIPES = (("physical", 32), ("fast", 32), ("fast", 1))
+RECIPES = (("physical", 32), ("approximate", 32), ("approximate", 1))
 
 
 def run(trace, folder):

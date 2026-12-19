@@ -16,7 +16,7 @@ from sensor_sim.cli import build_parser, launch
         ["sensors", "check"],
         ["smoke", "--scenes", "kitchen1"],
         ["collect", "--set", "collect.steps=8"],
-        ["train", "--condition", "stokes", "--version", "fast"],
+        ["train", "--condition", "stokes", "--version", "approximate"],
         ["eval", "--seed", "3"],
         ["report", "--run-dir", "/tmp/x"],
         ["publish-run"],

@@ -47,7 +47,7 @@ class _Session:
     def begin_episode(self, seed=0):
         self.seeds.append(seed)
 
-    def measure_pair(self, packet, versions=("fast", "physical"), sensors=ALL_SENSORS):
+    def measure_pair(self, packet, versions=("approximate", "physical"), sensors=ALL_SENSORS):
         self.measured.append((packet["snapshot_id"], tuple(versions)))
         self.sensors.append(tuple(sensors))
         end = packet["time_s"]
@@ -57,7 +57,7 @@ class _Session:
             view={"snapshot_id": packet["snapshot_id"]},
             sensor_seconds={"rgb": 0.01},
             physical_seconds=0.01,
-            fast_seconds=0.0,
+            approximate_seconds=0.0,
         )
         return pair
 

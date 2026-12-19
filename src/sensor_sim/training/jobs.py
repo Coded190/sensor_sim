@@ -126,7 +126,7 @@ def verify_capture(config, folder, summary):
             if sorted(item.removesuffix(".npy") for item in archive.namelist()) != stored.get("present"):
                 raise ClosedLoopError("reason=capture_archive_mismatch")
     if stored is None:
-        if config.collect.versions != ("fast", "physical") or config.collect.conditions != ("all",):
+        if config.collect.versions != ("approximate", "physical") or config.collect.conditions != ("all",):
             raise ClosedLoopError("reason=legacy_capture_requires_full")
     elif any(stored.get(k) != v for k, v in plan.items()) or not set(plan["derived"]).issubset(stored["present"]):
         raise ClosedLoopError("reason=capture_mismatch")

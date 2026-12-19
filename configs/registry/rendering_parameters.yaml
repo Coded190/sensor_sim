@@ -50,7 +50,7 @@ parameters:
   backends: [mitsuba]
   cost: "Cornell box, 128 px, 32 spp, RTX 5080 (toy scene, not kitchen1): path 2.6-2.8 ms in spectral_polarized against 1.6 ms in rgb, about 1.7x. Measured 2026-12-17, evidence mitsuba-capabilities.json"
   physical: Spectral transport with Mueller matrices; RGB films are its projection to RGB. Only polarization needs the polarized part
-  relevance: Compare physical polarization with the fast normal-based estimate
+  relevance: Compare physical polarization with the approximate normal-based estimate
   validation: Render the same kitchen1 states in both variants and compare films against the P2.6 tolerances
   notes: Monochrome polarized transport uses one beauty channel. The experimental adapter expands it to three channels before Stokes extraction. Validate spatial errors and timing before changing the default.
 
@@ -62,7 +62,7 @@ parameters:
   status: implemented_unverified
   sensors: [rgb, stereo, itof, events, polarization]
   change_class: measurement
-  description: RGB transport for all AOV paths including fast polarization normals. Events denoise replicated luminance.
+  description: RGB transport for all AOV paths including approximate polarization normals. Events denoise replicated luminance.
   source: src/sensor_sim/sensors/mitsuba/variant.py::RGB_VARIANT
   constant: sensor_sim.sensors.mitsuba.variant:RGB_VARIANT
   default: cuda_ad_rgb
@@ -119,7 +119,7 @@ parameters:
   status: implemented_unverified
   sensors: [polarization]
   change_class: measurement
-  description: True for the physical polarization render. Fast polarization never traces polarization; it applies a Fresnel formula to fast RGB normals.
+  description: True for the physical polarization render. Approximate polarization never traces polarization; it applies a Fresnel formula to approximate RGB normals.
   source: src/sensor_sim/sensors/mitsuba/variant.py::VARIANT
   default: true
   runtime: code_change
@@ -366,9 +366,9 @@ parameters:
   units: samples per film pixel
   status: verified
   sensors: [rgb, stereo, polarization, itof, events]
-  stacks: [physical, fast]
+  stacks: [physical, approximate]
   change_class: execution
-  description: Samples per film pixel of every fast and physical render. Fast renders use it too since 2026-12-13.
+  description: Samples per film pixel of every approximate and physical render. Approximate renders use it too since 2026-12-13.
   source: src/sensor_sim/config.py::SensorConfig.spp
   config_path: sensors.spp
   default: 32
@@ -391,7 +391,7 @@ parameters:
   units: px
   status: verified
   sensors: [rgb, stereo, polarization, itof, events]
-  stacks: [physical, fast]
+  stacks: [physical, approximate]
   change_class: execution
   description: Square film of every wrist camera. A multiple of 128 is box-averaged to the 128 x 128 policy input, so film_px above 128 is supersampling.
   source: src/sensor_sim/config.py::SensorConfig.film_px
@@ -488,9 +488,9 @@ parameters:
   units: "-"
   status: implemented_unverified
   sensors: [events]
-  stacks: [physical, fast]
+  stacks: [physical, approximate]
   change_class: measurement
-  description: Always on for fast and physical event frames; render noise between frames would otherwise fire events.
+  description: Always on for approximate and physical event frames; render noise between frames would otherwise fire events.
   source: src/sensor_sim/sensors/mitsuba/backend.py::render_rgb_products
   default: true
   runtime: code_change

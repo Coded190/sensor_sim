@@ -47,12 +47,12 @@ def timing_actor(config: ExperimentConfig):
     """An untrained policy that reads the first requested condition. Collect times it; the expert drives the arm."""
     from sensor_sim.policies.factory import make_policy
 
-    version = "physical" if "physical" in config.collect.versions else "fast"
+    version = "physical" if "physical" in config.collect.versions else "approximate"
     policy = make_policy(config.policy.type, condition=config.collect.conditions[0], **config.policy.options)
     policy.eval()
 
     def act(packet, pair):
-        batch = policy.observation_batch(packet, pair[version], allow_dark=version == "fast")
+        batch = policy.observation_batch(packet, pair[version], allow_dark=version == "approximate")
         return policy.select_action(batch)[0].detach().cpu().numpy()
 
     return act
@@ -154,7 +154,8 @@ def _collect(
         record = json.loads(previous.read_text())
         old = record.get("capture")
         if (old and any(old.get(k) != v for k, v in plan.items())) or (
-            not old and (config.collect.versions != ("fast", "physical") or config.collect.conditions != ("all",))
+            not old
+            and (config.collect.versions != ("approximate", "physical") or config.collect.conditions != ("all",))
         ):
             raise ClosedLoopError("reason=capture_mismatch")
         require_provenance(provenance, record.get("provenance"), previous, required=config.require_scene_provenance)
@@ -341,9 +342,11 @@ def _smoke(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBac
         "physics_step": rows[0]["physics_step"],
         "next_physics_step": rows[0]["next_physics_step"],
         "physics_ticks": [int(row["next_physics_step"]) - int(row["physics_step"]) for row in rows],
-        "rgb_fast_max": float(np.max(images["fast_rgb"])),
+        "rgb_approximate_max": float(np.max(images["approximate_rgb"])),
         "rgb_physical_max": float(np.max(images["physical_rgb"])),
-        "polarization_abs_max": float(np.max(np.abs(images["fast_polarization"] - images["physical_polarization"]))),
+        "polarization_abs_max": float(
+            np.max(np.abs(images["approximate_polarization"] - images["physical_polarization"]))
+        ),
         "hand_delta_m": [float(row["hand_delta_m"]) for row in rows],
         "t_delta_m": [float(row["t_delta_m"]) for row in rows],
         # rows[0] is observed right after reset, so its speed is the settle speed.
@@ -355,17 +358,17 @@ def _smoke(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBac
         "imu_max_abs": float(np.max(np.abs(images["physical_imu"]))),
         "stereo_baseline_m": rows[0]["view"].get("stereo_baseline_m"),
         "camera_origins_m": [row["view"]["camera_origin_m"] for row in rows],
-        "fast_seconds": [row["fast_seconds"] for row in rows],
+        "approximate_seconds": [row["approximate_seconds"] for row in rows],
         "physical_seconds": [row["physical_seconds"] for row in rows],
         "render_seconds": [row["render_seconds"] for row in rows],
         "policy_in_clock": 0,
         "definitions": rows[0]["definitions"],
-        "latency_fast": latency_summary([row["fast_seconds"] for row in rows]),
+        "latency_approximate": latency_summary([row["approximate_seconds"] for row in rows]),
         "latency_physical": latency_summary([row["physical_seconds"] for row in rows]),
     }
     physical_defs = rows[0]["definitions"]["physical"]
     # Continuous same-snapshot stream: finish one packet and record both real-time gates.
-    stream = SensorStream(session, versions=("fast", "physical"))
+    stream = SensorStream(session, versions=("approximate", "physical"))
     stream.submit(env.packet())
     t_need = time.perf_counter()
     obs = stream.finish_until_complete()
@@ -412,7 +415,7 @@ def _smoke(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBac
     gates = {
         "view_matched": report["view_matched"] == 1,
         "physics_ticks": set(report["physics_ticks"]) == {CONTROL_TICKS},
-        "rgb_fast_lit": report["rgb_fast_max"] > 1e-8,
+        "rgb_approximate_lit": report["rgb_approximate_max"] > 1e-8,
         "rgb_physical_lit": report["rgb_physical_max"] > 1e-8,
         "policy_not_in_clock": report["policy_in_clock"] == 0,
         "hand_step": max(report["hand_delta_m"]) <= 1.2,
@@ -442,15 +445,15 @@ def _smoke(config: ExperimentConfig, run: RunLayout, scene: str, env: PhysicsBac
 
 def sensor_check(config: ExperimentConfig, run: RunLayout, scene: str) -> dict:
     """One wrist film at 1 sample per pixel from the kinematic backend; reports every sensor."""
-    from sensor_sim.sensors.methods import FAST
+    from sensor_sim.sensors.methods import APPROXIMATE
 
     with (
         closing(make_env(config, scene, backend="fake")) as env,
         closing(make_sensor_session(config, scene, spp=SMOKE_SPP, run=run)) as session,
     ):
         pair = session.measure_pair(env.packet())
-    reports = {label: sensor_report(pair[label]) for label in ("fast", "physical")}
-    expected = {"fast": FAST, "physical": PHYSICAL}
+    reports = {label: sensor_report(pair[label]) for label in ("approximate", "physical")}
+    expected = {"approximate": APPROXIMATE, "physical": PHYSICAL}
     mismatches = []
     for label, table in expected.items():
         for name, definition in table.items():

@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 
 UNBOUNDED = 2**32 - 1  # Mitsuba prints max_depth -1 as this unsigned value
-LEGACY_DEPTH = {"stokes": 8, "rgb": -1, "rgb_right": -1, "rgb_fast": -1}
+LEGACY_DEPTH = {"stokes": 8, "rgb": -1, "rgb_right": -1, "rgb_approximate": -1}
 
 READ_BACK = (
     "film_px",
@@ -22,6 +22,7 @@ READ_BACK = (
     "analyzer_gain",
     "event_subframes",
     "indirect_itof",
+    "itof_subpixels",
     "rectify_stereo",
     "stereo_parallel",
     "stereo_policy_res",
@@ -81,7 +82,7 @@ def effective(session) -> dict:
         ("stokes", wrist.scene),
         ("rgb", wrist.rgb_scene),
         ("rgb_right", wrist.rgb_scene_right),
-        ("rgb_fast", wrist.rgb_scene_fast),
+        ("rgb_approximate", wrist.rgb_scene_approximate),
     ):
         bound = _BOUND.get(id(scene))
         if bound is None:
@@ -113,6 +114,8 @@ def effective(session) -> dict:
             spp=session.spp,
             event_subframes=session.event_subframes,
             indirect_itof=session.indirect_itof,
+            itof_subpixels=session.itof_subpixels,
+            wrist_itof_subpixels=int(getattr(wrist, "itof_subpixels", 0)),
             rectify_stereo=session.rectify_stereo,
             stereo_parallel=session.stereo_parallel,
         ),
@@ -151,6 +154,8 @@ def mismatches(state: dict, sensors) -> list[str]:
         ("spp", s["spp"]),
         ("event_subframes", s["event_subframes"]),
         ("indirect_itof", s["indirect_itof"]),
+        ("itof_subpixels", s["itof_subpixels"]),
+        ("itof_subpixels", s["wrist_itof_subpixels"]),
         ("rectify_stereo", s["rectify_stereo"]),
         ("stereo_parallel", s["stereo_parallel"]),
     ):

@@ -5,7 +5,7 @@
 ``--run`` is one folder with the evals and traces of both machines. ``--checks`` is the output of ``verify_run.py``; its
 videos give the stills. Writes ``figures/*.png`` (200 dpi), ``figures/*.svg`` and ``results.csv`` (one row per eval).
 
-Fast sensors are blue and physical sensors orange in every figure. Intervals are 95 %.
+Approximate sensors are blue and physical sensors orange in every figure. Intervals are 95 %.
 """
 
 from __future__ import annotations
@@ -31,8 +31,8 @@ from matplotlib.patches import Polygon
 from sensor_sim.tasks.place_t.geometry import TEE_RECTS
 
 SCENE = "kitchen1"
-VERSIONS = ("fast", "physical")
-COLOR = {"fast": "#257de0", "physical": "#f47230"}
+VERSIONS = ("approximate", "physical")
+COLOR = {"approximate": "#257de0", "physical": "#f47230"}
 INK, SOFT, GRID = "#191919", "#666666", "#e4e4e4"
 NAMES = {
     "s0_rgb": "RGB only",
@@ -197,7 +197,7 @@ def act_seeds(run: Run, out: Path) -> None:
         (axes[1], "Mean coverage of the goal, %", 100),
     ):
         for row, condition in enumerate(ORDER):
-            for offset, version in ((-0.17, "fast"), (0.17, "physical")):
+            for offset, version in ((-0.17, "approximate"), (0.17, "physical")):
                 cells = [("act", condition, version, seed) for seed in SEEDS]
                 values = [run.wins(*cell) if limit == 30 else run.coverage(*cell).mean() for cell in cells]
                 mean = float(np.mean(values))
@@ -259,7 +259,7 @@ def gains(run: Run, out: Path) -> None:
     figure, axes = plt.subplots(1, 3, figsize=(12.5, 4.8), layout="constrained", sharey=True, sharex=True)
     for axis, policy in zip(axes, POLICIES, strict=True):
         for row, condition in enumerate(added):
-            for offset, version in ((-0.17, "fast"), (0.17, "physical")):
+            for offset, version in ((-0.17, "approximate"), (0.17, "physical")):
                 y = row + offset
                 seeds = [s for s in SEEDS if run.episodes(policy, condition, version, s)]
                 changes = [
@@ -267,7 +267,7 @@ def gains(run: Run, out: Path) -> None:
                     for s in seeds
                 ]
                 if not changes:
-                    if version == "fast":
+                    if version == "approximate":
                         axis.text(2, row, "not run", va="center", fontsize=9, color=SOFT)
                     continue
                 if len(changes) > 1:
@@ -355,7 +355,11 @@ def fidelity(run: Run, out: Path) -> None:
     figure, axes = plt.subplots(1, 2, figsize=(12.5, 4.4), layout="constrained")
     for row, condition in enumerate(ORDER):
         values = [
-            float((run.coverage("act", condition, "physical", s) - run.coverage("act", condition, "fast", s)).mean())
+            float(
+                (
+                    run.coverage("act", condition, "physical", s) - run.coverage("act", condition, "approximate", s)
+                ).mean()
+            )
             for s in SEEDS
         ]
         axes[0].plot([min(values), max(values)], [row, row], color="#6a4ce2", lw=2, alpha=0.35)
@@ -366,7 +370,7 @@ def fidelity(run: Run, out: Path) -> None:
 
     def change(policy: str, seed: str, room: str, conditions) -> np.ndarray:
         both = [
-            run.coverage(policy, c, "physical", seed, room) - run.coverage(policy, c, "fast", seed, room)
+            run.coverage(policy, c, "physical", seed, room) - run.coverage(policy, c, "approximate", seed, room)
             for c in conditions
         ]
         return np.mean(both, axis=0)  # one value per start pose
@@ -393,13 +397,13 @@ def fidelity(run: Run, out: Path) -> None:
     rows_axis(axes[1], [row[0] for row in rows])
     for axis in axes:
         axis.axvline(0, color=SOFT, lw=1.2, ls=(0, (6, 4)))
-        axis.set_xlabel("points of coverage, physical minus fast")
-    save(figure, out, "09-physical-minus-fast")
+        axis.set_xlabel("points of coverage, physical minus approximate")
+    save(figure, out, "09-physical-minus-approximate")
 
 
 def transfer(run: Run, out: Path) -> None:
     figure, axes = plt.subplots(1, 2, figsize=(11, 4.4), layout="constrained", sharey=True)
-    for axis, trained, other in ((axes[0], "fast", "physical"), (axes[1], "physical", "fast")):
+    for axis, trained, other in ((axes[0], "approximate", "physical"), (axes[1], "physical", "approximate")):
         rows = [(c, run.wins("act", c, trained), run.wins("act", c, trained, f"0-on_{other}")) for c in ORDER]
         pairs(axis, rows, {"color": COLOR[trained]}, {"color": COLOR[other]})
         axis.set_title(f"Trained on {trained} sensors")
@@ -453,7 +457,7 @@ def outcomes(run: Run, out: Path) -> None:
                 )
             left += share
     rows_axis(axis, [NAMES[name] for name in ORDER])
-    axis.set(xlim=(0, 100), xlabel="% of 180 ACT episodes (3 seeds, fast and physical)")
+    axis.set(xlim=(0, 100), xlabel="% of 180 ACT episodes (3 seeds, approximate and physical)")
     figure.legend(loc="outside lower center", ncol=3)
     save(figure, out, "11-outcomes")
 

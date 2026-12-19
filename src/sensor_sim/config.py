@@ -54,7 +54,7 @@ class SensorConfig:
     renderer: str = "mitsuba"
     extra: tuple[str, ...] = ()
     spp: int = 32  # samples per pixel for physical renders; smoke runs use 1
-    # Film width and height of every wrist camera (fast and physical). The
+    # Film width and height of every wrist camera (approximate and physical). The
     # policy reads 128 x 128; an integer multiple is box-averaged down to it.
     film_px: int = 128
     # Path depth of every Mitsuba integrator (RGB family and Stokes). 0 keeps the legacy depths, unbounded RGB
@@ -63,6 +63,9 @@ class SensorConfig:
     save_stokes: bool = True
     event_subframes: int = 1
     indirect_itof: bool = False
+    # Physical iToF renders this many first-hit samples per pixel axis and mixes their returns per pixel, so an
+    # edge pixel holds both surfaces. 0 keeps the pre-2026-12-18 model: VisionSIM on the pixel-averaged depth.
+    itof_subpixels: int = 4
     rectify_stereo: bool = False
     analyzer_gain: int = 0  # electrons per unit radiance. Zero retains ideal physical Stokes.
     # Opt-in render speed-ups for the stereo pair (off in the reference runs).
@@ -80,13 +83,13 @@ class SensorConfig:
 class PolicyConfig:
     type: str = "act"
     condition: str = "all"  # sensor subset the policy reads; see sensors.measurements.SENSOR_CONDITIONS
-    version: str = "physical"  # sensor stack the policy trains and runs on: physical | fast
+    version: str = "physical"  # sensor stack the policy trains and runs on: physical | approximate
     options: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class CollectConfig:
-    versions: tuple[str, ...] = ("fast", "physical")
+    versions: tuple[str, ...] = ("approximate", "physical")
     conditions: tuple[str, ...] = ("all",)
     steps: int = 100  # control steps per collected episode
     episodes: int = 1
@@ -134,7 +137,9 @@ class EvalConfig:
     mode: str = "stream"
     conditions: tuple[str, ...] = ("s0_rgb", "stokes", "stereo", "imu", "itof", "events", "stereo_imu", "all")
     # Study settings. Each one adds to the eval file's name (``eval_key``); the checkpoint stays the same.
-    version: str = ""  # sensors to evaluate on, when they differ from policy.version (trained on fast, run on physical)
+    version: str = (
+        ""  # sensors to evaluate on, when they differ from policy.version (trained on approximate, run on physical)
+    )
     drop_sensors: tuple[str, ...] = ()  # sensors that are missing during the eval
     target_film_px: int = 0
     target_spp: int = 0
@@ -302,7 +307,20 @@ def load_config(path: str | Path | None = None, overrides: list[str] | tuple[str
             key = key.removeprefix("training.")
             key = f"train.{key}"
         _set(data, key, _yaml(raw))
+    _upgrade_stack_names(data)
     return _validate(_build(ExperimentConfig, data, ""))
+
+
+def _upgrade_stack_names(data: dict) -> None:
+    """Rename the old stack name ``fast`` to ``approximate`` in place, so configs from before 2026-12-18 load."""
+    from sensor_sim.stacks import stack_name
+
+    collect, policy, evaluation = (data.get(key) for key in ("collect", "policy", "eval"))
+    if isinstance(collect, dict) and isinstance(collect.get("versions"), (list, tuple)):
+        collect["versions"] = [stack_name(name) for name in collect["versions"]]
+    for section in (policy, evaluation):
+        if isinstance(section, dict) and isinstance(section.get("version"), str):
+            section["version"] = stack_name(section["version"])
 
 
 def to_dict(config: ExperimentConfig) -> dict:
@@ -339,6 +357,8 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
         raise ConfigError("event_subframes must be in [1,256]")
     if config.sensors.max_depth not in (-1, 0) and not 1 <= config.sensors.max_depth <= 64:
         raise ConfigError("sensors.max_depth must be 0 (legacy), -1 (unbounded) or in [1,64]")
+    if not 0 <= config.sensors.itof_subpixels <= 16:
+        raise ConfigError("sensors.itof_subpixels must be 0 (legacy pixel mean) or in [1,16]")
     if config.sensors.analyzer_gain < 0:
         raise ConfigError("negative analyzer gain")
     if config.task.development_starts and config.sensors.challenge not in CELLS:
@@ -375,12 +395,12 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
         raise ConfigError("eval.target_scene requires a pinned SHA-256 digest")
     if config.seed < 0:
         raise ConfigError("seed must be nonnegative")
-    if config.policy.version not in {"fast", "physical"}:
-        raise ConfigError("policy.version must be fast or physical")
+    if config.policy.version not in {"approximate", "physical"}:
+        raise ConfigError("policy.version must be approximate or physical")
     from sensor_sim.sensors.measurements import SENSOR_CONDITIONS
 
     for key, choices, allowed in (
-        ("versions", config.collect.versions, {"fast", "physical"}),
+        ("versions", config.collect.versions, {"approximate", "physical"}),
         ("conditions", config.collect.conditions, set(SENSOR_CONDITIONS)),
     ):
         if not choices or len(set(choices)) != len(choices) or set(choices) - allowed:
@@ -394,8 +414,8 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
             raise ConfigError("probe_validation requires 1 to 10 unfiltered episodes")
     elif config.collect.split not in {"train", "heldout"}:
         raise ConfigError("collect.split must be train or heldout")
-    if config.eval.version not in {"", "fast", "physical"}:
-        raise ConfigError("eval.version must be empty, fast or physical")
+    if config.eval.version not in {"", "approximate", "physical"}:
+        raise ConfigError("eval.version must be empty, approximate or physical")
     unknown = set(config.eval.drop_sensors) - {"rgb", *SENSOR_NAMES}
     if unknown:
         raise ConfigError(f"eval.drop_sensors: unknown sensor(s) {', '.join(sorted(unknown))}")

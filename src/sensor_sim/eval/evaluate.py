@@ -120,13 +120,13 @@ def sync_observation(session: SensorSession, packet: dict, version: str, sensors
 
 
 def sensor_latency_map(sensor_seconds: dict) -> dict[str, dict[str, float]]:
-    """Per-sensor render seconds for the fast and physical stacks from one snapshot's render clocks.
+    """Per-sensor render seconds for the approximate and physical stacks from one snapshot's render clocks.
 
     A sensor that reads another sensor's render is charged that render: physical
-    iToF reads ``rgb``; fast polarization and fast iToF read ``fast_rgb``. So
+    iToF reads ``rgb``; approximate polarization and approximate iToF read ``approximate_rgb``. So
     the entries are standalone costs and do not sum to the stack. Runs recorded
-    before the shared render have their own ``itof``, ``fast_polarization`` and
-    ``fast_itof`` jobs, which are used when present.
+    before the shared render have their own ``itof``, ``approximate_polarization`` and
+    ``approximate_itof`` jobs, which are used when present.
     """
 
     def first(*names: str) -> float | None:
@@ -148,17 +148,17 @@ def sensor_latency_map(sensor_seconds: dict) -> dict[str, dict[str, float]]:
         "events": sensor_seconds.get("events"),
         "imu": sensor_seconds.get("imu"),
     }
-    fast = {
-        "rgb": sensor_seconds.get("fast_rgb"),
-        "polarization": first("fast_polarization", "fast_rgb"),
-        "stereo": pair("fast_stereo_left", "fast_stereo_right"),
-        "itof": first("fast_itof", "fast_rgb"),
-        "events": sensor_seconds.get("fast_events"),
-        "imu": sensor_seconds.get("fast_imu", sensor_seconds.get("imu")),
+    approximate = {
+        "rgb": sensor_seconds.get("approximate_rgb"),
+        "polarization": first("approximate_polarization", "approximate_rgb"),
+        "stereo": pair("approximate_stereo_left", "approximate_stereo_right"),
+        "itof": first("approximate_itof", "approximate_rgb"),
+        "events": sensor_seconds.get("approximate_events"),
+        "imu": sensor_seconds.get("approximate_imu", sensor_seconds.get("imu")),
     }
     return {
         "physical": {key: float(value) for key, value in physical.items() if value is not None},
-        "fast": {key: float(value) for key, value in fast.items() if value is not None},
+        "approximate": {key: float(value) for key, value in approximate.items() if value is not None},
     }
 
 
@@ -242,7 +242,7 @@ def _evaluate(
         initial = env.reset(seed)
         policy.reset(seed)
         session.begin_episode(seed)
-        stream = SensorStream(session, versions=("fast", "physical"))
+        stream = SensorStream(session, versions=("approximate", "physical"))
         sync_snapshots: list[str] = []
         queue: deque[np.ndarray] = deque()
         sensor_seconds = []
@@ -265,7 +265,7 @@ def _evaluate(
                     if observed and current is not None:
                         sync_snapshots.append(current.snapshot_id)
                         step_batch = policy.observation_batch(
-                            current.packet, current.pair[version], allow_dark=version == "fast"
+                            current.packet, current.pair[version], allow_dark=version == "approximate"
                         )
                 else:
                     stream.submit(live)
@@ -308,7 +308,7 @@ def _evaluate(
                     if sync:
                         batch = step_batch
                     else:
-                        batch = policy.observation_batch(obs.packet, measurements, allow_dark=version == "fast")
+                        batch = policy.observation_batch(obs.packet, measurements, allow_dark=version == "approximate")
                     chunk = policy.predict_action_chunk(batch)[0].detach().cpu().numpy()
                     policy_s = float(time.perf_counter() - policy_started)
                     timeline.add(
@@ -347,13 +347,13 @@ def _evaluate(
                             "free_sensor_s": free_sensor_s(kind, policy_s),
                             "sensor_seconds": pair.get("sensor_seconds") or {},
                             "per_sensor": mapped,
-                            "fast_seconds": float(pair.get("fast_seconds", 0.0)),
+                            "approximate_seconds": float(pair.get("approximate_seconds", 0.0)),
                             "physical_seconds": float(pair.get("physical_seconds", 0.0)),
                             "policy_seconds": policy_s,
                         }
                     )
                     sensor_seconds.append(
-                        float(pair["physical_seconds"] if version == "physical" else pair["fast_seconds"])
+                        float(pair["physical_seconds"] if version == "physical" else pair["approximate_seconds"])
                     )
                     event_line(
                         "eval_replan",

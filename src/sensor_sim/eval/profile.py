@@ -53,7 +53,7 @@ from sensor_sim.utils.profiler import Profiler, set_profiler, span
 from sensor_sim.utils.timeline import TimelineRecorder, set_timeline
 
 PASSES = ("spans", "torch", "pyspy", "nsys")
-VERSIONS = ("physical", "fast")
+VERSIONS = ("physical", "approximate")
 # Sensor condition each policy reads. SmolVLA has only an RGB input.
 POLICY_CONDITION = {"act": "all", "diffusion": "all", "smolvla": "s0_rgb"}
 TORCH_PROFILE_STEPS = 27  # wait 2, warmup 5, active 20
@@ -131,7 +131,7 @@ def _forward(policy, packet: dict, measurements: dict, version: str) -> tuple[np
     with span("policy", policy.name, version):
         started = time.perf_counter()
         with span("observation_batch"):
-            batch = policy.observation_batch(packet, measurements, allow_dark=version == "fast")
+            batch = policy.observation_batch(packet, measurements, allow_dark=version == "approximate")
         times["observation_batch_s"] = time.perf_counter() - started
         started = time.perf_counter()
         with span("predict_action_chunk"):
@@ -163,9 +163,9 @@ def sensor_times(pair: dict) -> dict[str, dict[str, float]]:
     """
     from sensor_sim.sensors.measurements import job_frames
 
-    out: dict[str, dict[str, float]] = {"physical": {}, "fast": {}}
+    out: dict[str, dict[str, float]] = {"physical": {}, "approximate": {}}
     for name, seconds in (pair.get("sensor_seconds") or {}).items():
-        if name in ("imu", "fast_imu"):
+        if name in ("imu", "approximate_imu"):
             continue  # legacy key: the whole encode of a stack
         version, sensor, _part = job_frames(str(name))
         out[version][sensor] = out[version].get(sensor, 0.0) + float(seconds)
@@ -219,7 +219,7 @@ def run_isolated(config, env, session, scene, policies, options: ProfileOptions,
                         "sensors": sensor_times(pair),
                         "render_seconds": {k: float(v) for k, v in (pair.get("sensor_seconds") or {}).items()},
                         "pack": {v: float(pair["encode_seconds"][v].get("pack", 0.0)) for v in VERSIONS},
-                        "fast_seconds": float(pair["fast_seconds"]),
+                        "approximate_seconds": float(pair["approximate_seconds"]),
                         "physical_seconds": float(pair["physical_seconds"]),
                         "forwards": {},
                     }
@@ -398,7 +398,7 @@ def run_torch(config, env, session, policies, out: Path, raw: Path) -> dict:
             for version in VERSIONS:
                 tag = f"{policy.name}_{version}"
                 if policy.name == "smolvla":
-                    batch = policy.observation_batch(packet, pair[version], allow_dark=version == "fast")
+                    batch = policy.observation_batch(packet, pair[version], allow_dark=version == "approximate")
                     response = policy.profile_worker(batch, out=raw / tag, repeats=TORCH_PROFILE_STEPS)
                     files[tag] = dict(response.get("files", {}))
                     continue

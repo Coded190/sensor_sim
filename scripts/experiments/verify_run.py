@@ -2,7 +2,7 @@
 
     uv run python scripts/experiments/verify_run.py --run <run> [--run <run2>] --out <folder> [--only sensors|videos]
 
-``sensors``: for each demo set, one sheet with every image sensor (fast and physical, at four steps of one demo),
+``sensors``: for each demo set, one sheet with every image sensor (approximate and physical, at four steps of one demo),
 the IMU curves, a video of all sensors over that demo, and the value ranges. Data comes from ``observations.npz``,
 so the pictures show what the policies trained on.
 
@@ -34,9 +34,9 @@ import matplotlib.pyplot as plt
 from sensor_sim.tasks.place_t.geometry import TEE_RECTS, footprint_overlap
 
 SCENE = "kitchen1"
-VERSIONS = ("fast", "physical")
+VERSIONS = ("approximate", "physical")
 MAX_EVENTS = 3.0  # log(1 + count) drawn at full color
-MAX_DOLP = {"fast": 0.5, "physical": 0.1}
+MAX_DOLP = {"approximate": 0.5, "physical": 0.1}
 SIDE_PX, PANEL_PX, HEAD_PX = 480, 240, 64
 TILE_PX, TILE_HEAD_PX, TILES_PER_ROW = 136, 18, 5
 CONTROL_HZ = 20
@@ -190,7 +190,7 @@ def sensor_report(folder: Path, out: Path, name: str) -> dict:
     figure, axes = plt.subplots(1, 2, figsize=(11, 2.8), layout="constrained")
     for axis, part, title in ((axes[0], slice(0, 3), "IMU channels 1-3"), (axes[1], slice(3, 6), "IMU channels 4-6")):
         for channel, color in zip(range(3), ("#257de0", "#f47230", "#00b894"), strict=True):
-            for version, style in (("fast", "--"), ("physical", "-")):
+            for version, style in (("approximate", "--"), ("physical", "-")):
                 values = data[f"{version}_imu"][:, part][:, channel]
                 axis.plot(values, style, color=color, lw=1, label=f"{version} {'xyz'[channel]}")
         axis.set(title=title, xlabel="control step", ylabel="policy input")
@@ -202,7 +202,9 @@ def sensor_report(folder: Path, out: Path, name: str) -> dict:
         for step in range(count):
             image = Image.new("RGB", (5 * 140, 4 * 152 + 20), "white")
             pen = ImageDraw.Draw(image)
-            label(pen, (4, 2), f"{name}, demo 0, step {step}. Upper two rows: fast. Lower two rows: physical.", 13)
+            label(
+                pen, (4, 2), f"{name}, demo 0, step {step}. Upper two rows: approximate. Lower two rows: physical.", 13
+            )
             for side, version in enumerate(VERSIONS):
                 for index, (title, picture) in enumerate(pictures(version, step).items()):
                     x, y = (index % 5) * 140 + 6, 20 + (side * 2 + index // 5) * 152
@@ -671,7 +673,7 @@ def image_settings(root: Path, side_spp: int) -> str:
     rows = [
         ["RGB", film, spp, small],
         ["Polarization, physical", film, spp, f"{small}, 3 channels"],
-        ["Polarization, fast", "computed from the RGB render's surface normals", spp, f"{small}, 3 channels"],
+        ["Polarization, approximate", "computed from the RGB render's surface normals", spp, f"{small}, 3 channels"],
         ["Stereo, two eyes", f"{film} for each eye", spp, f"{small} for each eye"],
         [
             "iToF",
@@ -745,7 +747,9 @@ def write_index(out: Path, sensors: dict, cells: list[dict], runs: dict[str, Pat
         tables.setdefault(image_settings(run, side_spp), []).append(name)
     parts.append("<h2>Resolution and samples per pixel</h2>")
     for text, names in tables.items():
-        parts.append(f"<p class=note>Runs: {html.escape(', '.join(names))}. Fast and physical use the same values.</p>")
+        parts.append(
+            f"<p class=note>Runs: {html.escape(', '.join(names))}. Approximate and physical use the same values.</p>"
+        )
         parts.append(text)
     if cells:
         parts.append("<h2>Policies</h2>")

@@ -56,7 +56,13 @@ def state(sensors, **change):
             light_transition=False,
         ),
         session=dict(
-            spp=sensors.spp, event_subframes=1, indirect_itof=False, rectify_stereo=False, stereo_parallel=False
+            spp=sensors.spp,
+            event_subframes=1,
+            indirect_itof=False,
+            itof_subpixels=sensors.itof_subpixels,
+            wrist_itof_subpixels=sensors.itof_subpixels,
+            rectify_stereo=False,
+            stereo_parallel=False,
         ),
         camera=dict(max_e_per_unit=None),
     )
@@ -78,6 +84,7 @@ def test_mismatches_catch_silent_fallbacks():
     assert any("film" in e for e in mismatches(state(sensors, scenes__rgb__film=[256, 256]), sensors))
     assert any("spp" in e for e in mismatches(state(sensors, session__spp=64), sensors))
     assert any("analyzer_gain" in e for e in mismatches(state(sensors), replace(sensors, analyzer_gain=10)))
+    assert any("itof_subpixels" in e for e in mismatches(state(sensors, session__wrist_itof_subpixels=0), sensors))
     dim = replace(sensors, challenge="dim")
     assert any("max_e_per_unit" in e for e in mismatches(state(dim), dim))
     assert "no loaded scene" in mismatches(dict(state(sensors), scenes={}), sensors)[0]
@@ -125,7 +132,7 @@ def render(case, **sensors):
         ([256, 32, "physical", None], {}, "rgb"),
         ([128, 32, "physical", None], {"analyzer_gain": 40}, "polarization"),
         ([128, 32, "physical", None], {"event_subframes": 4, "indirect_itof": True, "rectify_stereo": True}, None),
-        ([128, 32, "fast", 2], {}, "rgb"),
+        ([128, 32, "approximate", 2], {}, "rgb"),
     ],
 )
 @pytest.mark.gpu
@@ -177,7 +184,7 @@ def test_mixed_session_variants(tmp_path):
         assert not mismatches(loaded, cfg)
         assert {k: v["variant"] for k, v in loaded["scenes"].items()} == {
             "rgb": "cuda_ad_rgb",
-            "rgb_fast": "cuda_ad_rgb",
+            "rgb_approximate": "cuda_ad_rgb",
             "rgb_right": "cuda_ad_rgb",
             "stokes": "cuda_ad_spectral_polarized",
         }

@@ -7,7 +7,6 @@ success check.
 
 from __future__ import annotations
 
-import json
 from itertools import groupby
 from pathlib import Path
 
@@ -15,6 +14,7 @@ import numpy as np
 
 from sensor_sim.envs.timing import CONTROL_HZ
 from sensor_sim.sensors.base import POLICY_SENSORS
+from sensor_sim.stacks import read_run_json
 
 AXES = ("x_m", "y_m", "z_m", "yaw_rad", "gripper")
 CONTACT_N = 1.0e-4
@@ -91,26 +91,26 @@ def image_summary(array: np.ndarray) -> dict:
     }
 
 
-def version_gap(fast: np.ndarray, physical: np.ndarray) -> dict:
-    """RMSE between the fast and physical policy inputs.
+def version_gap(approximate: np.ndarray, physical: np.ndarray) -> dict:
+    """RMSE between the approximate and physical policy inputs.
 
     ``standardized_rmse`` first gives each channel of each version mean 0 and
     spread 1, which is what the policies read, so a difference in overall
     brightness does not count. 0 is identical, 1.41 is unrelated.
     """
-    axes = (0, *range(2, fast.ndim))
+    axes = (0, *range(2, approximate.ndim))
     raw, scaled = [], []
     moments = []
-    for array in (fast, physical):
+    for array in (approximate, physical):
         mean = array.mean(axis=axes, dtype=np.float64, keepdims=True)
         std = array.std(axis=axes, dtype=np.float64, keepdims=True)
         moments.append((mean[0], np.where(std[0] > 1e-6, std[0], 1.0)))
-    for a, b in zip(fast, physical, strict=True):
+    for a, b in zip(approximate, physical, strict=True):
         raw.append(np.mean((a.astype(np.float64) - b) ** 2))
         scaled.append(np.mean(((a - moments[0][0]) / moments[0][1] - (b - moments[1][0]) / moments[1][1]) ** 2))
     return {
         "rmse": float(np.sqrt(np.mean(raw))),
-        "fast_std": float(fast.std(dtype=np.float64)),
+        "approximate_std": float(approximate.std(dtype=np.float64)),
         "physical_std": float(physical.std(dtype=np.float64)),
         "standardized_rmse": float(np.sqrt(np.mean(scaled))),
     }
@@ -118,7 +118,7 @@ def version_gap(fast: np.ndarray, physical: np.ndarray) -> dict:
 
 def dataset_summary(folder: Path) -> dict:
     """Summary of one ``episodes/<scene>`` folder. Reads every image once, one sensor at a time."""
-    rows = json.loads((Path(folder) / "transitions.json").read_text(encoding="utf-8"))
+    rows = read_run_json(Path(folder) / "transitions.json")
     episodes = [episode_summary(list(group)) for _, group in groupby(rows, key=lambda row: row.get("episode", 0))]
     label = np.array([row.get("label", row["action"]) for row in rows], dtype=np.float64)
     start = np.array([item["t_start_m"] for item in episodes])
@@ -140,16 +140,16 @@ def dataset_summary(folder: Path) -> dict:
         "review": unusual(episodes),
         "per_episode": episodes,
         "inputs": {},
-        "fast_vs_physical": {},
+        "approximate_vs_physical": {},
     }
     with np.load(Path(folder) / "observations.npz") as stored:
         for name in ("rgb", *POLICY_SENSORS, "stereo_right", "imu"):
             pair = {}
-            for version in ("fast", "physical"):
+            for version in ("approximate", "physical"):
                 key = f"{version}_{name}"
                 if key in stored.files:
                     pair[version] = stored[key]
                     summary["inputs"][key] = image_summary(pair[version])
             if len(pair) == 2:
-                summary["fast_vs_physical"][name] = version_gap(pair["fast"], pair["physical"])
+                summary["approximate_vs_physical"][name] = version_gap(pair["approximate"], pair["physical"])
     return summary

@@ -33,8 +33,8 @@ def test_keys_name_every_setting_that_changes_the_result():
     assert _keys("train.episodes=10") == ("0-demos10", "0-demos10")
     dropout = ("policy.options.modality_dropout=0.3", "policy.options.dropout_rgb=true")
     assert _keys(*dropout, "eval.drop_sensors=[itof]") == ("0-dropout0.3rgb", "0-dropout0.3rgb-without_itof")
-    assert _keys("policy.version=fast", "eval.version=physical") == ("0", "0-on_physical")
-    assert _keys("policy.version=fast", "eval.version=fast") == ("0", "0")
+    assert _keys("policy.version=approximate", "eval.version=physical") == ("0", "0-on_physical")
+    assert _keys("policy.version=approximate", "eval.version=approximate") == ("0", "0")
     assert _keys("eval.challenge=camouflage") == ("0", "0-in_camouflage")
 
 
@@ -112,14 +112,14 @@ def test_rgb_is_dropped_only_when_asked():
 def test_a_cross_version_eval_measures_the_other_sensors_and_keeps_its_own_file(tmp_path):
     config = load_config(
         None,
-        ["sim.type=fake", "eval.mode=sync", "eval.steps=2", "eval.episodes=1", "policy.version=fast"]
+        ["sim.type=fake", "eval.mode=sync", "eval.steps=2", "eval.episodes=1", "policy.version=approximate"]
         + ["eval.version=physical", "policy.condition=s0_rgb"],
     )
     session = _Session()
     record = evaluate._evaluate(config, RunLayout(tmp_path), "kitchen1", _Policy(), _Env(), session)
     assert all(versions == ("physical",) for _, versions in session.measured)
-    assert (record["version"], record["sensor_version"]) == ("fast", "physical")
-    assert RunLayout(tmp_path).eval_file("kitchen1", "fast", "s0_rgb", "act", "0-on_physical").is_file()
+    assert (record["version"], record["sensor_version"]) == ("approximate", "physical")
+    assert RunLayout(tmp_path).eval_file("kitchen1", "approximate", "s0_rgb", "act", "0-on_physical").is_file()
 
 
 def test_dim_scales_every_light_and_limits_the_exposure():
@@ -182,12 +182,12 @@ def _study(run: RunLayout, condition: str, version: str, key: str, coverage: lis
 def test_study_tables_pair_each_row_with_its_own_reference(tmp_path):
     run = RunLayout(tmp_path)
     _eval(run, "act", "s0_rgb", "physical", [0.4, 0.6, 0.8])
-    _eval(run, "act", "s0_rgb", "fast", [0.9, 0.9, 0.9])
+    _eval(run, "act", "s0_rgb", "approximate", [0.9, 0.9, 0.9])
     _eval(run, "act", "itof", "physical", [0.5, 0.7, 0.9])
     write_results(load_config(None, ["scenes=[kitchen1]"]), run)
     assert "# Studies" not in (run.report / "results.md").read_text()
 
-    _study(run, "s0_rgb", "fast", "0-on_physical", [0.2, 0.4, 0.6])
+    _study(run, "s0_rgb", "approximate", "0-on_physical", [0.2, 0.4, 0.6])
     _study(run, "itof", "physical", "0-without_itof", [0.1, 0.3, 0.5], dropped=["itof"])
     _study(run, "itof", "physical", "0-in_camouflage", [0.5, 0.7, 0.9], challenge="camouflage")
     _study(run, "s0_rgb", "physical", "0-in_camouflage", [0.0, 0.2, 0.4], challenge="camouflage")
@@ -199,7 +199,7 @@ def test_study_tables_pair_each_row_with_its_own_reference(tmp_path):
     assert len(payload["cells"]) == 3  # study files stay out of the main table
     tables = payload["studies"]["tables"]
     changes = {name: [round(row["coverage_change"], 6) for row in rows] for name, rows in tables.items()}
-    assert changes["cross"] == [-0.2]  # against the policy trained on physical, not against its own fast eval
+    assert changes["cross"] == [-0.2]  # against the policy trained on physical, not against its own approximate eval
     assert changes["drop"] == [-0.4]
     assert sorted(changes["camouflage"]) == [-0.4, 0.0]
     assert changes["camouflage_gain"] == [0.5]

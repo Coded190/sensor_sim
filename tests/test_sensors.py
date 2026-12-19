@@ -1,4 +1,4 @@
-"""Fast sensor models and the sensor comparison metrics."""
+"""Approximate sensor models and the sensor comparison metrics."""
 
 from __future__ import annotations
 
@@ -8,9 +8,8 @@ import pytest
 from sensor_sim.sensors.methods import (
     disparity_from_depth,
     homodyne_phase,
+    imu_adc,
     imu_from_positions,
-    quantize,
-    stokes_policy_image,
     v2e_counts,
 )
 from sensor_sim.sensors.metrics import (
@@ -22,15 +21,6 @@ from sensor_sim.sensors.metrics import (
     stokes_mae,
     vector_mae,
 )
-
-
-def test_stokes_image_is_zero_at_equal_channels_and_uses_s0():
-    shape = (4, 4)
-    stokes = {name: np.zeros(shape) for name in ("s0", "s1", "s2", "s3")}
-    stokes["s0"][:] = 1.0
-    image = stokes_policy_image(stokes)
-    assert image.shape == (4, 4, 3)
-    assert np.allclose(image, 0.5)
 
 
 def test_disparity_shrinks_as_depth_grows():
@@ -62,8 +52,19 @@ def test_imu_acceleration_matches_a_constant_speedup():
     yaw = np.zeros(4)
     signal = imu_from_positions(positions, yaw, dt_s=1.0)
     assert signal[0] == pytest.approx(1.0)
-    quantized = quantize(signal, step=0.5)
-    assert quantized[0] == pytest.approx(1.0)
+
+
+def test_imu_adc_rounds_to_the_bmi088_lsb_and_saturates():
+    from sensor_sim.sensors import hardware
+
+    assert hardware.IMU_ACC_LSB == pytest.approx(9.80665 / 1365)
+    assert hardware.IMU_GYRO_LSB == pytest.approx(np.radians(1.0) / 16.384)
+    reading = imu_adc(np.array([9.8, 0.003, -0.004, 0.0004, 0.0006, 100.0]))
+    assert reading[0] == pytest.approx(round(9.8 / hardware.IMU_ACC_LSB) * hardware.IMU_ACC_LSB, rel=1e-6)
+    assert reading[1] == 0.0 and reading[2] == pytest.approx(-hardware.IMU_ACC_LSB, rel=1e-6)
+    assert reading[3] == 0.0 and reading[4] == pytest.approx(hardware.IMU_GYRO_LSB, rel=1e-6)
+    assert reading[5] == pytest.approx(hardware.IMU_GYRO_LIMIT, rel=1e-6)  # 2000 deg/s
+    assert imu_adc(np.array([500.0, 0, 0, 0, 0, 0]))[0] == pytest.approx(hardware.IMU_ACC_LIMIT, rel=1e-6)
 
 
 def test_stokes_and_depth_masks():
@@ -106,16 +107,16 @@ def test_itof_taps_decode_back_to_depth():
     assert np.isfinite(missed).all()
 
 
-def test_fast_events_use_log_contrast():
+def test_approximate_events_use_log_contrast():
     """A +50 % step is 0.405 in log intensity, two 0.2 thresholds, at any brightness above v2e's linear knee."""
-    from sensor_sim.sensors.emulated import fast_events
+    from sensor_sim.sensors.emulated import approximate_events
 
     def step(first, last):
-        _none, reference = fast_events(None, first)
-        return fast_events(reference, last)[0]
+        _none, reference = approximate_events(None, first)
+        return approximate_events(reference, last)[0]
 
     frame = np.full((2, 2), 0.5)
-    assert fast_events(None, frame)[0].sum() == 0.0
+    assert approximate_events(None, frame)[0].sum() == 0.0
     assert step(frame, frame).sum() == 0.0
     counts = step(frame, frame * 1.5)
     assert np.all(counts[0] == 2.0) and np.all(counts[1] == 0.0)
@@ -123,19 +124,19 @@ def test_fast_events_use_log_contrast():
     assert np.all(step(frame * 1.5, frame)[1] == 2.0)
 
 
-def test_fast_events_add_up_slow_changes():
+def test_approximate_events_add_up_slow_changes():
     """Ten +10 % steps are 0.953 in log intensity: four 0.2 thresholds. Comparing only the last two frames fired none."""
-    from sensor_sim.sensors.emulated import fast_events
+    from sensor_sim.sensors.emulated import approximate_events
 
     frame = np.full((2, 2), 0.2)
-    counts, reference = fast_events(None, frame)
+    counts, reference = approximate_events(None, frame)
     for _ in range(10):
         frame = frame * 1.1
-        new, reference = fast_events(reference, frame)
+        new, reference = approximate_events(reference, frame)
         counts = counts + new
     assert np.all(counts[0] == 4.0) and np.all(counts[1] == 0.0)
     for _ in range(5):  # a static image fires nothing, whatever is left below the threshold
-        new, reference = fast_events(reference, frame)
+        new, reference = approximate_events(reference, frame)
         assert new.sum() == 0.0
 
 
@@ -179,7 +180,7 @@ def test_ideal_imu_reads_gravity_at_rest_and_the_turn_rate():
     assert ideal_imu(turning, 0.002)[5] == pytest.approx(0.5, rel=1e-6)
 
 
-def test_fast_polarization_follows_the_fresnel_diffuse_model():
+def test_approximate_polarization_follows_the_fresnel_diffuse_model():
     from sensor_sim.sensors.polarization import diffuse_dolp, fresnel_diffuse_stokes, linear_polarization
 
     assert diffuse_dolp(np.array(1.0)) == pytest.approx(0.0)
@@ -192,13 +193,52 @@ def test_fast_polarization_follows_the_fresnel_diffuse_model():
     dolp, aolp = linear_polarization(stokes)
     assert dolp[0, 0] == pytest.approx(float(diffuse_dolp(np.array(0.5))), rel=1e-3)
     assert abs(np.cos(aolp[0, 0])) == pytest.approx(1.0, abs=1e-3)  # parallel to the plane of incidence
-    assert stokes["s3"][0, 0] == 0.0
+    assert set(stokes) == {"s0", "s1", "s2"}  # a DoFP camera measures no S3
 
 
 def test_each_centre_render_is_made_once():
     from sensor_sim.sensors.measurements import grab_jobs
 
-    jobs = grab_jobs({"hand_pose": np.eye(4)}, spp=32, versions=("fast", "physical"))
+    jobs = grab_jobs({"hand_pose": np.eye(4)}, spp=32, versions=("approximate", "physical"))
     centre = [(name, camera, spp) for name, camera, spp, offset in jobs if offset is None]
-    assert [name for name, *_ in centre] == ["polarization", "rgb", "events", "fast_rgb", "fast_events"]
-    assert {spp for _, _, spp, _ in jobs} == {32}  # fast and physical differ in the sensor model only
+    assert [name for name, *_ in centre] == ["polarization", "rgb", "events", "approximate_rgb", "approximate_events"]
+    assert {spp for _, _, spp, _ in jobs} == {32}  # approximate and physical differ in the sensor model only
+    # With sub-pixel iToF the physical stack adds its own one-sample-per-sub-pixel first-hit render.
+    jobs = grab_jobs({"hand_pose": np.eye(4)}, spp=32, versions=("approximate", "physical"), itof_subpixels=4)
+    assert ("itof", "itof", 1, None) in jobs
+    only_itof = grab_jobs({"hand_pose": np.eye(4)}, spp=32, versions=("physical",), sensors=("itof",), itof_subpixels=4)
+    assert [name for name, *_ in only_itof] == ["itof"]
+
+
+def test_physical_imu_noise_matches_the_bmi088_densities_after_the_adc():
+    """Stationary sensor, 4 s at the 500 Hz pose rate: per-sample sigma = density / sqrt(dt) within 5 %."""
+    from sensor_sim.envs.timing import PHYSICS_DT
+    from sensor_sim.sensors import hardware
+    from sensor_sim.sensors.emulated import visionsim_imu
+
+    poses = np.repeat(np.eye(4)[None], 2000, axis=0)
+    readings = list(visionsim_imu(poses, PHYSICS_DT))
+    signal = np.array([imu_adc(np.concatenate([r["acc_reading"], r["gyro_reading"]])) for r in readings])
+    acc_sigma = hardware.IMU_ACC_NOISE_DENSITY / np.sqrt(PHYSICS_DT)  # 0.0504 m/s^2
+    gyro_sigma = hardware.IMU_GYRO_NOISE_DENSITY / np.sqrt(PHYSICS_DT)  # 0.00546 rad/s, about 5 LSB
+    assert np.std(signal[:, :3], axis=0) == pytest.approx(np.full(3, acc_sigma), rel=0.05)
+    assert np.std(signal[:, 3:], axis=0) == pytest.approx(np.full(3, gyro_sigma), rel=0.05)
+    assert np.mean(signal[:, 2]) == pytest.approx(9.8, abs=0.01)  # specific force at rest, world up
+
+
+def test_every_definition_a_measurement_can_carry_has_three_fidelity_tiers():
+    from sensor_sim.sensors.methods import APPROXIMATE, LEGACY_PHYSICAL_ITOF, METHOD_TIERS, PHYSICAL, method_tiers
+
+    names = set(APPROXIMATE.values()) | {LEGACY_PHYSICAL_ITOF}
+    for name in (*PHYSICAL.values(), LEGACY_PHYSICAL_ITOF):
+        names |= {name, name.removesuffix("_noisy")}
+    assert names <= set(METHOD_TIERS)
+    for name in names:
+        tiers = method_tiers(name)
+        assert set(tiers) == {"render", "sensor", "temporal"} and all(tiers.values())
+    # The two stacks share render and temporal tiers except where the audit records a difference (polarization).
+    for sensor in ("rgb", "stereo", "events", "imu"):
+        physical, approximate = method_tiers(PHYSICAL[sensor]), method_tiers(APPROXIMATE[sensor])
+        assert (physical["render"], physical["temporal"]) == (approximate["render"], approximate["temporal"])
+    with pytest.raises(KeyError, match="unknown_method"):
+        method_tiers("fast_rgb")

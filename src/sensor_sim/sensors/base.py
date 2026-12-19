@@ -3,7 +3,7 @@
 A sensor backend renders the wrist sensors for one scene. It is built once per
 run by ``build(scene, spp=..., sensors=SensorConfig, frames_dir=...)`` and returns
 a ``SensorSession`` (``sensor_sim.sensors.stream``), whose ``render(packet,
-camera, spp, offset)`` is one simulator call. Fast and physical measurements
+camera, spp, offset)`` is one simulator call. Approximate and physical measurements
 are both derived from those renders (``sensor_sim.sensors.measurements``).
 
 To add a renderer, create ``sensor_sim/sensors/<name>/`` and register a builder:

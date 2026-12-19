@@ -22,7 +22,7 @@ sensors:
 policy:
   type: act
   condition: all       # s0_rgb | stokes | stereo | itof | events | imu | stereo_imu | all
-  version: physical    # sensor stack used for training and control: physical | fast
+  version: physical    # sensor stack used for training and control: physical | approximate
 
 collect:
   steps: 100           # 5 s per expert episode at 20 Hz; first contact is at step 46 to 65

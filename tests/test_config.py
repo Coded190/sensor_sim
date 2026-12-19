@@ -62,7 +62,7 @@ def test_overrides_are_typed():
     "override, message",
     [
         ("train.stepz=3", "unknown key"),
-        ("train.steps=fast", "integer"),
+        ("train.steps=approximate", "integer"),
         ("sensors.stereo_parallel=1", "true or false"),
         ("bogus", "key=value"),
     ],
@@ -86,7 +86,7 @@ def test_one_policy_type_can_have_its_own_training_recipe():
     assert config.recipe("act").steps == config.recipe().steps == 500
 
 
-@pytest.mark.parametrize("value", ["{act: {step: 5}}", "{act: {steps: 0}}", "{act: {steps: fast}}", "{act: 5}"])
+@pytest.mark.parametrize("value", ["{act: {step: 5}}", "{act: {steps: 0}}", "{act: {steps: approximate}}", "{act: 5}"])
 def test_a_wrong_training_recipe_is_refused(value):
     with pytest.raises(ConfigError):
         load_config(None, [f"train.policies={value}"])

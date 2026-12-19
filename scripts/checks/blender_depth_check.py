@@ -190,7 +190,7 @@ def main() -> int:
     config, packets = wrist_packets(args.film)
     session = make_sensor_session(config, SCENE)
     try:
-        ours = [session.render(packet, camera="fast_rgb", spp=32) for packet in packets]
+        ours = [session.render(packet, camera="approximate_rgb", spp=32) for packet in packets]
     finally:
         session.close()
     views = [packet["mitsuba_snapshot"]["wrist_camera"] for packet in packets]

@@ -61,7 +61,7 @@ def compare(reference, folder, limits=None):
 
 def summary(folder):
     rows = json.loads((folder / "transitions.json").read_text())
-    elapsed = [row["physical_seconds"] + row["fast_seconds"] for row in rows]
+    elapsed = [row["physical_seconds"] + row["approximate_seconds"] for row in rows]
     episodes = len({row["episode"] for row in rows})
     return {
         "frames": len(rows),

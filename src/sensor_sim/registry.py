@@ -39,7 +39,7 @@ IMPLEMENTED = ("verified", "implemented_unverified", "experimental")
 CHANGE_CLASSES = ("scene_semantics", "measurement", "execution")
 RUNTIME = ("per_render", "per_episode", "per_run", "rebuild", "code_change", "none")
 SENSORS = ("rgb", "stereo", "polarization", "itof", "events", "imu")
-STACKS = ("physical", "fast")
+STACKS = ("physical", "approximate")
 REQUIRED = ("id", "name", "category", "kind", "units", "status", "sensors", "change_class", "description")
 OPTIONAL = (
     "source",

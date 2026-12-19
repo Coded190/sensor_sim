@@ -2,7 +2,7 @@
 
 Each call renders one camera of one frozen snapshot: ``polarization`` returns
 the Stokes film, anything else returns RGB plus depth and albedo AOVs (and
-shading normals for the fast stack). Stereo eyes are the same camera shifted by
+shading normals for the approximate stack). Stereo eyes are the same camera shifted by
 ``offset``.
 """
 
@@ -87,6 +87,7 @@ class MitsubaWrist:
             enable_distance_aov,
             install_tee_mesh,
             load_kitchen_scene,
+            render_itof_samples,
             render_rgb_products,
             render_wrist_products,
             rgb_integrator,
@@ -100,6 +101,8 @@ class MitsubaWrist:
 
         require_challenge(challenge)
         self.analyzer_gain = 0
+        # Sub-pixel samples per axis of the physical iToF render (render_itof_samples); 0 renders none.
+        self.itof_subpixels = 0
         self.raised_view = challenge.split("-")[-1] if challenge in CELLS else ""
         self.light_scale = light_transition if challenge == "light-transition" else None
         bundle = bundle_dir(data_root(), scene)
@@ -122,10 +125,10 @@ class MitsubaWrist:
         # Second RGB scene so parallel stereo can bind left and right without sharing Mitsuba state.
         self.rgb_scene_right = load_kitchen_scene(bundle, bundle / "geometry", [], room_colors=room_colors)
         install_tee_mesh(self.rgb_scene_right, obj, tee_bsdf)
-        # A recorded graph is tied to one integrator and one spp. The fast stack gets its own loaded
+        # A recorded graph is tied to one integrator and one spp. The approximate stack gets its own loaded
         # scene, so it keeps its replay when its spp differs.
-        self.rgb_scene_fast = load_kitchen_scene(bundle, bundle / "geometry", [], room_colors=room_colors)
-        install_tee_mesh(self.rgb_scene_fast, obj, tee_bsdf)
+        self.rgb_scene_approximate = load_kitchen_scene(bundle, bundle / "geometry", [], room_colors=room_colors)
+        install_tee_mesh(self.rgb_scene_approximate, obj, tee_bsdf)
         room_path = placement_path(scene)
         if room_path.is_file():
             authored = json.loads(room_path.read_text(encoding="utf-8"))
@@ -148,7 +151,7 @@ class MitsubaWrist:
                     "filename": str(ply),
                     "bsdf": {"type": "diffuse", "reflectance": {"type": "rgb", "value": GOAL_OUTLINE_COLOR}},
                 }
-                for render_scene in (self.scene, self.rgb_scene, self.rgb_scene_right, self.rgb_scene_fast):
+                for render_scene in (self.scene, self.rgb_scene, self.rgb_scene_right, self.rgb_scene_approximate):
                     render_scene["goal_outline"] = marking
         if challenge in CELLS:
             configure_raised(self, challenge)
@@ -156,18 +159,18 @@ class MitsubaWrist:
             lighting = load_lighting(bundle.parent, room_colors)
             if lighting is None:
                 raise ValueError(f"reason=dim_needs_lighting scene={scene}; run `sensor-sim scenes light` first")
-            for render_scene in (self.scene, self.rgb_scene, self.rgb_scene_right, self.rgb_scene_fast):
+            for render_scene in (self.scene, self.rgb_scene, self.rgb_scene_right, self.rgb_scene_approximate):
                 apply_lighting(render_scene, dim_lighting(lighting))
         reuse = bool(self.scene.get("integrator", {}).get("reuse_graph"))
         # Each scene gets its own dicts: a loaded integrator keeps one recorded graph.
-        # Physical iToF, fast polarization and the event denoiser read normals. The right eye needs none.
+        # Physical iToF, approximate polarization and the event denoiser read normals. The right eye needs none.
         self.rgb_scene["integrator"] = rgb_integrator(reuse, normals=True)
-        self.rgb_scene_fast["integrator"] = rgb_integrator(reuse, normals=True)
+        self.rgb_scene_approximate["integrator"] = rgb_integrator(reuse, normals=True)
         self.rgb_scene_right["integrator"] = rgb_integrator(reuse)
         self.max_depth = int(max_depth)
         if self.max_depth:
             # One depth for every path tracer, however deep the Stokes and AOV wrappers nest it.
-            for render_scene in (self.scene, self.rgb_scene, self.rgb_scene_right, self.rgb_scene_fast):
+            for render_scene in (self.scene, self.rgb_scene, self.rgb_scene_right, self.rgb_scene_approximate):
                 tracers = list(path_tracers(render_scene["integrator"]))
                 if len(tracers) != 1:
                     raise ValueError(f"reason=path_depth_target tracers={len(tracers)}")
@@ -175,10 +178,11 @@ class MitsubaWrist:
         if self.stereo_policy_res:
             self._policy_res_film(self.rgb_scene)
             self._policy_res_film(self.rgb_scene_right)
-            self._policy_res_film(self.rgb_scene_fast)
+            self._policy_res_film(self.rgb_scene_approximate)
         self.apply = apply_snapshot
         self.render_stokes = render_wrist_products
         self.render_rgb = render_rgb_products
+        self.render_itof = render_itof_samples
         self.spp = int(spp)
         self.seed = seed
         self.folder = Path(frames_dir) if frames_dir is not None else cache_root() / "frames" / scene
@@ -204,7 +208,7 @@ class MitsubaWrist:
         from sensor_sim.sensors.mitsuba.backend import release_scene
 
         self._closed = True
-        for render_scene in (self.scene, self.rgb_scene, self.rgb_scene_right, self.rgb_scene_fast):
+        for render_scene in (self.scene, self.rgb_scene, self.rgb_scene_right, self.rgb_scene_approximate):
             release_scene(render_scene)
         self._last_rgb_snapshot.clear()
         gc.collect()
@@ -252,7 +256,7 @@ class MitsubaWrist:
                 "target_m": (np.asarray(camera_pose["target_m"], dtype=np.float64) + shift).tolist(),
             }
         if self.film_px is not None:
-            # Every wrist camera, fast and physical, renders the same film size.
+            # Every wrist camera, approximate and physical, renders the same film size.
             wrist = dict(payload["wrist_camera"])
             wrist["width"] = wrist["height"] = self.film_px
             payload["wrist_camera"] = wrist
@@ -261,9 +265,9 @@ class MitsubaWrist:
             wrist["width"] = int(POLICY_IMAGE)
             wrist["height"] = int(POLICY_IMAGE)
             payload["wrist_camera"] = wrist
-        # ``fast_rgb`` and ``fast_intensity`` are the fast stack's cameras: same view, fast scene.
-        fast = camera.startswith("fast_")
-        camera = camera.removeprefix("fast_")
+        # ``approximate_rgb`` and ``approximate_intensity`` are the approximate stack's cameras: same view, approximate scene.
+        approximate = camera.startswith("approximate_")
+        camera = camera.removeprefix("approximate_")
         samples = self.spp if spp is None else int(spp)
         # Events are brightness changes between two renders. New noise in each
         # render would read as change: at 1 spp, 59% of a static frame fired.
@@ -294,13 +298,21 @@ class MitsubaWrist:
 
                 write_stokes(products["stokes"], path)
             return products
+        if camera == "itof":
+            # Physical iToF's own first-hit samples, on the centre view of the RGB scene.
+            if self.itof_subpixels < 1:
+                raise ValueError("reason=itof_render_disabled itof_subpixels=0")
+            with span("apply_snapshot"):
+                self.apply(self.rgb_scene, payload)
+            self._last_rgb_snapshot[id(self.rgb_scene)] = packet.get("snapshot_id")
+            return self.render_itof(self.rgb_scene, self.itof_subpixels, seed)
         # The right-eye twin scene is used when parallel stereo sets _force_eye.
         eye = getattr(self._force_eye, "value", "left")
         use_right = eye == "right"
         if use_right:
             rgb_scene = self.rgb_scene_right
-        elif fast or samples != self.spp:
-            rgb_scene = self.rgb_scene_fast
+        elif approximate or samples != self.spp:
+            rgb_scene = self.rgb_scene_approximate
         else:
             rgb_scene = self.rgb_scene
         snap_id = packet.get("snapshot_id")
@@ -352,9 +364,11 @@ def build_session(scene: str, *, spp: int, sensors, seed: int = 0, frames_dir: P
     )
     wrist.save_stokes = sensors.save_stokes
     wrist.analyzer_gain = sensors.analyzer_gain
+    wrist.itof_subpixels = sensors.itof_subpixels
     session = SensorSession(wrist, spp=spp, stereo_parallel=sensors.stereo_parallel)
     session.event_subframes = sensors.event_subframes
     session.indirect_itof = sensors.indirect_itof
+    session.itof_subpixels = sensors.itof_subpixels
     session.rectify_stereo = sensors.rectify_stereo
     if sensors.challenge == "dim":
         session.camera.max_e_per_unit = DIM_MAX_E_PER_UNIT
