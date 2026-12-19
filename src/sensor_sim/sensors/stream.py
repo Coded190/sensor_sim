@@ -49,7 +49,7 @@ class SensorStream:
     Policy always consumes ``latest_complete`` only — never mixed snapshot_ids.
     """
 
-    def __init__(self, session: SensorSession, versions: tuple[str, ...] = ("fast", "physical")) -> None:
+    def __init__(self, session: SensorSession, versions: tuple[str, ...] = ("approximate", "physical")) -> None:
         self.session = session
         self.versions = tuple(versions)
         self._in_flight: _InFlightSnapshot | None = None
@@ -122,7 +122,9 @@ class SensorStream:
         return str(self._in_flight.packet.get("snapshot_id"))
 
     def _start(self, packet: dict) -> None:
-        jobs = grab_jobs(packet, spp=self.session.spp, versions=self.versions)
+        jobs = grab_jobs(
+            packet, spp=self.session.spp, versions=self.versions, itof_subpixels=self.session.itof_render()
+        )
         self._in_flight = _InFlightSnapshot(
             packet=packet,
             versions=self.versions,
@@ -182,7 +184,7 @@ class SensorStream:
         right = self._in_flight.jobs[1][0]
         pairs = {
             ("stereo_left", "stereo_right"),
-            ("fast_stereo_left", "fast_stereo_right"),
+            ("approximate_stereo_left", "approximate_stereo_right"),
         }
         return (left, right) in pairs
 
@@ -347,10 +349,31 @@ class SensorSession:
     def __init__(
         self, render, *, itof=None, events=None, imu=None, spp: int = 32, stereo_parallel: bool = False
     ) -> None:
-        self.event_subframes = 1
+        # 0: adaptive ESIM sub-frames (default since 2026-12-18); 1: one frame per snapshot; K: K uniform frames.
+        self.event_subframes = 0
+        self.event_subframes_max = 16
+        self.event_response = "log"
+        # Light scale of the scene (scenes.challenges): the event log floor follows it (methods.event_floor).
+        self.event_light_scale = 1.0
+        # "bmi088" adds the part's fixed errors and filters (sensors/imu_model.py; build_session's default since
+        # 2026-12-18); a bare session keeps VisionSIM noise and bias alone.
+        self.imu_model = "visionsim"
+        self._imu_errors: dict | None = None
+        # build_session sets the configured model (phasor by default); a bare session keeps the sampled model.
+        self.itof_model = "samples"
+        self.itof_frequencies_hz: tuple[float, ...] = (20e6,)
         self.rectify_stereo = False
         self.indirect_itof = False
+        self.polarization_sensor = "dofp"
+        # Physical iToF sub-pixel samples per axis (SensorConfig.itof_subpixels). A bare session has no
+        # renderer for the ``itof`` camera, so it keeps the pixel-mean model; build_session sets the config value.
+        self.itof_subpixels = 0
         self._previous_event_packet: dict | None = None
+        self._previous_event_frame: np.ndarray | None = None
+        # Physical RGB and stereo exposure (SensorConfig.rgb_exposure_ms); 0 is instant, as a bare session keeps.
+        self.rgb_exposure_s = 0.0
+        self.rgb_exposure_subframes = 4
+        self._previous_exposure_packet: dict | None = None
         self.render = render
         self.spp = int(spp)
         # Opt-in: render both stereo eyes on two threads (falls back if the renderer is not thread-safe).
@@ -381,29 +404,42 @@ class SensorSession:
         this episode, each from its own ``SeedSequence([seed, stream])``.
         """
         self._previous_event_packet = None
+        self._previous_event_frame = None
+        self._previous_exposure_packet = None
         self.camera.begin_episode(seed)
         self._seed = int(seed)
         self._imu_rng = np.random.default_rng(np.random.SeedSequence([self._seed, IMU_STREAM]))
+        self._imu_errors = None
+        if self.imu_model == "bmi088":
+            from sensor_sim.sensors.imu_model import draw_errors
+
+            # Its own stream, so the noise draws match a visionsim-model session of the same seed.
+            self._imu_errors = draw_errors(np.random.default_rng(np.random.SeedSequence([self._seed, IMU_STREAM, 1])))
         self._emulator = None
         self._bias_acc = None
         self._bias_gyro = None
         self._event_reference = None
         event_line("sensor_episode_reset")
 
+    def itof_render(self) -> int:
+        """Nonzero when physical iToF has a render of its own (phasor, or first-hit samples)."""
+        return 1 if getattr(self, "itof_model", "samples") == "phasor" else int(self.itof_subpixels)
+
     def _live_events(self, frame: np.ndarray, stamp: float):
         if self._emulator is None:
             _visionsim()
             from visionsim.emulate.dvs.v2e.emulator import EventEmulator
 
-            from sensor_sim.sensors.methods import EVENT_SHOT_NOISE_HZ
+            from sensor_sim.sensors.methods import event_emulator_settings
 
             event_seed = int(np.random.SeedSequence([self._seed, EVENT_STREAM]).generate_state(1)[0])
-            self._emulator = EventEmulator(seed=event_seed, shot_noise_rate_hz=EVENT_SHOT_NOISE_HZ)
+            settings = event_emulator_settings(event_seed, hdr=self.event_response == "log")
+            self._emulator = EventEmulator(**settings)
+            # Every argument is set here (sensor method audit A4); the line records each value the emulator holds.
             event_line(
                 "event_emulator",
                 function="visionsim.emulate.dvs.v2e.emulator.EventEmulator.generate_events",
-                refractory_s=getattr(self._emulator, "refractory_period_s", None),
-                shot_noise_hz=EVENT_SHOT_NOISE_HZ,
+                **{name: getattr(self._emulator, name, None) for name in settings if name != "seed"},
             )
         return self._emulator.generate_events(np.asarray(frame), float(stamp))
 
@@ -411,10 +447,13 @@ class SensorSession:
         _visionsim()
         from visionsim.emulate.imu import emulate_imu
 
+        from sensor_sim.sensors.methods import imu_settings
+
         readings = list(
             emulate_imu(
                 poses,
                 dt=float(dt),
+                **imu_settings(),
                 init_bias_acc=self._bias_acc,
                 init_bias_gyro=self._bias_gyro,
                 rng=self._imu_rng,
@@ -423,6 +462,17 @@ class SensorSession:
         last = readings[-1]
         self._bias_acc = np.asarray(last["acc_bias"], dtype=np.float64)
         self._bias_gyro = np.asarray(last["gyro_bias"], dtype=np.float64)
+        if self.imu_model == "bmi088":
+            from sensor_sim.sensors.imu_model import bmi088_output
+
+            acc, gyro = bmi088_output(
+                np.stack([np.asarray(r["acc_reading"], dtype=np.float64).reshape(3) for r in readings]),
+                np.stack([np.asarray(r["gyro_reading"], dtype=np.float64).reshape(3) for r in readings]),
+                float(dt),
+                self._imu_errors,
+            )
+            readings = [dict(r, acc_reading=a, gyro_reading=g) for r, a, g in zip(readings, acc, gyro, strict=True)]
+            last = readings[-1]
         event_line(
             "imu_reading",
             function="visionsim.emulate.imu.emulate_imu",
@@ -453,7 +503,7 @@ class SensorSession:
     def measure_pair(
         self,
         packet: dict,
-        versions: tuple[str, ...] = ("fast", "physical"),
+        versions: tuple[str, ...] = ("approximate", "physical"),
         sensors: tuple[str, ...] = ALL_SENSORS,
     ) -> dict:
         """Each camera and each VisionSIM call is its own timed step.
@@ -465,7 +515,8 @@ class SensorSession:
         packet = self.view_packet(packet)
         seconds: dict[str, float] = {}
         rendered: dict[str, dict] = {}
-        for name, camera, spp, offset in grab_jobs(packet, spp=self.spp, versions=versions, sensors=sensors):
+        jobs = grab_jobs(packet, spp=self.spp, versions=versions, sensors=sensors, itof_subpixels=self.itof_render())
+        for name, camera, spp, offset in jobs:
             started = time.perf_counter()
             with span(*job_frames(name), spp=int(spp)):
                 rendered[name] = self.render(packet, camera=camera, spp=int(spp), offset=offset)
@@ -481,6 +532,6 @@ def measure_packet(packet: dict, *, version: str, session: SensorSession | None 
     """Both versions require the wrist renderer. There is no analytic film."""
     if session is None:
         raise ClosedLoopError("reason=physical_shortcut")
-    if version not in ("fast", "physical"):
+    if version not in ("approximate", "physical"):
         raise ClosedLoopError(f"reason=unknown_version version={version}")
     return session.measure_pair(packet)[version]

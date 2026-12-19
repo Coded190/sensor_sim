@@ -47,7 +47,9 @@ def _annotate_bars(axis, containers, *, log: bool = False) -> None:
             )
 
 
-def write_charts(out: Path, latency: dict, physical_vs_fast: dict, gain: dict, policies: tuple[str, ...]) -> Path:
+def write_charts(
+    out: Path, latency: dict, physical_vs_approximate: dict, gain: dict, policies: tuple[str, ...]
+) -> Path:
     import matplotlib
 
     matplotlib.use("Agg")
@@ -58,7 +60,7 @@ def write_charts(out: Path, latency: dict, physical_vs_fast: dict, gain: dict, p
     sensors = list(LATENCY_SENSORS)
     figure, axes = plt.subplots(1, len(policies), figsize=(6 * len(policies), 4.5), squeeze=False)
     for axis, policy in zip(axes[0], policies, strict=True):
-        fast_vals = []
+        approximate_vals = []
         physical_vals = []
         budget = None
         stall_med = None
@@ -79,7 +81,7 @@ def write_charts(out: Path, latency: dict, physical_vs_fast: dict, gain: dict, p
             if age_med is None and (gates.get("age_s") or {}).get("median_s") is not None:
                 age_med = float(gates["age_s"]["median_s"])
             for name in sensors:
-                fast_vals.append(((per.get("fast") or {}).get(name) or {}).get("median_s"))
+                approximate_vals.append(((per.get("approximate") or {}).get(name) or {}).get("median_s"))
                 physical_vals.append(((per.get("physical") or {}).get(name) or {}).get("median_s"))
         if not scene_names:
             axis.set_title(f"Sensor latency, {policy}: no collected episodes")
@@ -89,9 +91,11 @@ def write_charts(out: Path, latency: dict, physical_vs_fast: dict, gain: dict, p
         labels = [f"{scene[:4]}\n{name}" for scene in scene_names for name in sensors]
         # Log scale needs strictly positive heights; floor tiny or missing values to a visible epsilon.
         floor = 1e-3
-        fast_plot = [floor if value is None or float(value) <= 0 else float(value) for value in fast_vals]
+        approximate_plot = [floor if value is None or float(value) <= 0 else float(value) for value in approximate_vals]
         physical_plot = [floor if value is None or float(value) <= 0 else float(value) for value in physical_vals]
-        bars_fast = axis.bar(x - width / 2, fast_plot, width, label="fast", edgecolor="black", linewidth=0.6)
+        bars_approximate = axis.bar(
+            x - width / 2, approximate_plot, width, label="approximate", edgecolor="black", linewidth=0.6
+        )
         bars_phys = axis.bar(x + width / 2, physical_plot, width, label="physical", edgecolor="black", linewidth=0.6)
         axis.set_yscale("log")
         if budget is not None and budget > 0:
@@ -106,7 +110,7 @@ def write_charts(out: Path, latency: dict, physical_vs_fast: dict, gain: dict, p
         axis.set_xticks(x)
         axis.set_xticklabels(labels, fontsize=7)
         axis.set_ylabel("median sensor seconds (log)")
-        _annotate_bars(axis, (bars_fast, bars_phys), log=True)
+        _annotate_bars(axis, (bars_approximate, bars_phys), log=True)
         rates = next(
             (
                 (payload.get("policies") or {}).get(policy) or {}
@@ -130,32 +134,34 @@ def write_charts(out: Path, latency: dict, physical_vs_fast: dict, gain: dict, p
 
     labels = []
     physical_err = []
-    fast_err = []
-    for scene, payload in physical_vs_fast["scenes"].items():
+    approximate_err = []
+    for scene, payload in physical_vs_approximate["scenes"].items():
         for policy, block in (payload.get("policies") or {}).items():
             for condition, score in (block.get("conditions") or {}).items():
-                if score.get("physical_position_error_m") is None and score.get("fast_position_error_m") is None:
+                if score.get("physical_position_error_m") is None and score.get("approximate_position_error_m") is None:
                     continue
                 labels.append(f"{scene[:4]} {policy[:3]}\n{condition}")
                 physical_err.append(score.get("physical_position_error_m"))
-                fast_err.append(score.get("fast_position_error_m"))
+                approximate_err.append(score.get("approximate_position_error_m"))
     figure, axis = plt.subplots(figsize=(max(12, len(labels) * 0.65), 5))
     x = np.arange(len(labels))
     width = 0.38
     floor = 1e-3
     physical_plot = [floor if value is None or float(value) <= 0 else float(value) for value in physical_err]
-    fast_plot = [floor if value is None or float(value) <= 0 else float(value) for value in fast_err]
+    approximate_plot = [floor if value is None or float(value) <= 0 else float(value) for value in approximate_err]
     bars_phys = axis.bar(x - width / 2, physical_plot, width, label="physical", edgecolor="black", linewidth=0.6)
-    bars_fast = axis.bar(x + width / 2, fast_plot, width, label="fast", edgecolor="black", linewidth=0.6)
+    bars_approximate = axis.bar(
+        x + width / 2, approximate_plot, width, label="approximate", edgecolor="black", linewidth=0.6
+    )
     axis.set_yscale("log")
     axis.set_xticks(x)
     axis.set_xticklabels(labels, fontsize=7)
     axis.set_ylabel("median final ||T-goal|| (m, log)")
-    axis.set_title("Distance to goal with physical versus fast sensors (log). Lower is better.")
-    _annotate_bars(axis, (bars_phys, bars_fast), log=True)
+    axis.set_title("Distance to goal with physical versus approximate sensors (log). Lower is better.")
+    _annotate_bars(axis, (bars_phys, bars_approximate), log=True)
     axis.legend()
     figure.tight_layout()
-    figure.savefig(folder / "physical_vs_fast.png", dpi=120)
+    figure.savefig(folder / "physical_vs_approximate.png", dpi=120)
     plt.close(figure)
 
     labels = []

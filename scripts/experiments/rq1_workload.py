@@ -54,7 +54,7 @@ def workload(spec, config=CONFIG):
         or streams(("stokes",)) != ("rgb", "polarization")
         or streams(("s0_rgb",)) != ("rgb",)
         or streams(cfg.collect.conditions) != (("rgb", "polarization") if raised else ALL_SENSORS)
-        or cfg.collect.versions != (("physical",) if raised else ("fast", "physical"))
+        or cfg.collect.versions != (("physical",) if raised else ("approximate", "physical"))
         or not cfg.collect.require_success
         or cfg.collect.episodes != counts[0][1]
         or cfg.collect.steps != 125

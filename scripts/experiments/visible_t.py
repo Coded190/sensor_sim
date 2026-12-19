@@ -68,7 +68,7 @@ def apply_look(wrist, index):
 
     if wrist.retarder or wrist.film_control is not None or not wrist.raised_view:
         raise ValueError("expected a visible raised T")
-    for scene in (wrist.scene, wrist.rgb_scene, wrist.rgb_scene_fast, wrist.rgb_scene_right):
+    for scene in (wrist.scene, wrist.rgb_scene, wrist.rgb_scene_approximate, wrist.rgb_scene_right):
         # Rebuild the bound graph. Keep the registered mesh and robot visuals.
         _BOUND.pop(id(scene), None)
         scene["grp_dyn_t_stem"]["mesh"]["bsdf"] = material(index)

@@ -21,7 +21,13 @@ from test_run_logs import _config, _demos
 
 
 @pytest.mark.parametrize(
-    "setting", ["collect.versions=[]", "collect.versions=[fast,fast]", "collect.conditions=[lidar]", "eval.device=tpu"]
+    "setting",
+    [
+        "collect.versions=[]",
+        "collect.versions=[approximate,approximate]",
+        "collect.conditions=[lidar]",
+        "eval.device=tpu",
+    ],
 )
 def test_bad_selection(setting):
     with pytest.raises(ConfigError):
@@ -31,7 +37,10 @@ def test_bad_selection(setting):
 def test_union():
     cfg = load_config(None, ["collect.versions=[physical]", "collect.conditions=[stokes,stereo_imu,itof]"])
     plan = capture_plan(cfg)
-    assert set(plan["films"]) == {"polarization", "rgb", "stereo_left", "stereo_right"}
+    # Physical iToF has its own sub-pixel first-hit render by default; with itof_subpixels=0 it reads rgb.
+    assert set(plan["films"]) == {"polarization", "rgb", "itof", "stereo_left", "stereo_right"}
+    legacy = load_config(None, ["collect.versions=[physical]", "collect.conditions=[itof]", "sensors.itof_subpixels=0"])
+    assert set(capture_plan(legacy)["films"]) == {"rgb"}
     assert "physical_stereo_right" in plan["derived"]
     assert "physical_imu" in plan["derived"]
 
@@ -41,8 +50,8 @@ def test_union():
     [
         (("physical",), ("s0_rgb",)),
         (("physical",), ("stokes",)),
-        (("fast", "physical"), ("events", "stereo_imu")),
-        (("fast",), ("itof",)),
+        (("approximate", "physical"), ("events", "stereo_imu")),
+        (("approximate",), ("itof",)),
     ],
 )
 def test_subset(versions, conditions):
@@ -171,7 +180,7 @@ def test_capture_manifest_and_partial_cache(tmp_path):
     verify_capture(cfg, tmp_path, summary)
     with pytest.raises(ClosedLoopError, match="capture_mismatch"):
         verify_capture(other, tmp_path, summary)
-    np.savez(tmp_path / "observations.npz", fast_rgb=np.zeros(1))
+    np.savez(tmp_path / "observations.npz", approximate_rgb=np.zeros(1))
     with pytest.raises(ClosedLoopError, match="archive_mismatch"):
         verify_capture(cfg, tmp_path, summary)
 

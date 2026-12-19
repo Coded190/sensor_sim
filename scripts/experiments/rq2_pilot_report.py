@@ -12,7 +12,7 @@ from sensor_sim.training.jobs import weights_hash
 def report(root):
     starts = {}
     records = {}
-    for version, spp in [("physical", 32), ("fast", 32), ("fast", 1)]:
+    for version, spp in [("physical", 32), ("approximate", 32), ("approximate", 1)]:
         base = root / str(spp)
         obs = base / "episodes/kitchen1"
         summary = json.loads((obs / "collect_summary.json").read_text())
@@ -52,7 +52,7 @@ def report(root):
                 )
             )
         records[f"{version}{spp}"] = dict(dolp_mean=float(pol[:, 0].mean()), runs=results)
-    for a, b in [("physical32", "fast32"), ("fast32", "fast1")]:
+    for a, b in [("physical32", "approximate32"), ("approximate32", "approximate1")]:
         records[f"{a}-{b}"] = {
             k: [x[k] - y[k] for x, y in zip(records[a]["runs"], records[b]["runs"], strict=True)]
             for k in ["success", "coverage", "position_error_m", "yaw_error_deg"]

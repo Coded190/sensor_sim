@@ -194,7 +194,7 @@ def test_a_new_sensor_plugs_in_without_editing_src(monkeypatch, capsys):
     config = load_config(None, ["sensors.renderer=dummy_test", "sensors.extra=[dummy_test]"])
     session = make_sensor_session(config, "kitchen1")
     np.testing.assert_array_equal(
-        session.extra_sensors["dummy_test"].measure({"physics_step": 2}, version="fast"), [2, 0]
+        session.extra_sensors["dummy_test"].measure({"physics_step": 2}, version="approximate"), [2, 0]
     )
     assert main(["list"]) == 0
     assert "dummy_test" in capsys.readouterr().out

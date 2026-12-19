@@ -25,7 +25,7 @@ def set_support(renderer, textured, *, polarizing_tee=False):
     surface = np.asarray([*placement["t_position_m"][:2], support["surface_z_m"]])
     wrist = renderer.session.render
     tee_bsdf = None
-    for scene in (wrist.scene, wrist.rgb_scene, wrist.rgb_scene_right, wrist.rgb_scene_fast):
+    for scene in (wrist.scene, wrist.rgb_scene, wrist.rgb_scene_right, wrist.rgb_scene_approximate):
         shape = scene[support["mesh"]]
         mesh = scene[shape["shapegroup"]["id"]]["mesh"] if shape["type"] == "instance" else shape
         base = surface_bsdf(scene, support["mesh"], surface)

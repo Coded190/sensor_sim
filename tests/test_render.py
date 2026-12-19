@@ -227,7 +227,7 @@ def test_release_scene_frees_the_loaded_scene():
 
 def test_closing_a_session_releases_every_wrist_scene():
     wrist = object.__new__(MitsubaWrist)
-    names = ("scene", "rgb_scene", "rgb_scene_right", "rgb_scene_fast")
+    names = ("scene", "rgb_scene", "rgb_scene_right", "rgb_scene_approximate")
     for name in names:
         scene = {}
         setattr(wrist, name, scene)
@@ -385,7 +385,7 @@ def test_denoised_event_frames_fire_fewer_false_events():
 
 def test_event_renders_keep_one_seed_and_other_cameras_change_it():
     wrist = object.__new__(MitsubaWrist)
-    wrist.scene, wrist.rgb_scene, wrist.rgb_scene_right, wrist.rgb_scene_fast = {}, {}, {}, {}
+    wrist.scene, wrist.rgb_scene, wrist.rgb_scene_right, wrist.rgb_scene_approximate = {}, {}, {}, {}
     wrist.spp, wrist.seed, wrist._closed = 32, 7, False
     wrist.stereo_policy_res = wrist.stereo_shared_film = False
     wrist.film_px = None

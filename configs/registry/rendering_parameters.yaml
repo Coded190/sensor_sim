@@ -50,7 +50,7 @@ parameters:
   backends: [mitsuba]
   cost: "Cornell box, 128 px, 32 spp, RTX 5080 (toy scene, not kitchen1): path 2.6-2.8 ms in spectral_polarized against 1.6 ms in rgb, about 1.7x. Measured 2026-12-17, evidence mitsuba-capabilities.json"
   physical: Spectral transport with Mueller matrices; RGB films are its projection to RGB. Only polarization needs the polarized part
-  relevance: Compare physical polarization with the fast normal-based estimate
+  relevance: Compare physical polarization with the approximate normal-based estimate
   validation: Render the same kitchen1 states in both variants and compare films against the P2.6 tolerances
   notes: Monochrome polarized transport uses one beauty channel. The experimental adapter expands it to three channels before Stokes extraction. Validate spatial errors and timing before changing the default.
 
@@ -62,7 +62,7 @@ parameters:
   status: implemented_unverified
   sensors: [rgb, stereo, itof, events, polarization]
   change_class: measurement
-  description: RGB transport for all AOV paths including fast polarization normals. Events denoise replicated luminance.
+  description: RGB transport for all AOV paths including approximate polarization normals. Events denoise replicated luminance.
   source: src/sensor_sim/sensors/mitsuba/variant.py::RGB_VARIANT
   constant: sensor_sim.sensors.mitsuba.variant:RGB_VARIANT
   default: cuda_ad_rgb
@@ -119,7 +119,7 @@ parameters:
   status: implemented_unverified
   sensors: [polarization]
   change_class: measurement
-  description: True for the physical polarization render. Fast polarization never traces polarization; it applies a Fresnel formula to fast RGB normals.
+  description: True for the physical polarization render. Approximate polarization never traces polarization; it applies a Fresnel formula to approximate RGB normals.
   source: src/sensor_sim/sensors/mitsuba/variant.py::VARIANT
   default: true
   runtime: code_change
@@ -171,11 +171,29 @@ parameters:
   status: backend_supported
   sensors: [rgb, stereo, polarization, itof, events]
   change_class: execution
-  description: Mitsuba direct integrator, or path with max_depth 2. Not exposed.
+  description: Mitsuba direct integrator, or path with max_depth 2. Exposed only as the cheap approximate tier (render.approximate_tier) since 2026-12-18.
   backends: [mitsuba, blender_cycles]
   depends_on: [render.max_depth.rgb]
 
 # ---------------------------------------------------------------- 1.2 light transport
+- id: render.approximate_tier
+  name: Approximate stack render tier
+  category: sampling
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  stacks: [approximate]
+  change_class: measurement
+  description: "matched (default) renders the approximate cameras at the physical stack's spp and depth, so the two stacks differ in the sensor model only. cheap renders them on their own scene with direct light only (max_depth 2) at 4 spp, then denoises colour with the guided OptiX denoiser; definitions gain _cheap and METHOD_TIERS give render tier direct_4spp_denoised (sensor method audit C5)."
+  source: src/sensor_sim/config.py::SensorConfig.approximate_render
+  config_path: sensors.approximate_render
+  default: matched
+  range: [matched, cheap]
+  runtime: per_run
+  backends: [mitsuba]
+  validation: Cost per frame and PSNR against a 1024 spp reference on kitchen1 (sensor fixes report, C5)
+
 - id: render.max_depth.rgb
   name: Maximum path depth of RGB, stereo, iToF and event renders
   category: light_transport
@@ -184,7 +202,7 @@ parameters:
   status: implemented_unverified
   sensors: [rgb, stereo, itof, events]
   change_class: execution
-  description: Not set by the code, so Mitsuba's default applies. The installed build prints max_depth = 4294967295 (unbounded) for a path integrator without the property.
+  description: "The legacy depth (sensors.max_depth 0): not set by the code, so Mitsuba's default applies; the installed build prints max_depth = 4294967295 (unbounded) for a path integrator without the property. Since 2026-12-18 render.max_depth sets 8 for every integrator by default."
   source: src/sensor_sim/sensors/mitsuba/backend.py::rgb_integrator
   default: -1
   range: [-1, 64]
@@ -207,9 +225,9 @@ parameters:
   status: verified
   sensors: [rgb, stereo, polarization, itof, events]
   change_class: execution
-  description: One control for the Stokes path tracer and the three RGB-family path tracers. 0 keeps the legacy depths (render.max_depth.rgb unbounded, render.max_depth.polarization 8). Read back from every loaded integrator by sensors/mitsuba/readback.py.
+  description: "One control for the Stokes path tracer and the RGB-family path tracers, 8 since 2026-12-18 (sensor method audit B3). Kitchen1, two wrist views, 1024 spp against unbounded: luminance lost 14 % at depth 2, 4.5 % at 3, 1.2 % at 4, 0.3 % at 5, 0.1 % at 6 and at most 0.01 % at 8, while one 32 spp render has 9-10 % mean pixel error; DoLP changed by at most 0.0005. 32 spp cost 7.4-7.7 ms (RGB) and 16.6-17.6 ms (Stokes) at depths 4 to unbounded. 0 keeps the legacy depths (RGB unbounded, Stokes 8). Read back from every loaded integrator by sensors/mitsuba/readback.py."
   source: src/sensor_sim/sensors/mitsuba/wrist.py::path_tracers
-  default: 0
+  default: 8
   config_path: sensors.max_depth
   range: [-1, 64]
   candidates: [1, 2, 4, 8, 16, -1]
@@ -366,9 +384,9 @@ parameters:
   units: samples per film pixel
   status: verified
   sensors: [rgb, stereo, polarization, itof, events]
-  stacks: [physical, fast]
+  stacks: [physical, approximate]
   change_class: execution
-  description: Samples per film pixel of every fast and physical render. Fast renders use it too since 2026-12-13.
+  description: Samples per film pixel of every approximate and physical render. Approximate renders use it too since 2026-12-13.
   source: src/sensor_sim/config.py::SensorConfig.spp
   config_path: sensors.spp
   default: 32
@@ -391,7 +409,7 @@ parameters:
   units: px
   status: verified
   sensors: [rgb, stereo, polarization, itof, events]
-  stacks: [physical, fast]
+  stacks: [physical, approximate]
   change_class: execution
   description: Square film of every wrist camera. A multiple of 128 is box-averaged to the 128 x 128 policy input, so film_px above 128 is supersampling.
   source: src/sensor_sim/config.py::SensorConfig.film_px
@@ -488,9 +506,9 @@ parameters:
   units: "-"
   status: implemented_unverified
   sensors: [events]
-  stacks: [physical, fast]
+  stacks: [physical, approximate]
   change_class: measurement
-  description: Always on for fast and physical event frames; render noise between frames would otherwise fire events.
+  description: Always on for approximate and physical event frames; render noise between frames would otherwise fire events.
   source: src/sensor_sim/sensors/mitsuba/backend.py::render_rgb_products
   default: true
   runtime: code_change
@@ -582,6 +600,93 @@ parameters:
   backends: [mitsuba]
   physical: Decides which surfaces polarize. kitchen1 is mostly matte, so physical polarization is near zero off the T (docs/sensors.md open issue 1)
   relevance: A material change alters the scene, not render fidelity; keep it a separate factor
+
+- id: material.room
+  name: Matte room surfaces
+  category: material
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: scene_semantics
+  description: "pplastic (default since 2026-12-18, sensor method audit B1) turns every room mesh whose BSDF is diffuse into GGX polarizing plastic with the bundle's albedo, so the physical render has the diffuse polarization the approximate formula assumes. diffuse keeps Mitsuba's depolarizing matte material of all earlier renders. Glass, metal and already glossy surfaces keep their BSDF. Read back as the room BSDF counts of every loaded scene."
+  source: src/sensor_sim/sensors/mitsuba/backend.py::apply_room_material
+  config_path: sensors.room_material
+  default: pplastic
+  range: [pplastic, diffuse]
+  runtime: per_run
+  rebuild_scene: true
+  backends: [mitsuba]
+  validation: tests/test_room_plastic.py
+
+- id: material.arm
+  name: Arm link surfaces
+  category: material
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: scene_semantics
+  description: "pplastic (default since 2026-12-18, sensor method audit C) gives the Panda's painted links the room's GGX polarizing plastic over their URDF colour: paint is a dielectric binder, so its specular reflection polarizes. No measurement of the Panda's finish was found; roughness and index are the room's assumed values. diffuse keeps the matte links of all earlier renders. Read back as the arm BSDF counts of every loaded scene."
+  source: src/sensor_sim/sensors/mitsuba/backend.py::apply_arm_material
+  config_path: sensors.arm_material
+  default: pplastic
+  range: [pplastic, diffuse]
+  runtime: per_run
+  rebuild_scene: true
+  backends: [mitsuba]
+  references: ["Hancock 1998, polarization of reflection from painted and dielectric surfaces"]
+  validation: tests/test_room_plastic.py (GPU)
+
+- id: material.room_roughness
+  name: Room plastic roughness
+  category: material
+  kind: continuous
+  units: Blender roughness 0-1 (alpha = roughness^2)
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, events]
+  change_class: scene_semantics
+  description: Assumed; the middle of the 0.3-0.5 the audit gives for painted and laminated surfaces. No room surface was measured.
+  source: src/sensor_sim/sensors/mitsuba/backend.py::ROOM_PLASTIC_ROUGHNESS
+  constant: sensor_sim.sensors.mitsuba.backend:ROOM_PLASTIC_ROUGHNESS
+  default: 0.4
+  range: [0.3, 0.5]
+  runtime: code_change
+  rebuild_scene: true
+  backends: [mitsuba]
+
+- id: material.room_ior
+  name: Room plastic refractive index
+  category: material
+  kind: continuous
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, events]
+  change_class: scene_semantics
+  description: Assumed 1.5, the approximate stack's REFRACTIVE_INDEX, so both stacks share one index.
+  source: src/sensor_sim/sensors/mitsuba/backend.py::ROOM_PLASTIC_IOR
+  constant: sensor_sim.sensors.mitsuba.backend:ROOM_PLASTIC_IOR
+  default: 1.5
+  runtime: code_change
+  rebuild_scene: true
+  backends: [mitsuba]
+
+- id: material.room_distribution
+  name: Room plastic microfacet distribution
+  category: material
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, events]
+  change_class: scene_semantics
+  description: GGX, the distribution of Baek et al. 2018; Mitsuba's pplastic defaults to Beckmann.
+  source: src/sensor_sim/sensors/mitsuba/backend.py::ROOM_PLASTIC_DISTRIBUTION
+  constant: sensor_sim.sensors.mitsuba.backend:ROOM_PLASTIC_DISTRIBUTION
+  default: ggx
+  range: [ggx, beckmann]
+  runtime: code_change
+  rebuild_scene: true
+  backends: [mitsuba]
 
 - id: material.diffuse_reflectance
   name: Diffuse reflectance
@@ -904,10 +1009,14 @@ parameters:
   category: camera
   kind: binary
   units: "-"
-  status: proposed
+  status: implemented_unverified
   sensors: [rgb, stereo, events]
   change_class: measurement
-  description: Snapshots are instantaneous. Mitsuba 3 has sensor shutter times but the scene update writes static transforms; would need animated transforms or sub-frame averaging.
+  description: "Sub-frame averaging since 2026-12-18: physical RGB and stereo average renders at interpolated poses over the exposure (sensors.rgb_exposure_ms); events render ESIM sub-frames (events.subframes). Each render itself is instantaneous: Mitsuba's shutter time is unused because the scene update writes static transforms."
+  source: src/sensor_sim/sensors/measurements.py::_expose_rgb
+  default: true
+  runtime: per_run
+  depends_on: [rgb.exposure_time, events.subframes]
   backends: [blender_cycles, isaac_rtx]
 
 - id: camera.lens_distortion

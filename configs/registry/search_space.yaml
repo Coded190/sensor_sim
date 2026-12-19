@@ -9,7 +9,7 @@ historical_reference: {render.film_px: 256, render.spp: 64, time.stack: physical
 verified:
   render.film_px: [128, 256, 512]
   render.spp: [1, 4, 16, 32, 64, 256]
-  time.stack: [physical, fast]
+  time.stack: [physical, approximate]
 
 pending:
   render.max_depth:
@@ -23,7 +23,7 @@ pending:
     blocker: Isaac starts with its renderer off; no Isaac camera exists. Needs the P2.4 matched-camera integration
   rgb.read_noise:
     values: [0.0, 2.0, 10.0]
-    blocker: "Noise values are module constants and assumed. Noise levels for the plan's three cases (disabled, calibrated, assumed): disabled means the fast stack; no calibrated values exist"
+    blocker: "Noise values are module constants and assumed. Noise levels for the plan's three cases (disabled, calibrated, assumed): disabled means the approximate stack; no calibrated values exist"
   time.observation_rate:
     values: [5.0, 10.0, 20.0]
     blocker: Observations are tied to the 20 Hz control step. Needs a separate observation clock with physics continuing between observations

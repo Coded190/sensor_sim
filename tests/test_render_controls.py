@@ -41,6 +41,10 @@ def state(sensors, **change):
                 film=[px, px],
                 max_depth=depth[k],
                 integrator="x",
+                room_bsdfs={"pplastic": 40, "dielectric": 2}
+                if sensors.room_material == "pplastic"
+                else {"diffuse": 40},
+                arm_bsdfs={sensors.arm_material: 11},
             )
             for k in LEGACY_DEPTH
         },
@@ -49,6 +53,9 @@ def state(sensors, **change):
             max_depth=sensors.max_depth,
             save_stokes=sensors.save_stokes,
             analyzer_gain=sensors.analyzer_gain,
+            room_material=sensors.room_material,
+            arm_material=sensors.arm_material,
+            approximate_render=sensors.approximate_render,
             stereo_policy_res=False,
             stereo_shared_film=False,
             raised_view="",
@@ -56,9 +63,27 @@ def state(sensors, **change):
             light_transition=False,
         ),
         session=dict(
-            spp=sensors.spp, event_subframes=1, indirect_itof=False, rectify_stereo=False, stereo_parallel=False
+            spp=sensors.spp,
+            event_subframes=sensors.event_subframes,
+            event_subframes_max=sensors.event_subframes_max,
+            event_response=sensors.event_response,
+            event_light_scale=0.005 if sensors.challenge == "dim" else 1.0,
+            indirect_itof=False,
+            itof_subpixels=sensors.itof_subpixels,
+            wrist_itof_subpixels=sensors.itof_subpixels,
+            itof_model=sensors.itof_model,
+            wrist_itof_model=sensors.itof_model,
+            itof_frequencies_mhz=tuple(f"{float(f):g}" for f in sensors.itof_frequencies_mhz),
+            itof_max_depth=sensors.itof_max_depth,
+            itof_spp=sensors.itof_spp,
+            rectify_stereo=False,
+            stereo_parallel=False,
+            polarization_sensor=sensors.polarization_sensor,
+            imu_model=sensors.imu_model,
+            rgb_exposure_ms=float(sensors.rgb_exposure_ms),
+            rgb_exposure_subframes=sensors.rgb_exposure_subframes,
         ),
-        camera=dict(max_e_per_unit=None),
+        camera=dict(max_e_per_unit=None, camera_pixels=sensors.camera_pixels),
     )
     for path, value in change.items():
         node = s
@@ -78,8 +103,19 @@ def test_mismatches_catch_silent_fallbacks():
     assert any("film" in e for e in mismatches(state(sensors, scenes__rgb__film=[256, 256]), sensors))
     assert any("spp" in e for e in mismatches(state(sensors, session__spp=64), sensors))
     assert any("analyzer_gain" in e for e in mismatches(state(sensors), replace(sensors, analyzer_gain=10)))
+    assert any("itof_subpixels" in e for e in mismatches(state(sensors, session__wrist_itof_subpixels=0), sensors))
+    assert any("room_material" in e for e in mismatches(state(sensors), replace(sensors, room_material="diffuse")))
+    assert any("camera_pixels" in e for e in mismatches(state(sensors), replace(sensors, camera_pixels="film")))
+    assert any("rgb_exposure_ms" in e for e in mismatches(state(sensors, session__rgb_exposure_ms=0.0), sensors))
+    matte = state(sensors, scenes__rgb__room_bsdfs={"diffuse": 3, "pplastic": 37})
+    assert any("rgb.room_bsdfs" in e for e in mismatches(matte, sensors))
+    matte_arm = state(sensors, scenes__rgb__arm_bsdfs={"diffuse": 11})
+    assert any("rgb.arm_bsdfs" in e for e in mismatches(matte_arm, sensors))
+    ideal = replace(sensors, polarization_sensor="ideal")
+    assert any("polarization_sensor" in e for e in mismatches(state(sensors), ideal))
     dim = replace(sensors, challenge="dim")
     assert any("max_e_per_unit" in e for e in mismatches(state(dim), dim))
+    assert any("event_light_scale" in e for e in mismatches(state(sensors), dim))
     assert "no loaded scene" in mismatches(dict(state(sensors), scenes={}), sensors)[0]
 
 
@@ -123,9 +159,9 @@ def render(case, **sensors):
         ([128, 32, "physical", 2], {}, "both"),
         ([128, 16, "physical", None], {}, "rgb"),
         ([256, 32, "physical", None], {}, "rgb"),
-        ([128, 32, "physical", None], {"analyzer_gain": 40}, "polarization"),
+        ([128, 32, "physical", None], {"analyzer_gain": 40, "polarization_sensor": "ideal"}, "polarization"),
         ([128, 32, "physical", None], {"event_subframes": 4, "indirect_itof": True, "rectify_stereo": True}, None),
-        ([128, 32, "fast", 2], {}, "rgb"),
+        ([128, 32, "approximate", 2], {}, "rgb"),
     ],
 )
 @pytest.mark.gpu
@@ -177,7 +213,7 @@ def test_mixed_session_variants(tmp_path):
         assert not mismatches(loaded, cfg)
         assert {k: v["variant"] for k, v in loaded["scenes"].items()} == {
             "rgb": "cuda_ad_rgb",
-            "rgb_fast": "cuda_ad_rgb",
+            "rgb_approximate": "cuda_ad_rgb",
             "rgb_right": "cuda_ad_rgb",
             "stokes": "cuda_ad_spectral_polarized",
         }

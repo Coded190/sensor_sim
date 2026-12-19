@@ -87,8 +87,8 @@ def lane_for_sensor_job(name: str) -> str:
     """Map grab_jobs names onto Gantt lanes."""
     if name in {"stereo_left", "stereo_right"}:
         return "stereo_physical"
-    if name in {"fast_stereo_left", "fast_stereo_right"}:
-        return "stereo_fast"
-    if name.startswith("fast_"):
-        return "other_sensors_fast"
+    if name in {"approximate_stereo_left", "approximate_stereo_right"}:
+        return "stereo_approximate"
+    if name.startswith("approximate_"):
+        return "other_sensors_approximate"
     return "other_sensors_physical"

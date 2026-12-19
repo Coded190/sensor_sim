@@ -59,7 +59,7 @@ CONTEXT = {
     "stereo": ("Two viewpoints and paired image processing", "Depth near object boundaries"),
     "polarization": ("Polarized transport or analyzer processing", "Glossy and polarization-coded targets"),
     "itof": ("Return simulation and phase reconstruction", "Reflective corners and ambiguous depths"),
-    "events": ("Temporal samples and event count", "Fast motion and light transitions"),
+    "events": ("Temporal samples and event count", "Approximate motion and light transitions"),
     "imu": ("Pose history and inertial samples", "Motion compensation during approach"),
     "temporal": ("Sampling cadence and buffer pressure", "Delayed feedback and contact recovery"),
 }

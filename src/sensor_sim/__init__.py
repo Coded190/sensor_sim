@@ -1,4 +1,4 @@
-"""sensor_sim: closed-loop robot policy learning with physically rendered versus fast sensors.
+"""sensor_sim: closed-loop robot policy learning with physically rendered versus approximate sensors.
 
 A physics backend (Isaac Sim) steps the robot and the task object; a sensor
 backend (Mitsuba 3 plus VisionSIM emulators) renders polarization, stereo,

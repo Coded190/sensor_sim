@@ -49,7 +49,7 @@ def _demos(folder, episodes: int, steps: int = 18, seed: int = 0) -> None:
                 }
             )
     arrays = {}
-    for version in ("fast", "physical"):
+    for version in ("approximate", "physical"):
         for name, channels in {**POLICY_CHANNELS, "stereo_right": 3}.items():
             arrays[f"{version}_{name}"] = rng.random((len(rows), channels, 128, 128), dtype=np.float32)
         arrays[f"{version}_imu"] = rng.standard_normal((len(rows), 6)).astype(np.float32)
@@ -233,19 +233,19 @@ def test_results_cover_every_policy_and_compare_the_same_start_poses(tmp_path):
     _demos(run.episodes("kitchen1"), 3)
     _eval(run, "act", "s0_rgb", "physical", [0.5, 0.7, 0.9])
     _eval(run, "act", "stereo", "physical", [0.6, 0.8, 1.0])
-    _eval(run, "act", "stereo", "fast", [0.5, 0.7, 0.9])
+    _eval(run, "act", "stereo", "approximate", [0.5, 0.7, 0.9])
     _eval(run, "smolvla", "all", "physical", [0.1, 0.2, 0.3])
     write_results(load_config(None, ["scenes=[kitchen1]"]), run)
     payload = json.loads((run.report / "results.json").read_text())
     assert [(c["policy"], c["condition"], c["version"]) for c in payload["cells"]] == [
         ("act", "s0_rgb", "physical"),
-        ("act", "stereo", "fast"),
+        ("act", "stereo", "approximate"),
         ("act", "stereo", "physical"),
         ("smolvla", "all", "physical"),
     ]
     gain = payload["comparisons"]["gain_over_rgb"]
     assert len(gain) == 1 and gain[0]["coverage_change"] == pytest.approx(0.1) and gain[0]["n"] == 3
-    assert payload["comparisons"]["physical_minus_fast"][0]["coverage_change"] == pytest.approx(0.1)
+    assert payload["comparisons"]["physical_minus_approximate"][0]["coverage_change"] == pytest.approx(0.1)
     with (run.report / "results.csv").open() as handle:
         assert len(list(csv.DictReader(handle))) == 4
     assert "| act | stereo | physical | 2/3" in (run.report / "results.md").read_text()
@@ -253,7 +253,7 @@ def test_results_cover_every_policy_and_compare_the_same_start_poses(tmp_path):
     assert (run.report / "charts" / "kitchen1" / "coverage.png").stat().st_size > 1000
     line = cell_line(run, "kitchen1", "act", "stereo", "physical", 0)
     assert "success=2/3" in line and "flags=no_training_log" in line
-    assert comparisons([]) == {"gain_over_rgb": [], "physical_minus_fast": [], "all_minus_best_single": []}
+    assert comparisons([]) == {"gain_over_rgb": [], "physical_minus_approximate": [], "all_minus_best_single": []}
 
 
 def test_dataset_summary_finds_a_frozen_sensor(tmp_path):
@@ -266,5 +266,7 @@ def test_dataset_summary_finds_a_frozen_sensor(tmp_path):
     assert summary["episodes"] == 3 and summary["per_episode"][0]["first_contact_step"] == 8
     assert summary["inputs"]["physical_polarization"]["constant_frames"] == 54
     assert summary["inputs"]["physical_rgb"]["constant_frames"] == 0
-    assert summary["fast_vs_physical"]["polarization"]["physical_std"] == 0.0
-    assert summary["fast_vs_physical"]["rgb"]["standardized_rmse"] == pytest.approx(2**0.5, abs=0.02)  # unrelated
+    assert summary["approximate_vs_physical"]["polarization"]["physical_std"] == 0.0
+    assert summary["approximate_vs_physical"]["rgb"]["standardized_rmse"] == pytest.approx(
+        2**0.5, abs=0.02
+    )  # unrelated

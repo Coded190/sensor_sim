@@ -10,7 +10,7 @@ from sensor_sim.eval.stats import bootstrap_interval
 from sensor_sim.paths import data_root
 from sensor_sim.robots.franka.spec import PANDA_STATE_NAMES
 from sensor_sim.scenes.bundle import abort_if_bundle_missing, bundle_meshes, write_bundle
-from sensor_sim.sensors.emulated import event_records, fast_depth, imu_signal, itof_taps, stereo_offsets
+from sensor_sim.sensors.emulated import approximate_depth, event_records, imu_signal, itof_taps, stereo_offsets
 from sensor_sim.sensors.measurements import measurements_from_products, release_sensors
 from sensor_sim.sensors.methods import event_log_level
 from sensor_sim.sensors.mitsuba.variant import CHANNEL_NAMES
@@ -46,7 +46,7 @@ def test_physical_polarization_requires_the_fifteen_stokes_channels():
         stokes_from_film(np.zeros((2, 2, 3), dtype=np.float32), CHANNEL_NAMES)
 
 
-def test_itof_physical_stores_taps_and_the_fast_path_has_none():
+def test_itof_physical_stores_taps_and_the_approximate_path_has_none():
     depth = np.ones((2, 2))
     calls = {}
 
@@ -57,7 +57,7 @@ def test_itof_physical_stores_taps_and_the_fast_path_has_none():
     taps = itof_taps(depth, depth * 0.5, simulate)
     assert calls["depth"].shape == (2, 2)
     assert taps.shape == (4, 2, 2)
-    assert fast_depth(depth)["taps"] is None
+    assert approximate_depth(depth)["taps"] is None
 
 
 def test_imu_ignores_the_expert_chunk():
@@ -135,13 +135,14 @@ def _bundle(film, distance):
         "itof_albedo": None if depth is None else np.full(depth.shape, 0.5),
         "itof_normals": normals,
         "event_frame": rgb.mean(axis=-1),
-        "fast_rgb": rgb * 0.5,
-        "fast_normals": normals,
-        "fast_stereo_left": rgb,
-        "fast_stereo_right": np.roll(rgb, 2, axis=1),
-        "fast_depth": np.ones_like(rgb[:, :, 0]) if depth is None else depth,
-        "fast_event_frame": rgb.mean(axis=-1),
-        "fast_event_reference": event_log_level(rgb.mean(axis=-1) * 0.2),
+        "approximate_rgb": rgb * 0.5,
+        "approximate_normals": normals,
+        "approximate_albedo": np.full(rgb.shape[:2], 0.5),
+        "approximate_stereo_left": rgb,
+        "approximate_stereo_right": np.roll(rgb, 2, axis=1),
+        "approximate_depth": np.ones_like(rgb[:, :, 0]) if depth is None else depth,
+        "approximate_event_frame": rgb.mean(axis=-1),
+        "approximate_event_reference": event_log_level(rgb.mean(axis=-1) * 0.2),
     }
 
 
@@ -162,11 +163,13 @@ def test_physical_measurements_come_from_the_wrist_film():
     with pytest.raises(ClosedLoopError, match="itof_depth_missing"):
         _products(packet, distance=None)
     measured = _products(packet, distance=np.ones((4, 4)))
-    assert measured["polarization"]["definition"] == "mitsuba_stokes"
+    assert measured["polarization"]["definition"] == "mitsuba_stokes_dofp"
+    assert set(measured["polarization"]["stokes"]) == {"s0", "s1", "s2"}
     assert measured["stereo"]["definition"] == "mitsuba_stereo_pair"
+    # No sub-pixel iToF render in these products: the legacy pixel-mean model, named as such.
     assert measured["itof"]["definition"] == "visionsim_simulate_measurements"
     assert measured["events"]["definition"] == "visionsim_generate_events"
-    assert measured["imu"]["definition"] == "visionsim_emulate_imu"
+    assert measured["imu"]["definition"] == "visionsim_emulate_imu_bmi088"
     assert measured["itof"]["taps"].shape[0] == 4
 
 
@@ -196,7 +199,7 @@ def test_itof_return_falls_with_the_surface_angle_and_its_phase_does_not():
     assert np.allclose(tilted_phase, phase)
 
 
-def test_the_session_keeps_the_fast_event_reference_between_frames():
+def test_the_session_keeps_the_approximate_event_reference_between_frames():
     from sensor_sim.sensors.stream import SensorSession
 
     packet = FakeFrankaEnv().packet()
@@ -215,7 +218,9 @@ def test_the_session_keeps_the_fast_event_reference_between_frames():
     session = SensorSession(render)
 
     def frame():
-        return session.measure_pair(packet, versions=("fast",), sensors=("rgb", "events"))["fast"]["events"]
+        return session.measure_pair(packet, versions=("approximate",), sensors=("rgb", "events"))["approximate"][
+            "events"
+        ]
 
     total = 0.0
     frame()
@@ -450,12 +455,12 @@ def _gradient_film() -> tuple[np.ndarray, np.ndarray]:
     return film, distance
 
 
-def test_fast_and_physical_are_one_wrist_view():
+def test_approximate_and_physical_are_one_wrist_view():
     from sensor_sim.envs.closed_loop import collect_episode
     from sensor_sim.envs.timing import CONTROL_TICKS
     from sensor_sim.eval.stats import latency_summary
     from sensor_sim.sensors.measurements import paired_from_products, require_same_view
-    from sensor_sim.sensors.methods import FAST, PHYSICAL
+    from sensor_sim.sensors.methods import APPROXIMATE
     from sensor_sim.sensors.stream import SensorSession
 
     packet = FakeFrankaEnv().packet()
@@ -465,19 +470,23 @@ def test_fast_and_physical_are_one_wrist_view():
         packet, _bundle(film, distance), itof=itof, events=events, imu_emulate=imu, luma_history=[]
     )
     assert pair["view"]["snapshot_id"] == packet["snapshot_id"]
-    assert pair["fast"]["view"]["camera_origin_m"] == pair["physical"]["view"]["camera_origin_m"]
-    assert pair["fast"]["polarization"]["definition"] == FAST["polarization"]
-    assert pair["physical"]["polarization"]["definition"] == PHYSICAL["polarization"]
+    assert pair["approximate"]["view"]["camera_origin_m"] == pair["physical"]["view"]["camera_origin_m"]
+    assert pair["approximate"]["polarization"]["definition"] == APPROXIMATE["polarization"]
+    # No camera model here, so the noise-free film-scale DoFP camera: no ``_fullres`` and no ``_noisy``.
+    assert pair["physical"]["polarization"]["definition"] == "mitsuba_stokes_dofp"
     difference = np.max(
-        np.abs(pair["fast"]["policy"]["images"]["polarization"] - pair["physical"]["policy"]["images"]["polarization"])
+        np.abs(
+            pair["approximate"]["policy"]["images"]["polarization"]
+            - pair["physical"]["policy"]["images"]["polarization"]
+        )
     )
     assert difference > 0.0
-    moved = {"view": dict(pair["fast"]["view"])}
-    moved["view"]["camera_origin_m"] = [value + 1.0 for value in pair["fast"]["view"]["camera_origin_m"]]
+    moved = {"view": dict(pair["approximate"]["view"])}
+    moved["view"]["camera_origin_m"] = [value + 1.0 for value in pair["approximate"]["view"]["camera_origin_m"]]
     with pytest.raises(ClosedLoopError, match="view_mismatch"):
         require_same_view(moved, pair["physical"])
     with pytest.raises(ClosedLoopError, match="physical_shortcut"):
-        measure_packet(packet, version="fast")
+        measure_packet(packet, version="approximate")
 
     def render(_packet, camera="polarization", spp=1, offset=None):
         rgb = film[:, :, :3].copy()
@@ -505,10 +514,10 @@ def test_fast_and_physical_are_one_wrist_view():
     assert rows[0]["view_matched"] == 1
     ticks = rows[0]["next_physics_step"] - rows[0]["physics_step"]
     assert ticks == CONTROL_TICKS
-    assert float(np.max(images["fast_rgb"])) > 1e-8
+    assert float(np.max(images["approximate_rgb"])) > 1e-8
     assert float(np.max(images["physical_rgb"])) > 1e-8
     assert rows[0]["policy_in_clock"] == 0
-    assert rows[0]["fast_seconds"] >= 0.0 and rows[0]["physical_seconds"] >= rows[0]["render_seconds"]
+    assert rows[0]["approximate_seconds"] >= 0.0 and rows[0]["physical_seconds"] >= rows[0]["render_seconds"]
     summary = latency_summary([1.0, 0.01, 0.02, 0.03, 0.04])
     assert summary["policy_in_clock"] == 0
     assert summary["clock"] == "sensor_only_frames_2_end"
@@ -520,7 +529,7 @@ def test_fast_and_physical_are_one_wrist_view():
 
 def test_each_condition_selects_one_sensor_and_the_report_is_finite():
     from sensor_sim.sensors.measurements import condition_spec, paired_from_products, sensor_report
-    from sensor_sim.sensors.methods import FAST, PHYSICAL
+    from sensor_sim.sensors.methods import APPROXIMATE
 
     assert condition_spec("s0_rgb") == ((), False)
     assert condition_spec("stokes") == (("polarization",), False)
@@ -536,19 +545,21 @@ def test_each_condition_selects_one_sensor_and_the_report_is_finite():
         packet, _bundle(film, distance), itof=itof, events=events, imu_emulate=imu, luma_history=[]
     )
     physical = sensor_report(pair["physical"])
-    fast = sensor_report(pair["fast"])
-    assert physical["polarization"]["definition"] == PHYSICAL["polarization"]
-    assert fast["stereo"]["definition"] == FAST["stereo"]
+    approximate = sensor_report(pair["approximate"])
+    assert physical["polarization"]["definition"] == "mitsuba_stokes_dofp"
+    assert approximate["stereo"]["definition"] == APPROXIMATE["stereo"]
     assert physical["itof"]["finite"] and physical["itof"]["max_abs"] > 0.0
     assert physical["stereo"]["finite"] and physical["events"]["finite"] and physical["imu"]["finite"]
 
 
 def test_imu_uses_the_control_interval():
-    """Physical IMU is VisionSIM. The fast finite difference uses the pose interval stored on the packet."""
+    """Physical IMU is VisionSIM. The approximate finite difference uses the pose interval stored on the packet."""
     from sensor_sim.envs.timing import CONTROL_TICKS, PHYSICS_DT
-    from sensor_sim.sensors.measurements import fast_from_products
+    from sensor_sim.sensors import hardware
+    from sensor_sim.sensors.measurements import approximate_from_products
 
     packet = FakeFrankaEnv().packet()
+    assert packet["pose_dt"] == PHYSICS_DT  # the fake simulator states its pose spacing, as Isaac does
     seen = {}
 
     def emulate(poses, dt):
@@ -562,22 +573,31 @@ def test_imu_uses_the_control_interval():
     measured = measurements_from_products(
         packet, _bundle(film, distance), itof=itof, events=events, imu_emulate=emulate, luma_history=[]
     )
-    assert measured["imu"]["definition"] == "visionsim_emulate_imu"
+    assert measured["imu"]["definition"] == "visionsim_emulate_imu_bmi088"
     assert seen["dt"] == pytest.approx(PHYSICS_DT)
     assert seen["count"] >= 4
-    assert measured["imu"]["imu"][2] == pytest.approx(-9.8)
+    # The physical reading goes through the BMI088 ADC: within half an LSB, and on the LSB grid.
+    lsb = hardware.IMU_ACC_LSB
+    assert measured["imu"]["imu"][2] == pytest.approx(-9.8, abs=lsb / 2)
+    assert float(measured["imu"]["imu"][2]) / lsb == pytest.approx(
+        round(float(measured["imu"]["imu"][2]) / lsb), abs=1e-3
+    )
     moved = packet["pose_history"].copy()
     moved[-1, 2, 3] += 0.05
     packet["pose_history"] = moved
     packet["pose_dt"] = CONTROL_TICKS * PHYSICS_DT
-    fast = fast_from_products(packet, _bundle(film, distance), [])
+    approximate = approximate_from_products(packet, _bundle(film, distance), [])
     interval = CONTROL_TICKS * PHYSICS_DT
-    # Fast IMU is the ideal sensor: specific force R^T (a - g) in the hand frame, rounded to 0.05.
+    # Approximate IMU is the ideal sensor: specific force R^T (a - g) in the hand frame, not rounded.
     position = moved[-3:, :3, 3]
     acceleration = (position[2] - 2.0 * position[1] + position[0]) / interval**2
     expected = moved[-1, :3, :3].T @ (acceleration - np.array([0.0, 0.0, -9.8]))
-    assert np.allclose(fast["imu"]["imu"][:3], expected, atol=0.026)
-    assert np.allclose(fast["imu"]["imu"][3:], 0.0)
+    assert np.allclose(approximate["imu"]["imu"][:3], expected, atol=1e-4)
+    assert np.allclose(approximate["imu"]["imu"][3:], 0.0)
+    assert approximate["imu"]["definition"] == "ideal_kinematics"
+    packet.pop("pose_dt")
+    with pytest.raises(ClosedLoopError, match="pose_dt_missing"):
+        approximate_from_products(packet, _bundle(film, distance), [])
 
 
 def test_scripted_push_approaches_a_distant_t():
@@ -834,7 +854,7 @@ def test_rgb_film_keeps_depth_and_albedo_when_alpha_is_omitted():
     assert "integrator.A" not in channels
 
 
-def test_episode_reset_clears_the_event_clock_and_a_dark_fast_image_is_kept():
+def test_episode_reset_clears_the_event_clock_and_a_dark_approximate_image_is_kept():
     from sensor_sim.sensors.measurements import require_policy_rgb
     from sensor_sim.sensors.stream import SensorSession
 
@@ -849,15 +869,15 @@ def test_episode_reset_clears_the_event_clock_and_a_dark_fast_image_is_kept():
     require_policy_rgb(np.zeros((3, 4, 4), dtype=np.float32), allow_dark=True)
 
 
-def test_fast_spp1_miss_is_kept():
-    from sensor_sim.sensors.measurements import fast_from_products
+def test_approximate_spp1_miss_is_kept():
+    from sensor_sim.sensors.measurements import approximate_from_products
 
     packet = FakeFrankaEnv().packet()
     film = np.zeros((4, 4, 15), dtype=np.float32)
     film[:, :, :6] = 0.25
     products = _bundle(film, np.ones((4, 4)))
-    products["fast_rgb"] = np.zeros((4, 4, 3), dtype=np.float32)
-    measured = fast_from_products(packet, products, [])
+    products["approximate_rgb"] = np.zeros((4, 4, 3), dtype=np.float32)
+    measured = approximate_from_products(packet, products, [])
     assert measured["polarization"]["definition"] == "fresnel_diffuse_from_normals"
     assert measured["policy"]["images"]["rgb"].shape == (3, 128, 128)
 
@@ -922,6 +942,7 @@ def _stream_packet(snapshot_id: str, physics_step: int = 0) -> dict:
         "state": np.zeros(8, dtype=np.float32),
         "hand_pose": hand,
         "pose_history": np.stack([hand, hand, hand]),
+        "pose_dt": 0.002,
         "t_position": np.array([0.45, 0.0, 0.45], dtype=np.float64),
         "t_yaw": 0.0,
         "goal": np.array([0.5, 0.0, 0.45], dtype=np.float64),
@@ -970,12 +991,12 @@ def _stream_session(film, distance):
 
 
 def test_sensor_stream_same_snapshot_and_newest_preferred():
-    """Fast S1 films must not fuse with slow S0; pending keeps only the newest id."""
+    """Approximate S1 films must not fuse with slow S0; pending keeps only the newest id."""
     from sensor_sim.sensors.stream import SensorStream
 
     film, distance = _gradient_film()
     session = _stream_session(film, distance)
-    stream = SensorStream(session, versions=("fast", "physical"))
+    stream = SensorStream(session, versions=("approximate", "physical"))
     s0 = _stream_packet("S0", 0)
     stream.submit(s0)
     assert stream.in_flight_snapshot_id() == "S0"
@@ -988,7 +1009,7 @@ def test_sensor_stream_same_snapshot_and_newest_preferred():
     first = stream.finish_until_complete()
     assert first.snapshot_id == "S0"
     assert first.pair["view"]["snapshot_id"] == "S0"
-    for version in ("fast", "physical"):
+    for version in ("approximate", "physical"):
         for name in ("polarization", "stereo", "itof", "events", "imu"):
             assert first.pair[version][name]["snapshot_id"] == "S0"
     assert stream.in_flight_snapshot_id() == "S2"
@@ -996,7 +1017,7 @@ def test_sensor_stream_same_snapshot_and_newest_preferred():
     second = stream.finish_until_complete()
     assert second.snapshot_id == "S2"
     assert second.pair["view"]["snapshot_id"] == "S2"
-    for version in ("fast", "physical"):
+    for version in ("approximate", "physical"):
         for name in ("polarization", "stereo", "itof", "events", "imu"):
             assert second.pair[version][name]["snapshot_id"] == "S2"
     assert stream.latest_complete().snapshot_id == "S2"
@@ -1008,7 +1029,7 @@ def test_sensor_stream_no_cross_snapshot_fuse_on_partial_pumps():
 
     film, distance = _gradient_film()
     session = _stream_session(film, distance)
-    stream = SensorStream(session, versions=("fast", "physical"))
+    stream = SensorStream(session, versions=("approximate", "physical"))
     stream.submit(_stream_packet("S0", 0))
     published_ids = []
     for step in range(3):
@@ -1022,7 +1043,7 @@ def test_sensor_stream_no_cross_snapshot_fuse_on_partial_pumps():
         assert isinstance(snapshot_id, str) and snapshot_id
     latest = stream.latest_complete()
     assert latest is not None
-    assert latest.pair["fast"]["imu"]["snapshot_id"] == latest.snapshot_id
+    assert latest.pair["approximate"]["imu"]["snapshot_id"] == latest.snapshot_id
     assert latest.pair["physical"]["imu"]["snapshot_id"] == latest.snapshot_id
 
 
@@ -1044,7 +1065,7 @@ def test_report_uses_distance_to_goal_not_binary_success(tmp_path):
                     {
                         "view_matched": 1,
                         "view": {"camera_origin_m": [0, 0, 0], "snapshot_id": "isaac-0"},
-                        "fast_seconds": 1.0,
+                        "approximate_seconds": 1.0,
                         "physical_seconds": 2.0,
                         "render_seconds": 1.5,
                         "policy_seconds": 0.01,
@@ -1055,22 +1076,22 @@ def test_report_uses_distance_to_goal_not_binary_success(tmp_path):
                             "itof": 0.3,
                             "events": 0.1,
                             "imu": 0.05,
-                            "fast_polarization": 0.1,
-                            "fast_stereo_left": 0.05,
-                            "fast_stereo_right": 0.05,
-                            "fast_itof": 0.08,
-                            "fast_events": 0.04,
-                            "fast_imu": 0.02,
+                            "approximate_polarization": 0.1,
+                            "approximate_stereo_left": 0.05,
+                            "approximate_stereo_right": 0.05,
+                            "approximate_itof": 0.08,
+                            "approximate_events": 0.04,
+                            "approximate_imu": 0.02,
                         },
                         "gaps": {},
-                        "definitions": {"fast": {}, "physical": {}},
+                        "definitions": {"approximate": {}, "physical": {}},
                     }
                 ]
             )
             + "\n",
             encoding="utf-8",
         )
-    for version in ("physical", "fast"):
+    for version in ("physical", "approximate"):
         for condition, err in (("s0_rgb", 0.20), ("stokes", 0.10), ("stereo_imu", 0.15), ("all", 0.05)):
             for policy in ("act",):
                 path = run.eval_file("kitchen1", version, condition, policy, 0)
@@ -1106,12 +1127,12 @@ def test_report_uses_distance_to_goal_not_binary_success(tmp_path):
                                         "itof": 0.3,
                                         "events": 0.1,
                                         "imu": 0.05,
-                                        "fast_polarization": 0.1,
-                                        "fast_stereo_left": 0.05,
-                                        "fast_stereo_right": 0.05,
-                                        "fast_itof": 0.08,
-                                        "fast_events": 0.04,
-                                        "fast_imu": 0.02,
+                                        "approximate_polarization": 0.1,
+                                        "approximate_stereo_left": 0.05,
+                                        "approximate_stereo_right": 0.05,
+                                        "approximate_itof": 0.08,
+                                        "approximate_events": 0.04,
+                                        "approximate_imu": 0.02,
                                     },
                                 }
                             ],
@@ -1129,15 +1150,15 @@ def test_report_uses_distance_to_goal_not_binary_success(tmp_path):
     assert gates["realtime_chunk"] == 1
     assert gates["realtime_replan"] == 1
     assert gates["age_s"]["median_s"] == pytest.approx(0.3)
-    physical_vs_fast = json.loads((run.report / "physical_vs_fast.json").read_text(encoding="utf-8"))
-    stokes = physical_vs_fast["scenes"]["kitchen1"]["policies"]["act"]["conditions"]["stokes"]
+    physical_vs_approximate = json.loads((run.report / "physical_vs_approximate.json").read_text(encoding="utf-8"))
+    stokes = physical_vs_approximate["scenes"]["kitchen1"]["policies"]["act"]["conditions"]["stokes"]
     assert stokes["physical_position_error_m"] == 0.10
-    assert stokes["fast_position_error_m"] == 0.10
+    assert stokes["approximate_position_error_m"] == 0.10
     assert "paired_mean" not in stokes
     gain = json.loads((run.report / "sensor_gain.json").read_text(encoding="utf-8"))
     assert gain["scenes"]["kitchen1"]["act"]["stokes"]["delta_m"] == pytest.approx(0.10)
     assert gain["scenes"]["kitchen1"]["act"]["all"]["delta_m"] == pytest.approx(0.15)
-    for chart in ("latency.png", "physical_vs_fast.png", "sensor_gain.png"):
+    for chart in ("latency.png", "physical_vs_approximate.png", "sensor_gain.png"):
         assert (run.report / "charts" / chart).is_file()
 
 

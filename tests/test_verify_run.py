@@ -72,7 +72,7 @@ def test_tiles_show_every_sensor_but_rgb_and_mark_removed_ones():
 
 
 def test_tiles_of_an_rgb_only_policy_are_empty():
-    assert verify_run.input_tiles({0: {"rgb": np.ones((3, 8, 8))}}, "fast", 8, set()) == {0: []}
+    assert verify_run.input_tiles({0: {"rgb": np.ones((3, 8, 8))}}, "approximate", 8, set()) == {0: []}
 
 
 def test_stereo_screen_recovers_known_shift_and_rejects_uniform_views(monkeypatch):

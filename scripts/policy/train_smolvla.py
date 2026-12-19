@@ -240,7 +240,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--scene", default="kitchen1")
-    parser.add_argument("--version", default="physical", choices=("physical", "fast"))
+    parser.add_argument("--version", default="physical", choices=("physical", "approximate"))
     parser.add_argument("--condition", default="s0_rgb", choices=tuple(CAMERAS.CONDITIONS))
     parser.add_argument("--freeze-vision", action="store_true", help="keep SigLIP frozen (the out-of-memory fallback)")
     parser.add_argument(

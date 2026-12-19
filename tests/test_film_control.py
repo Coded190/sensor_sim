@@ -72,6 +72,7 @@ def test_quartet_and_scene_hash():
                 "task.sampler=kitchen1-offset-v4",
                 "sensors.challenge=retarder-control-left",
                 f"sensors.analyzer_gain={gain}",
+                "sensors.polarization_sensor=ideal",
             ],
         )
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The kitchen1 push-T experiment: collect 50 demos and 6 held-out demos, train and eval ACT, Diffusion and
-# SmolVLA on fast and physical sensors, run the studies, report. Uses every visible GPU; rerun the same
+# SmolVLA on approximate and physical sensors, run the studies, report. Uses every visible GPU; rerun the same
 # command to resume. What each share holds: SHARES in grid.py and docs/experiments/kitchen1-push-t-preliminary.md.
 #
 #   scripts/experiments/kitchen1_grid.sh --share 1 --dry-run       # list the jobs of the first machine

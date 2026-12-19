@@ -45,7 +45,7 @@ def _fake_episode(env, *, steps, seed, **_kwargs):
             }
         )
     images = {
-        "fast_rgb": np.full((steps, 3, 4, 4), 0.5, dtype=np.float32),
+        "approximate_rgb": np.full((steps, 3, 4, 4), 0.5, dtype=np.float32),
         "physical_rgb": np.full((steps, 3, 4, 4), 0.5, dtype=np.float32),
         "seed": np.full((steps,), seed),
     }

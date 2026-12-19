@@ -19,7 +19,7 @@ environment (radiance 1) and once with only the panel (radiance 1). Rendering
 is linear in each light's radiance, so it then picks ``a`` and ``b`` exactly:
 the environment gives ``AMBIENT_SHARE`` of the mean luminance, the total mean
 is ``TARGET_MEAN``, and the 99th percentile stays at or below ``P99_MAX``.
-Fast RGB and the event emulators read linear radiance (1.0 maps to 255), so the
+Approximate RGB and the event emulators read linear radiance (1.0 maps to 255), so the
 absolute level matters; the physical camera re-exposes per episode anyway.
 """
 

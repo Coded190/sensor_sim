@@ -1,4 +1,4 @@
-"""Stokes images from the polarized film, and the fast RGB approximation of them."""
+"""Stokes images from the polarized film, and the approximate RGB approximation of them."""
 
 from __future__ import annotations
 
@@ -21,8 +21,19 @@ def stokes_from_film(image: np.ndarray, names: list[str] | tuple[str, ...]) -> d
     return out
 
 
+LINEAR_STOKES = ("s0", "s1", "s2")
+"""What a division-of-focal-plane polarization camera measures. Its four linear analyzers (0, 45, 90 and
+135 degrees, e.g. Sony IMX250MZR) cannot see circular polarization, so S3 is not a measurement of
+either stack. Mitsuba's polarized render still computes S3; ``linear_stokes`` drops it."""
+
+
+def linear_stokes(stokes: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """S0, S1 and S2 of a Stokes dict; S3 is dropped."""
+    return {name: stokes[name] for name in LINEAR_STOKES}
+
+
 REFRACTIVE_INDEX = 1.5
-"""Assumed index of every surface for the fast model: a typical dielectric (glass, plastic, paint)."""
+"""Assumed index of every surface for the approximate model: a typical dielectric (glass, plastic, paint)."""
 
 
 def camera_rays(wrist: dict, height: int, width: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -64,19 +75,19 @@ def view_cosine(normals: np.ndarray, wrist: dict) -> np.ndarray:
 
 
 def fresnel_diffuse_stokes(rgb: np.ndarray, normals: np.ndarray, wrist: dict) -> dict[str, np.ndarray]:
-    """Fast polarization: Stokes from one RGB render and its shading normals.
+    """Approximate polarization: Stokes from one RGB render and its shading normals.
 
     S0 is the mean of R, G, B. DoLP is the diffuse Fresnel model at the angle
     between the normal and the view ray. The angle of polarization is the
     normal projected on the image (diffuse light is polarized in the plane of
-    incidence). S3 is 0. The model ignores specular and metal reflection, and
+    incidence). There is no S3 (``LINEAR_STOKES``). The model ignores specular and metal reflection, and
     every surface has index 1.5.
     """
     image = np.asarray(rgb, dtype=np.float64)
     normal = np.asarray(normals, dtype=np.float64)
     height, width = image.shape[:2]
     if normal.shape != (height, width, 3):
-        raise ClosedLoopError(f"reason=fast_normals_missing shape={getattr(normal, 'shape', None)}")
+        raise ClosedLoopError(f"reason=approximate_normals_missing shape={getattr(normal, 'shape', None)}")
     s0 = image.mean(axis=-1)
     rays, right, up = camera_rays(wrist, height, width)
     length = np.linalg.norm(normal, axis=-1)
@@ -89,7 +100,7 @@ def fresnel_diffuse_stokes(rgb: np.ndarray, normals: np.ndarray, wrist: dict) ->
     phi = np.arctan2(unit @ up, unit @ right)
     s1 = s0 * dolp * np.cos(2.0 * phi)
     s2 = s0 * dolp * np.sin(2.0 * phi)
-    return {"s0": s0, "s1": s1, "s2": s2, "s3": np.zeros_like(s0)}
+    return {"s0": s0, "s1": s1, "s2": s2}
 
 
 def linear_polarization(stokes: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
@@ -101,12 +112,16 @@ def linear_polarization(stokes: dict[str, np.ndarray]) -> tuple[np.ndarray, np.n
 
 
 def polarization_mae(coarse: dict[str, np.ndarray], physical: dict[str, np.ndarray]) -> tuple[float, int]:
-    """Mean absolute error on S1, S2, and S3 where physical S0 exceeds 1e-4."""
+    """Mean absolute error on S1 and S2 where physical S0 exceeds 1e-4.
+
+    Until 2026-12-18 S3 was a third term (approximate S3 was 0), so older ``stokes_mae`` values are 2/3 of the
+    S1-S2 error plus a third of physical |S3|.
+    """
     mask = physical["s0"] > 1e-4
     count = int(np.count_nonzero(mask))
     if count == 0:
         return float("nan"), 0
     error = 0.0
-    for name in ("s1", "s2", "s3"):
+    for name in ("s1", "s2"):
         error += float(np.mean(np.abs(coarse[name][mask] - physical[name][mask])))
-    return error / 3.0, count
+    return error / 2.0, count

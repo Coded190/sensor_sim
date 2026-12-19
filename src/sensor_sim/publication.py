@@ -61,7 +61,14 @@ def _files(run: Path, recovery: Path | None):
                 files[name] = run / name
     for name in REPORT:
         files[f"report/{name}"] = report / name
-    for name in ("dataset.json", "latency.json", "physical_vs_fast.json", "sensor_gain.json"):
+    # physical_vs_fast.json is the name the table had before the approximate stack was renamed (2026-12-18).
+    for name in (
+        "dataset.json",
+        "latency.json",
+        "physical_vs_approximate.json",
+        "physical_vs_fast.json",
+        "sensor_gain.json",
+    ):
         if (report / name).is_file():
             files[f"report/{name}"] = report / name
     for chart in (report / "charts").glob("*.png"):

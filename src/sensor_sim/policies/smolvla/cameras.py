@@ -5,7 +5,7 @@ The LeRobot interpreter loads this file by path (``scripts/policy/train_smolvla.
 
 SmolVLA's SigLIP reads 3-channel images in [0, 1]. Each image sensor becomes one
 extra camera ``observation.images.<camera>``, mapped from the shared policy
-layout (``sensors/policy_inputs.py``) the same way for fast and physical:
+layout (``sensors/policy_inputs.py``) the same way for approximate and physical:
 
 - wrist: RGB, clipped to [0, 1];
 - polarization: (DoLP, (S1/S0 + 1)/2, (S2/S0 + 1)/2);

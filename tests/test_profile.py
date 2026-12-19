@@ -61,14 +61,14 @@ def test_job_frames_maps_every_grab_job():
     from sensor_sim.sensors.measurements import grab_jobs, job_frames
 
     packet = {"hand_pose": np.eye(4)}
-    names = [job[0] for job in grab_jobs(packet, spp=32, versions=("fast", "physical"))]
+    names = [job[0] for job in grab_jobs(packet, spp=32, versions=("approximate", "physical"))]
     frames = {name: job_frames(name) for name in names}
     assert frames["stereo_left"] == ("physical", "stereo", "render_left")
-    assert frames["fast_stereo_right"] == ("fast", "stereo", "render_right")
+    assert frames["approximate_stereo_right"] == ("approximate", "stereo", "render_right")
     assert frames["rgb"] == ("physical", "rgb", "render")
-    assert frames["fast_rgb"] == ("fast", "rgb", "render")
-    # iToF and fast polarization read the RGB render; they have no render job of their own.
-    assert "itof" not in frames and "fast_itof" not in frames and "fast_polarization" not in frames
+    assert frames["approximate_rgb"] == ("approximate", "rgb", "render")
+    # iToF and approximate polarization read the RGB render; they have no render job of their own.
+    assert "itof" not in frames and "approximate_itof" not in frames and "approximate_polarization" not in frames
     assert frames["events"] == ("physical", "events", "render")
 
 
@@ -85,15 +85,15 @@ def test_measure_pair_reports_encode_seconds_per_sensor():
     from sensor_sim.sim.fake import FakeFrankaEnv
 
     pair = _session().measure_pair(FakeFrankaEnv().packet())
-    for version in ("fast", "physical"):
+    for version in ("approximate", "physical"):
         clock = pair["encode_seconds"][version]
         assert {"polarization", "itof", "events", "imu", "stereo", "pack"} <= set(clock)
     # The legacy clocks are unchanged: render sums exclude the encode keys.
     assert pair["render_seconds"] == pytest.approx(
-        sum(v for k, v in pair["sensor_seconds"].items() if not k.startswith("fast_") and k != "imu")
+        sum(v for k, v in pair["sensor_seconds"].items() if not k.startswith("approximate_") and k != "imu")
     )
     times = sensor_times(pair)
-    assert set(times) == {"fast", "physical"}
+    assert set(times) == {"approximate", "physical"}
     assert times["physical"]["stereo"] >= pair["sensor_seconds"]["stereo_left"]
     assert times["physical"]["imu"] == pytest.approx(pair["encode_seconds"]["physical"]["imu"])
 
@@ -171,12 +171,12 @@ def test_gap_table_compares_sense_plus_inference_with_the_chunk():
 
     sensors = {
         "physical": {"stack": {"median_s": 1.0}},
-        "fast": {"stack": {"median_s": 0.1}, "rgb": {"median_s": 0.02}},
+        "approximate": {"stack": {"median_s": 0.1}, "rgb": {"median_s": 0.02}},
     }
     forwards = {
         "act": {
             "physical": {"forward_s": {"median_s": 0.01}, "observation_batch_s": {"median_s": 0.002}},
-            "fast": {"forward_s": {"median_s": 0.01}, "observation_batch_s": {"median_s": 0.002}},
+            "approximate": {"forward_s": {"median_s": 0.01}, "observation_batch_s": {"median_s": 0.002}},
         }
     }
     rows = gap_table(sensors, forwards, ("act",))
@@ -185,7 +185,7 @@ def test_gap_table_compares_sense_plus_inference_with_the_chunk():
     assert physical["T_chunk_s"] == pytest.approx(8 / CONTROL_HZ)
     assert physical["async_headroom_s"] == pytest.approx(0.4 - 1.012)
     assert physical["fits_chunk"] == 0
-    assert rows["act"]["fast"]["fits_chunk"] == 1
+    assert rows["act"]["approximate"]["fits_chunk"] == 1
     assert budgets(("act",))["T_fwd_s"] == POLICY_BUDGET_S
 
 
@@ -205,18 +205,18 @@ def test_profile_phases_and_report_on_the_fake_backend(tmp_path):
     env = FakeFrankaEnv()
     isolated = run_isolated(config, env, _session(), "kitchen1", policies, options, 4, out)
     assert len(isolated["snapshots"]) == 2
-    assert len(isolated["snapshots"][0]["forwards"]["diffusion"]["fast"]) == 2
+    assert len(isolated["snapshots"][0]["forwards"]["diffusion"]["approximate"]) == 2
     assert len(isolated["actions"]) == 4
-    closed = run_closed_loop(config, env, _session(), policies[0], "fast", 3, out)
+    closed = run_closed_loop(config, env, _session(), policies[0], "approximate", 3, out)
     assert closed["replans"] and closed["realtime_factor"] > 0
     assert closed["sim_time_s"] == pytest.approx(closed["steps"] * 0.05)
     report = write_profile_report(config, run, "kitchen1", options)
     summary = json.loads((report / "profile_summary.json").read_text())
     assert summary["gaps"]["act"]["physical"]["T_chunk_s"] == pytest.approx(0.4)
-    assert "rgb" in summary["sensors"]["fast"]
+    assert "rgb" in summary["sensors"]["approximate"]
     for name in ("sensor_gap.png", "policy_forward.png", "chunk_budget_act.png", "flame_act_physical.png"):
         assert (report / name).is_file(), name
-    assert (report / "realtime_timeline_act_fast.png").is_file()
+    assert (report / "realtime_timeline_act_approximate.png").is_file()
     assert "Sync stall" in (report / "profile_summary.md").read_text()
 
 

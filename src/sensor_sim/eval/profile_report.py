@@ -26,6 +26,7 @@ from pathlib import Path
 import numpy as np
 
 from sensor_sim.envs.timing import CONTROL_HZ, PHYSICS_DT, POLICY_BUDGET_S, action_steps_for_policy
+from sensor_sim.stacks import read_run_json
 from sensor_sim.utils.events import event_line
 from sensor_sim.utils.profiler import describe, read_collapsed
 
@@ -78,12 +79,12 @@ INK = "#191919"
 INK_2 = "#666666"
 GRID = "#e7e7e7"
 AXIS = "#c2c2c2"
-FAST = "#257de0"  # slot 1
+APPROXIMATE = "#257de0"  # slot 1
 PHYSICAL = "#f47230"  # slot 2
 POLICY = "#00b894"  # slot 3
 ACTION = "#f2a600"  # slot 4
 OTHER = "#ee7fac"  # slot 5
-VERSION_COLOR = {"fast": FAST, "physical": PHYSICAL}
+VERSION_COLOR = {"approximate": APPROXIMATE, "physical": PHYSICAL}
 # White backing so a value label stays readable where it crosses a budget line.
 LABEL_BOX = {"boxstyle": "square,pad=0.15", "facecolor": "white", "edgecolor": "none", "alpha": 0.9}
 
@@ -95,7 +96,7 @@ LABEL_BOX = {"boxstyle": "square,pad=0.15", "facecolor": "white", "edgecolor": "
 def _load(path: Path) -> dict | None:
     if not path.is_file():
         return None
-    return json.loads(path.read_text(encoding="utf-8"))
+    return read_run_json(path)
 
 
 def _median(values) -> float | None:
@@ -126,7 +127,7 @@ def budgets(policies: tuple[str, ...]) -> dict:
 
 
 # Sensors that read another sensor's render instead of making their own.
-READS_RENDER = {"physical": {"itof": "rgb"}, "fast": {"polarization": "rgb", "itof": "rgb"}}
+READS_RENDER = {"physical": {"itof": "rgb"}, "approximate": {"polarization": "rgb", "itof": "rgb"}}
 
 
 def sensor_table(isolated: dict) -> dict[str, dict[str, dict]]:
@@ -137,7 +138,7 @@ def sensor_table(isolated: dict) -> dict[str, dict[str, dict]]:
     render plus the resize into policy tensors, which is what an RGB-only
     platform pays. ``stack`` counts every render once, plus the resize.
     """
-    samples: dict[str, dict[str, list[float]]] = {"physical": defaultdict(list), "fast": defaultdict(list)}
+    samples: dict[str, dict[str, list[float]]] = {"physical": defaultdict(list), "approximate": defaultdict(list)}
     for row in isolated.get("snapshots", []):
         for version, values in row["sensors"].items():
             pack = float(row["pack"].get(version, 0.0))
@@ -179,7 +180,7 @@ def gap_table(sensors: dict, forwards: dict, policies: tuple[str, ...]) -> dict:
         ta = action_steps_for_policy(policy)
         t_chunk = ta / CONTROL_HZ
         rows[policy] = {}
-        for version in ("fast", "physical"):
+        for version in ("approximate", "physical"):
             needed = POLICY_SENSORS.get(policy, SENSORS)
             table = sensors.get(version, {})
             if needed == ("rgb",):
@@ -209,7 +210,7 @@ def gap_table(sensors: dict, forwards: dict, policies: tuple[str, ...]) -> dict:
 def closed_loop_table(profile_dir: Path) -> dict:
     out = {}
     for path in sorted((profile_dir / "spans").glob("closed_loop_*/closed_loop.json")):
-        record = json.loads(path.read_text(encoding="utf-8"))
+        record = read_run_json(path)
         replans = record.get("replans", [])
         steps_wall = [row["wall_s"] for row in record.get("steps_wall", [])]
         out[f"{record['policy']}_{record['version']}"] = {
@@ -347,13 +348,13 @@ def _caption(figure, text: str) -> None:
 
 
 def chart_sensor_gap(sensors: dict, out: Path, spp: int) -> Path:
-    """Fast vs physical seconds per sensor, log axis, with the repo budgets."""
+    """Approximate vs physical seconds per sensor, log axis, with the repo budgets."""
     plt = _plt()
     names = ["rgb", *SENSORS]
     figure, axis = plt.subplots(figsize=(8.0, 4.4))
     width = 0.38
     x = np.arange(len(names))
-    for offset, version in ((-width / 2 - 0.01, "fast"), (width / 2 + 0.01, "physical")):
+    for offset, version in ((-width / 2 - 0.01, "approximate"), (width / 2 + 0.01, "physical")):
         values = [((sensors.get(version) or {}).get(name) or {}).get("median_s") for name in names]
         p95 = [((sensors.get(version) or {}).get(name) or {}).get("p95_s") for name in names]
         heights = [v if v else np.nan for v in values]
@@ -395,7 +396,7 @@ def chart_sensor_gap(sensors: dict, out: Path, spp: int) -> Path:
     _caption(
         figure,
         "Isolated phase: each stage runs alone with CUDA synchronized. Sensor time = its Mitsuba renders "
-        "+ its encode (VisionSIM or analytic) + any render it reads (iToF reads the RGB render; fast polarization too). "
+        "+ its encode (VisionSIM or analytic) + any render it reads (iToF reads the RGB render; approximate polarization too). "
         "RGB = plain centre render + resize. IMU has no render.",
     )
     figure.tight_layout(rect=(0, 0.05, 0.93, 1))
@@ -412,7 +413,7 @@ def chart_policy_forward(forwards: dict, out: Path) -> Path:
     figure, axis = plt.subplots(figsize=(7.0, 4.0))
     rows = []
     for policy in policies:
-        for version in ("fast", "physical"):
+        for version in ("approximate", "physical"):
             stats = forwards[policy].get(version) or {}
             if "forward_s" not in stats:
                 continue
@@ -471,7 +472,7 @@ def chart_policy_forward(forwards: dict, out: Path) -> Path:
 
 
 def chart_chunk_budget(gaps: dict, sensors: dict, out: Path) -> list[Path]:
-    """Per policy: stacked sense + obs + forward against T_chunk, for RGB-only, fast and physical observations."""
+    """Per policy: stacked sense + obs + forward against T_chunk, for RGB-only, approximate and physical observations."""
     plt = _plt()
     paths = []
     for policy, rows in gaps.items():
@@ -479,12 +480,12 @@ def chart_chunk_budget(gaps: dict, sensors: dict, out: Path) -> list[Path]:
             continue
         figure, axis = plt.subplots(figsize=(7.0, 3.6))
         labels, items = [], []
-        rgb = (sensors.get("fast") or {}).get("rgb")
-        fast_row = rows.get("fast")
-        if rgb and fast_row and policy != "smolvla":
+        rgb = (sensors.get("approximate") or {}).get("rgb")
+        approximate_row = rows.get("approximate")
+        if rgb and approximate_row and policy != "smolvla":
             labels.append("RGB-only observation")
-            items.append((rgb["median_s"], fast_row["T_obs_s"], fast_row["T_fwd_s"]))
-        for version in ("fast", "physical"):
+            items.append((rgb["median_s"], approximate_row["T_obs_s"], approximate_row["T_fwd_s"]))
+        for version in ("approximate", "physical"):
             row = rows.get(version)
             if row:
                 labels.append(f"{version} {'RGB' if policy == 'smolvla' else 'all sensors'}")
@@ -493,7 +494,7 @@ def chart_chunk_budget(gaps: dict, sensors: dict, out: Path) -> list[Path]:
         for position, (sense, obs, fwd) in zip(y, items, strict=True):
             left = 0.0
             for value, color in (
-                (sense, PHYSICAL if "physical" in labels[len(y) - 1 - position] else FAST),
+                (sense, PHYSICAL if "physical" in labels[len(y) - 1 - position] else APPROXIMATE),
                 (obs, OTHER),
                 (fwd, POLICY),
             ):
@@ -531,7 +532,7 @@ def chart_chunk_budget(gaps: dict, sensors: dict, out: Path) -> list[Path]:
         _legend_above(
             axis,
             handles=[
-                Patch(color=FAST, label="sense (fast)"),
+                Patch(color=APPROXIMATE, label="sense (approximate)"),
                 Patch(color=PHYSICAL, label="sense (physical)"),
                 Patch(color=OTHER, label="obs → batch"),
                 Patch(color=POLICY, label="forward"),
@@ -577,8 +578,8 @@ def _category(stack: tuple[str, ...]) -> str:
         for k in ("mitsuba", "drjit", "optix", "jitc_", "visionsim", "measure_pair", "render_rgb", "render_wrist")
     )
     if sensing:
-        if "fast" in frames or "sense (fast)" in frames or "fast_" in text:
-            return "fast"
+        if "approximate" in frames or "sense (approximate)" in frames or "approximate_" in text:
+            return "approximate"
         return "physical"
     if any(f.startswith("policy") or "forward" in f for f in frames) or any(
         k in text for k in ("torch", "smolvla", "predict_action", "aten::", "cudnn", "gemm")
@@ -591,10 +592,10 @@ def _category(stack: tuple[str, ...]) -> str:
     return "other"
 
 
-CATEGORY_COLOR = {"physical": PHYSICAL, "fast": FAST, "policy": POLICY, "action": ACTION, "other": OTHER}
+CATEGORY_COLOR = {"physical": PHYSICAL, "approximate": APPROXIMATE, "policy": POLICY, "action": ACTION, "other": OTHER}
 CATEGORY_LABEL = {
     "physical": "physical sensing",
-    "fast": "fast sensing",
+    "approximate": "approximate sensing",
     "policy": "policy",
     "action": "simulation / action",
     "other": "other",
@@ -718,7 +719,7 @@ def cycle_lines(isolated: dict, collapsed: dict[str, float], policy: str, versio
         if not rest:
             continue
         if rest[0] == "sense":
-            if len(rest) >= 2 and rest[1] in ("fast", "physical") and rest[1] != version:
+            if len(rest) >= 2 and rest[1] in ("approximate", "physical") and rest[1] != version:
                 continue
             if len(rest) >= 2 and rest[1] == "compare":
                 continue
@@ -746,9 +747,9 @@ def chart_timeline(closed_loop_dir: Path, out: Path) -> Path | None:
         ("policy", "policy forward", POLICY),
         ("stereo_physical", "stereo renders", PHYSICAL),
         ("other_sensors_physical", "other renders", PHYSICAL),
-        ("stereo_fast", "stereo renders", FAST),
-        ("other_sensors_fast", "other renders", FAST),
-        ("sensor_encode", "encode + pack (CPU)", PHYSICAL if record.get("version") == "physical" else FAST),
+        ("stereo_approximate", "stereo renders", APPROXIMATE),
+        ("other_sensors_approximate", "other renders", APPROXIMATE),
+        ("sensor_encode", "encode + pack (CPU)", PHYSICAL if record.get("version") == "physical" else APPROXIMATE),
     ]
     present = {row["lane"] for row in timeline["intervals"]}
     lanes = [lane for lane in lanes if lane[0] in present]
@@ -964,8 +965,8 @@ def chart_gpu_timeline(nsys_dir: Path, out: Path) -> tuple[Path | None, dict]:
         color = (
             PHYSICAL
             if "/physical/" in stage
-            else FAST
-            if "/fast/" in stage
+            else APPROXIMATE
+            if "/approximate/" in stage
             else POLICY
             if stage.startswith("policy")
             else ACTION
@@ -1052,7 +1053,7 @@ def write_profile_report(config, run, scene: str, options) -> Path:
             )
             mean_sim = float(np.mean([row["sim_s"] for row in actions])) if actions else 1.0 / CONTROL_HZ
             for policy in policies:
-                for version in ("fast", "physical"):
+                for version in ("approximate", "physical"):
                     lines = cycle_lines(isolated, collapsed, policy, version)
                     charts.append(
                         chart_flame(
@@ -1146,13 +1147,13 @@ def summary_markdown(record: dict) -> str:
         lines += [
             f"## Measurement generation per sensor (isolated phase, physical at {record['spp']} spp)",
             "",
-            "| Sensor | Fast median | Fast p95 | Physical median | Physical p95 | Physical / T_step |",
+            "| Sensor | Approximate median | Approximate p95 | Physical median | Physical p95 | Physical / T_step |",
             "|---|---|---|---|---|---|",
         ]
         for name in ("rgb", *SENSORS, "pack", "stack"):
-            fast = sensors.get("fast", {}).get(name) or {}
+            approximate = sensors.get("approximate", {}).get(name) or {}
             physical = sensors.get("physical", {}).get(name) or {}
-            if not fast and not physical:
+            if not approximate and not physical:
                 continue
 
             def cell(stats, key):
@@ -1160,7 +1161,7 @@ def summary_markdown(record: dict) -> str:
 
             multiple = f"{physical['median_s'] / b['T_step_s']:.1f}×" if physical.get("median_s") is not None else "n/a"
             lines.append(
-                f"| {SENSOR_LABEL.get(name, name).replace(chr(10), ' ')} | {cell(fast, 'median_s')} | {cell(fast, 'p95_s')} | "
+                f"| {SENSOR_LABEL.get(name, name).replace(chr(10), ' ')} | {cell(approximate, 'median_s')} | {cell(approximate, 'p95_s')} | "
                 f"{cell(physical, 'median_s')} | {cell(physical, 'p95_s')} | {multiple} |"
             )
         lines.append("")

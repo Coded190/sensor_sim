@@ -24,10 +24,10 @@ from sensor_sim.envs.timing import CONTROL_HZ, POLICY_BUDGET_S, action_steps_for
 from sensor_sim.eval.profile_report import READS_RENDER, closed_loop_table
 from sensor_sim.utils.profiler import read_collapsed
 
-FAST, PHYSICAL, MODEL = "#257de0", "#f47230", "#00b894"
+APPROXIMATE, PHYSICAL, MODEL = "#257de0", "#f47230", "#00b894"
 INK, INK_2, GRID, SOFT = "#191919", "#5c5c5c", "#e3e3e3", "#f3f3f3"
-COLOR = {"fast": FAST, "physical": PHYSICAL}
-VERSIONS = ("fast", "physical")
+COLOR = {"approximate": APPROXIMATE, "physical": PHYSICAL}
+VERSIONS = ("approximate", "physical")
 SENSORS = ("rgb", "polarization", "stereo", "itof", "events", "imu")
 NAMES = {
     "rgb": "RGB",
@@ -203,7 +203,7 @@ def fig_deadline(data: dict, title: str):
     for i in range(int(CHUNK_MS / STEP_MS)):
         axis.add_patch(Rectangle((i * STEP_MS + 1, 2.55), STEP_MS - 2, 0.62, color="#d9d9d9"))
         axis.text((i + 0.5) * STEP_MS, 2.86, f"action {i + 1}", ha="center", va="center", fontsize=17)
-    for y, v in ((1.35, "fast"), (0.15, "physical")):
+    for y, v in ((1.35, "approximate"), (0.15, "physical")):
         entry = data["stacks"][f"act_{v}"]
         axis.text(0, y + 0.78, f"Meanwhile: all six {v} sensors, then ACT", fontsize=21, fontweight="bold")
         axis.add_patch(Rectangle((0, y), entry["sense"], 0.62, color=COLOR[v]))
@@ -224,13 +224,13 @@ def fig_sensors(data: dict, title: str):
     limit = max(CHUNK_MS * 1.08, 1.15 * max(data["sensors"][v][s]["p95"] for v in VERSIONS for s in SENSORS))
     grid(axis, limit)
     for i, s in enumerate(SENSORS):
-        for v, shift in (("fast", -0.2), ("physical", 0.2)):
+        for v, shift in (("approximate", -0.2), ("physical", 0.2)):
             bar(axis, i + shift, data["sensors"][v][s], COLOR[v], limit=limit)
     axis.set_yticks(range(len(SENSORS)), [NAMES[s] for s in SENSORS], fontsize=22)
     axis.set_ylim(len(SENSORS) - 0.45, -0.55)
     budget(axis, STEP_MS, "one action: 50 ms")
     budget(axis, CHUNK_MS, "one chunk: 400 ms")
-    key(figure, [("fast", FAST), ("physical", PHYSICAL), ("line reaches the 95th percentile", None)])
+    key(figure, [("approximate", APPROXIMATE), ("physical", PHYSICAL), ("line reaches the 95th percentile", None)])
     return figure
 
 
@@ -281,7 +281,7 @@ def fig_stacks(data: dict, title: str):
     key(
         figure,
         [
-            ("fast sensing", FAST),
+            ("approximate sensing", APPROXIMATE),
             ("physical sensing", PHYSICAL),
             ("model", MODEL),
             ("line reaches the 95th percentile", None),
@@ -315,7 +315,7 @@ def fig_stages(data: dict, title: str):
                 )
             left += value
         axis.text(left + 0.01 * limit, y, ms(left), va="center", fontsize=21, fontweight="bold")
-    axis.set_yticks(range(2), ["Fast", "Physical"], fontsize=24)
+    axis.set_yticks(range(2), ["Approximate", "Physical"], fontsize=24)
     axis.set_ylim(1.55, -0.55)
     key(figure, list(zip(STAGES, STAGE_COLORS, strict=True)))
     return figure
@@ -390,13 +390,13 @@ def titles(data: dict) -> dict[str, str]:
     return {
         "1_deadline": "The robot needs a new set of actions every 400 ms",
         "2_sensors": f"{NAMES[slow]} is the slowest sensor: {ms(sensors['physical'][slow]['median'])} physical,\n"
-        f"{ms(sensors['fast'][slow]['median'])} fast",
+        f"{ms(sensors['approximate'][slow]['median'])} approximate",
         "3_models": f"ACT and Diffusion need under {np.ceil(max(data['models'][p]['p95'] for p in ('act', 'diffusion'))):.0f} ms"
         + (f";\nSmolVLA needs {ms(data['models']['smolvla']['median'])}" if "smolvla" in data["models"] else ""),
         "4_stacks": "Every sensor and model combination meets the 400 ms deadline"
         if not late
         else f"{len(late)} of {len(stacks)} combinations do not reliably meet the 400 ms deadline",
-        "5_stages": f"Ray tracing takes {share['physical']:.0f}% of physical sensing\nand {share['fast']:.0f}% of fast sensing",
+        "5_stages": f"Ray tracing takes {share['physical']:.0f}% of physical sensing\nand {share['approximate']:.0f}% of approximate sensing",
         "6_renders": "RGB used to be cut out of the polarization render.\nIt now has its own",
     }
 

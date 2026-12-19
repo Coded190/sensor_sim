@@ -24,6 +24,7 @@ import numpy as np
 from sensor_sim.config import ExperimentConfig
 from sensor_sim.eval.stats import bootstrap_interval, wilson_interval
 from sensor_sim.runs import RunLayout
+from sensor_sim.stacks import read_run_json
 from sensor_sim.training.log import LOG_NAME, finite, read_log
 from sensor_sim.utils.events import event_line
 
@@ -47,7 +48,7 @@ CSV_FIELDS = (
 
 def _json(path: Path) -> dict:
     try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
+        return read_run_json(path)
     except (OSError, ValueError):
         return {}
 
@@ -231,17 +232,17 @@ def paired(first: dict, second: dict, *, intervention: str = "") -> dict | None:
 
 def comparisons(cells: list[dict]) -> dict[str, list[dict]]:
     table = {(cell["policy"], cell["condition"], cell["version"]): cell for cell in cells}
-    result: dict[str, list[dict]] = {"gain_over_rgb": [], "physical_minus_fast": [], "all_minus_best_single": []}
+    result: dict[str, list[dict]] = {"gain_over_rgb": [], "physical_minus_approximate": [], "all_minus_best_single": []}
     for (policy, condition, version), cell in table.items():
         base = table.get((policy, BASELINE, version))
         if base is not None and condition != BASELINE:
             result["gain_over_rgb"].append(
                 {"policy": policy, "condition": condition, "version": version, **(paired(cell, base) or {})}
             )
-        fast = table.get((policy, condition, "fast"))
-        if version == "physical" and fast is not None:
-            result["physical_minus_fast"].append(
-                {"policy": policy, "condition": condition, **(paired(cell, fast) or {})}
+        approximate = table.get((policy, condition, "approximate"))
+        if version == "physical" and approximate is not None:
+            result["physical_minus_approximate"].append(
+                {"policy": policy, "condition": condition, **(paired(cell, approximate) or {})}
             )
         if condition == "all":
             singles = [
@@ -293,7 +294,7 @@ def markdown(scene: str, cells: list[dict], compared: dict, dataset: dict | None
         )
     titles = {
         "gain_over_rgb": "Change in mean coverage against RGB alone, same policy and version (percentage points)",
-        "physical_minus_fast": "Physical minus fast sensors (percentage points)",
+        "physical_minus_approximate": "Physical minus approximate sensors (percentage points)",
         "all_minus_best_single": "All sensors minus the best single added sensor (percentage points)",
     }
     total = sum(len(compared[key]) for key in titles)
@@ -321,11 +322,11 @@ def markdown(scene: str, cells: list[dict], compared: dict, dataset: dict | None
             "",
         ]
         lines += [
-            "| Input | Fast–physical RMSE | Fast spread | Physical spread | Standardized RMSE |",
+            "| Input | Approximate–physical RMSE | Approximate spread | Physical spread | Standardized RMSE |",
             "|---|---|---|---|---|",
         ]
-        for name, gap in dataset["fast_vs_physical"].items():
-            spreads = f"{gap['fast_std']:.3g} | {gap['physical_std']:.3g}"
+        for name, gap in dataset["approximate_vs_physical"].items():
+            spreads = f"{gap['approximate_std']:.3g} | {gap['physical_std']:.3g}"
             lines.append(f"| {name} | {gap['rmse']:.3g} | {spreads} | {gap['standardized_rmse']:.2f} |")
         broken = [
             f"{name}: {item['non_finite_values']} non-finite values, {item['constant_frames']} constant frames, "
@@ -387,7 +388,7 @@ def write_results(config: ExperimentConfig, run: RunLayout) -> list[Path]:
         dataset = _json(dataset_path)
         current = dataset_path.is_file() and dataset_path.stat().st_mtime >= _mtime(transitions)
         if not current and transitions.is_file() and (transitions.parent / "observations.npz").is_file():
-            first = json.loads(transitions.read_text(encoding="utf-8"))[:1]
+            first = read_run_json(transitions)[:1]
             if first and "hand_xyz" in first[0]:
                 dataset = dataset_summary(run.episodes(scene))
                 dataset_path.write_text(json.dumps(finite(dataset), indent=2) + "\n", encoding="utf-8")

@@ -48,11 +48,12 @@ def test_itof_iq_from_taps_matches_the_ideal_phase():
     amplitude = np.linspace(0.2, 1.0, 12).reshape(3, 4)
     taps = np.stack([0.5 + amplitude * np.cos(angle - 2 * np.pi * phase) for angle in angles])
     physical = itof_input_from_taps(taps)
-    fast = itof_input_from_phase(phase)
-    assert physical.shape == fast.shape == (3, 3, 4)
-    np.testing.assert_allclose(physical[:2], fast[:2], atol=1e-6)
+    approximate = itof_input_from_phase(phase, amplitude)
+    assert physical.shape == approximate.shape == (3, 3, 4)
+    np.testing.assert_allclose(physical[:2], approximate[:2], atol=1e-6)
     np.testing.assert_allclose(physical[2], 0.5 + np.log10(amplitude / 0.25) / 8, atol=1e-6)
-    np.testing.assert_array_equal(fast[2], 1.0)
+    # Since layout 6 the approximate stack carries the same amplitude channel (was a constant 1).
+    np.testing.assert_allclose(approximate[2], physical[2], atol=1e-6)
 
 
 def test_itof_amplitude_is_not_scaled_by_the_brightest_pixel():

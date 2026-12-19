@@ -9,7 +9,7 @@
           "view_matched": 1,
           "gaps": {
             "stokes_mae": 0.10606086147739921,
-            "disparity_mae": 0.0,
+            "pair_difference_mae": 0.0,
             "phase_mae": 0.146489262288965,
             "event_count_l1": 418857.65,
             "event_packet_l1": 510564.775,
@@ -19,49 +19,49 @@
             "s0_rgb": {
               "reason": "eval_missing",
               "physical_position_error_m": null,
-              "fast_position_error_m": null,
+              "approximate_position_error_m": null,
               "n": 1
             },
             "stokes": {
               "reason": "eval_missing",
               "physical_position_error_m": null,
-              "fast_position_error_m": null,
+              "approximate_position_error_m": null,
               "n": 1
             },
             "stereo": {
               "reason": "eval_missing",
               "physical_position_error_m": null,
-              "fast_position_error_m": null,
+              "approximate_position_error_m": null,
               "n": 1
             },
             "imu": {
               "reason": "eval_missing",
               "physical_position_error_m": null,
-              "fast_position_error_m": null,
+              "approximate_position_error_m": null,
               "n": 1
             },
             "itof": {
               "reason": "eval_missing",
               "physical_position_error_m": null,
-              "fast_position_error_m": null,
+              "approximate_position_error_m": null,
               "n": 1
             },
             "events": {
               "reason": "eval_missing",
               "physical_position_error_m": null,
-              "fast_position_error_m": null,
+              "approximate_position_error_m": null,
               "n": 1
             },
             "stereo_imu": {
               "reason": "eval_missing",
               "physical_position_error_m": null,
-              "fast_position_error_m": null,
+              "approximate_position_error_m": null,
               "n": 1
             },
             "all": {
               "reason": "ok",
               "physical_position_error_m": null,
-              "fast_position_error_m": 313.53993047246337,
+              "approximate_position_error_m": 313.53993047246337,
               "n": 1
             }
           }

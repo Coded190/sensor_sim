@@ -9,7 +9,7 @@
     sensor-sim collect                              expert episodes with both sensor stacks
     sensor-sim train                                fit the policy on collected episodes
     sensor-sim eval                                 closed-loop evaluation with streamed sensors
-    sensor-sim report                               latency, physical-vs-fast and sensor-gain tables
+    sensor-sim report                               latency, physical-vs-approximate and sensor-gain tables
     sensor-sim profile                              timing profile: spans, py-spy, torch.profiler, nsys
     sensor-sim publish-run                          copy a finished run to SENSOR_SIM_RESULTS_DIR
 
@@ -30,6 +30,7 @@ import sys
 from pathlib import Path
 
 from sensor_sim.paths import repo_path
+from sensor_sim.stacks import stack_name
 
 DEFAULT_CONFIG = repo_path("configs", "experiments", "place-t-sensor-comparison.yaml")
 # Commands that start a new run directory unless --run-dir is given.
@@ -46,7 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument(
         "--preset",
         help="render preset from configs/registry/parameter_constraints.yaml: development (128/32), historical (256/64) "
-        "or fast; reference and custom are refused",
+        "or approximate; reference and custom are refused",
     )
     common.add_argument("--scenes", help="comma-separated rooms; overrides scenes in the config")
     common.add_argument("--backend", help="overrides sim.type in the config")
@@ -57,7 +58,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     policy = argparse.ArgumentParser(add_help=False)
     policy.add_argument("--condition", help="sensor condition, e.g. s0_rgb, stokes, all (sets policy.condition)")
-    policy.add_argument("--version", choices=("physical", "fast"), help="sensor stack (sets policy.version)")
+    policy.add_argument(
+        "--version",
+        choices=("physical", "approximate", "fast"),
+        help="sensor stack (sets policy.version); fast is the old name of approximate",
+    )
 
     parser = argparse.ArgumentParser(prog="sensor-sim", description="Closed-loop robot sensor simulation.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -159,7 +164,7 @@ def _config(args):
     if getattr(args, "condition", None):
         policy["condition"] = args.condition
     if getattr(args, "version", None):
-        policy["version"] = args.version
+        policy["version"] = stack_name(args.version)
     if policy:
         config = replace(config, policy=policy)
     return config
