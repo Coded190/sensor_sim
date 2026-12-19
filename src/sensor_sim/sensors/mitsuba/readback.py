@@ -23,6 +23,8 @@ READ_BACK = (
     "event_subframes",
     "indirect_itof",
     "itof_subpixels",
+    "polarization_sensor",
+    "room_material",
     "rectify_stereo",
     "stereo_parallel",
     "stereo_policy_res",
@@ -74,7 +76,7 @@ def path_depths(integrator) -> list[int]:
 
 def effective(session) -> dict:
     """What the loaded scenes, the wrist renderer, the session and the camera model will use."""
-    from sensor_sim.sensors.mitsuba.backend import _BOUND
+    from sensor_sim.sensors.mitsuba.backend import _BOUND, room_bsdf_counts
 
     wrist = session.render
     scenes = {}
@@ -95,6 +97,7 @@ def effective(session) -> dict:
             film=[int(v) for v in sensor.film().size()],
             max_depth=path_depths(loaded.integrator()),
             integrator=text.split("[", 1)[0].strip(),
+            room_bsdfs=room_bsdf_counts(scene),
         )
     camera = session.camera
     return dict(
@@ -104,6 +107,7 @@ def effective(session) -> dict:
             max_depth=getattr(wrist, "max_depth", 0),
             save_stokes=bool(getattr(wrist, "save_stokes", True)),
             analyzer_gain=int(wrist.analyzer_gain),
+            room_material=str(getattr(wrist, "room_material", "diffuse")),
             stereo_policy_res=wrist.stereo_policy_res,
             stereo_shared_film=wrist.stereo_shared_film,
             raised_view=wrist.raised_view,
@@ -118,6 +122,7 @@ def effective(session) -> dict:
             wrist_itof_subpixels=int(getattr(wrist, "itof_subpixels", 0)),
             rectify_stereo=session.rectify_stereo,
             stereo_parallel=session.stereo_parallel,
+            polarization_sensor=str(getattr(session, "polarization_sensor", "ideal")),
         ),
         camera=dict(max_e_per_unit=camera.max_e_per_unit),
     )
@@ -144,11 +149,16 @@ def mismatches(state: dict, sensors) -> list[str]:
         px = 128 if policy_res else sensors.film_px
         if scene["film"] != [px, px]:
             errors.append(f"{name}.film {scene['film']} != {[px, px]}")
+        # pplastic leaves no matte room surface; the scene dict is what Mitsuba loaded.
+        if sensors.room_material == "pplastic" and scene["room_bsdfs"].get("diffuse", 0):
+            errors.append(f"{name}.room_bsdfs has {scene['room_bsdfs']['diffuse']} diffuse meshes under pplastic")
     for key, actual in (
         ("film_px", w["film_px"]),
         ("max_depth", w["max_depth"]),
         ("save_stokes", w["save_stokes"]),
         ("analyzer_gain", w["analyzer_gain"]),
+        ("room_material", w["room_material"]),
+        ("polarization_sensor", s["polarization_sensor"]),
         ("stereo_policy_res", w["stereo_policy_res"]),
         ("stereo_shared_film", w["stereo_shared_film"]),
         ("spp", s["spp"]),

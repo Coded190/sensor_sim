@@ -41,6 +41,9 @@ def state(sensors, **change):
                 film=[px, px],
                 max_depth=depth[k],
                 integrator="x",
+                room_bsdfs={"pplastic": 40, "dielectric": 2}
+                if sensors.room_material == "pplastic"
+                else {"diffuse": 40},
             )
             for k in LEGACY_DEPTH
         },
@@ -49,6 +52,7 @@ def state(sensors, **change):
             max_depth=sensors.max_depth,
             save_stokes=sensors.save_stokes,
             analyzer_gain=sensors.analyzer_gain,
+            room_material=sensors.room_material,
             stereo_policy_res=False,
             stereo_shared_film=False,
             raised_view="",
@@ -63,6 +67,7 @@ def state(sensors, **change):
             wrist_itof_subpixels=sensors.itof_subpixels,
             rectify_stereo=False,
             stereo_parallel=False,
+            polarization_sensor=sensors.polarization_sensor,
         ),
         camera=dict(max_e_per_unit=None),
     )
@@ -85,6 +90,11 @@ def test_mismatches_catch_silent_fallbacks():
     assert any("spp" in e for e in mismatches(state(sensors, session__spp=64), sensors))
     assert any("analyzer_gain" in e for e in mismatches(state(sensors), replace(sensors, analyzer_gain=10)))
     assert any("itof_subpixels" in e for e in mismatches(state(sensors, session__wrist_itof_subpixels=0), sensors))
+    assert any("room_material" in e for e in mismatches(state(sensors), replace(sensors, room_material="diffuse")))
+    matte = state(sensors, scenes__rgb__room_bsdfs={"diffuse": 3, "pplastic": 37})
+    assert any("rgb.room_bsdfs" in e for e in mismatches(matte, sensors))
+    ideal = replace(sensors, polarization_sensor="ideal")
+    assert any("polarization_sensor" in e for e in mismatches(state(sensors), ideal))
     dim = replace(sensors, challenge="dim")
     assert any("max_e_per_unit" in e for e in mismatches(state(dim), dim))
     assert "no loaded scene" in mismatches(dict(state(sensors), scenes={}), sensors)[0]
@@ -130,7 +140,7 @@ def render(case, **sensors):
         ([128, 32, "physical", 2], {}, "both"),
         ([128, 16, "physical", None], {}, "rgb"),
         ([256, 32, "physical", None], {}, "rgb"),
-        ([128, 32, "physical", None], {"analyzer_gain": 40}, "polarization"),
+        ([128, 32, "physical", None], {"analyzer_gain": 40, "polarization_sensor": "ideal"}, "polarization"),
         ([128, 32, "physical", None], {"event_subframes": 4, "indirect_itof": True, "rectify_stereo": True}, None),
         ([128, 32, "approximate", 2], {}, "rgb"),
     ],

@@ -163,7 +163,7 @@ def test_physical_measurements_come_from_the_wrist_film():
     with pytest.raises(ClosedLoopError, match="itof_depth_missing"):
         _products(packet, distance=None)
     measured = _products(packet, distance=np.ones((4, 4)))
-    assert measured["polarization"]["definition"] == "mitsuba_stokes_s012"
+    assert measured["polarization"]["definition"] == "mitsuba_stokes_dofp"
     assert set(measured["polarization"]["stokes"]) == {"s0", "s1", "s2"}
     assert measured["stereo"]["definition"] == "mitsuba_stereo_pair"
     # No sub-pixel iToF render in these products: the legacy pixel-mean model, named as such.
@@ -472,7 +472,8 @@ def test_approximate_and_physical_are_one_wrist_view():
     assert pair["view"]["snapshot_id"] == packet["snapshot_id"]
     assert pair["approximate"]["view"]["camera_origin_m"] == pair["physical"]["view"]["camera_origin_m"]
     assert pair["approximate"]["polarization"]["definition"] == APPROXIMATE["polarization"]
-    assert pair["physical"]["polarization"]["definition"] == PHYSICAL["polarization"]
+    # No camera model here, so the noise-free DoFP camera: the definition drops ``_noisy``.
+    assert pair["physical"]["polarization"]["definition"] == PHYSICAL["polarization"].removesuffix("_noisy")
     difference = np.max(
         np.abs(
             pair["approximate"]["policy"]["images"]["polarization"]
@@ -545,7 +546,7 @@ def test_each_condition_selects_one_sensor_and_the_report_is_finite():
     )
     physical = sensor_report(pair["physical"])
     approximate = sensor_report(pair["approximate"])
-    assert physical["polarization"]["definition"] == PHYSICAL["polarization"]
+    assert physical["polarization"]["definition"] == PHYSICAL["polarization"].removesuffix("_noisy")
     assert approximate["stereo"]["definition"] == APPROXIMATE["stereo"]
     assert physical["itof"]["finite"] and physical["itof"]["max_abs"] > 0.0
     assert physical["stereo"]["finite"] and physical["events"]["finite"] and physical["imu"]["finite"]

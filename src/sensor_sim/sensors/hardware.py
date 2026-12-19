@@ -1,9 +1,9 @@
 """Reference parts whose datasheets set the physical sensor parameters (sensor method audit, 2026-12-18).
 
 Each value states its source. ``ASSUMED`` marks a value no datasheet gave; it stays a typical figure until
-a measurement or vendor report replaces it. The physical stack reads its IMU values from here. The camera,
-polarization and iToF values are recorded for Phase B and are not yet applied (``camera_noise.py`` still
-holds the assumed figures).
+a measurement or vendor report replaces it. The physical stack reads its IMU (Phase A), polarization camera
+and iToF read noise (Phase B) from here. The RGB and stereo camera values stay ASSUMED in ``camera_noise.py``:
+no EMVA 1288 report exists for the D405 imager.
 """
 
 from __future__ import annotations
@@ -45,7 +45,30 @@ IMU_ACC_BIAS_WALK = 5.5e-5
 IMU_GYRO_BIAS_WALK = 2e-5
 """rad/(s² √Hz). ASSUMED: VisionSIM's default. The flyer states bias stability below 2 °/h, not a random walk."""
 
-# ---------------------------------------------------------------- Parts for Phase B (recorded, not applied)
+# ---------------------------------------------------------------- Polarization camera: Sony IMX250MZR
+# Monochrome division-of-focal-plane sensor, 2448 x 2048, 3.45 µm pixels, read through its 12-bit ADC.
+POL_PART = "Sony IMX250MZR"
+POL_FULL_WELL_E = 10_538.0
+"""Saturation capacity, LUCID Vision Labs EMVA 1288 report for the Triton TRI050S-P (IMX250MZR)."""
+POL_READ_NOISE_E = 2.1
+"""Temporal dark noise, same report."""
+POL_ADC_BITS = 12
+POL_EXTINCTION_RATIO = 300.0
+"""Analyzer transmission parallel over perpendicular. Teledyne FLIR: 300:1 at 525 nm for the IMX250MZR. Sony's
+minimum specification is 89.5 (12-bit readout), the worst case; the ratio also falls towards red and blue."""
+POL_MOSAIC_DEG = ((90.0, 45.0), (135.0, 0.0))
+"""Analyzer angle of each pixel in the repeating 2 x 2 cell, row by row. Pixelink lists the IMX250MZR angles in
+this order (90, 45, 135, 0); which corner holds which angle was not verified on Sony's data sheet. The choice
+moves demosaicking artefacts by one pixel and changes no statistic."""
+
+# ---------------------------------------------------------------- iToF: onsemi AF0130
+ITOF_PART = "onsemi AF0130"
+ITOF_READ_NOISE_E = 6.0
+"""AF0130 data sheet (AF0130/D): read noise below 6 e- with on-chip memory (C1:4, the four-tap readout we model),
+below 3 e- from the storage gates. The upper bound is used. Full well and ADC depth are not published (ASSUMED
+in ``camera_noise.py``)."""
+
+# ---------------------------------------------------------------- Parts and what each one sets
 PARTS = {
     "rgb": {
         "part": "Intel RealSense D405 colour imager",
@@ -61,14 +84,14 @@ PARTS = {
         "part": "Sony IMX250MZR (for example LUCID Triton TRI050S-P)",
         "why": "The common division-of-focal-plane sensor: four linear analyzers (0, 45, 90, 135 degrees), S0-S2 only.",
         "values": (
-            "LUCID EMVA 1288: saturation capacity 10,538 e-, temporal dark noise about 2.1 e-. Extinction ratio: "
-            "Sony gives a minimum of 89.5 (12 bit) to 163.4 (8 bit); FLIR quotes 300:1 at 525 nm."
+            "Applied (POL_*): LUCID EMVA 1288 saturation capacity 10,538 e-, temporal dark noise 2.1 e-, 12-bit ADC, "
+            "extinction ratio 300:1 (FLIR, 525 nm; Sony minimum 89.5), 2 x 2 mosaic 90/45/135/0 degrees."
         ),
     },
     "itof": {
         "part": "onsemi AF0130",
         "why": "An iToF sensor with a public data sheet that supports our 20 MHz (up to 200 MHz).",
-        "values": "Read noise below 3 to 6 e- by readout mode. Full well not published: ASSUMED.",
+        "values": "Applied: read noise 6 e- (below 6 e- with on-chip memory). Full well and ADC not published: ASSUMED.",
     },
     "events": {
         "part": "v2e/VisionSIM DVS pixel defaults",

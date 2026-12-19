@@ -19,6 +19,8 @@ sensors:
   renderer: mitsuba
   spp: 32        # approximate and physical renders; set from the render sweep (Gate 3)
   film_px: 256   # every wrist camera; box-averaged to the 128 x 128 policy input. 512 cost 2.5x the render time
+  max_depth: 0              # pinned: legacy depths (RGB unbounded, Stokes 8); default 8 since 2026-12-18
+  room_material: diffuse     # pinned: the matte room these runs rendered; default pplastic since 2026-12-18
 
 policy:
   type: act

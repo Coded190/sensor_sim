@@ -184,7 +184,7 @@ parameters:
   status: implemented_unverified
   sensors: [rgb, stereo, itof, events]
   change_class: execution
-  description: Not set by the code, so Mitsuba's default applies. The installed build prints max_depth = 4294967295 (unbounded) for a path integrator without the property.
+  description: "The legacy depth (sensors.max_depth 0): not set by the code, so Mitsuba's default applies; the installed build prints max_depth = 4294967295 (unbounded) for a path integrator without the property. Since 2026-12-18 render.max_depth sets 8 for every integrator by default."
   source: src/sensor_sim/sensors/mitsuba/backend.py::rgb_integrator
   default: -1
   range: [-1, 64]
@@ -207,9 +207,9 @@ parameters:
   status: verified
   sensors: [rgb, stereo, polarization, itof, events]
   change_class: execution
-  description: One control for the Stokes path tracer and the three RGB-family path tracers. 0 keeps the legacy depths (render.max_depth.rgb unbounded, render.max_depth.polarization 8). Read back from every loaded integrator by sensors/mitsuba/readback.py.
+  description: "One control for the Stokes path tracer and the RGB-family path tracers, 8 since 2026-12-18 (sensor method audit B3). Kitchen1, two wrist views, 1024 spp against unbounded: luminance lost 14 % at depth 2, 4.5 % at 3, 1.2 % at 4, 0.3 % at 5, 0.1 % at 6 and at most 0.01 % at 8, while one 32 spp render has 9-10 % mean pixel error; DoLP changed by at most 0.0005. 32 spp cost 7.4-7.7 ms (RGB) and 16.6-17.6 ms (Stokes) at depths 4 to unbounded. 0 keeps the legacy depths (RGB unbounded, Stokes 8). Read back from every loaded integrator by sensors/mitsuba/readback.py."
   source: src/sensor_sim/sensors/mitsuba/wrist.py::path_tracers
-  default: 0
+  default: 8
   config_path: sensors.max_depth
   range: [-1, 64]
   candidates: [1, 2, 4, 8, 16, -1]
@@ -582,6 +582,74 @@ parameters:
   backends: [mitsuba]
   physical: Decides which surfaces polarize. kitchen1 is mostly matte, so physical polarization is near zero off the T (docs/sensors.md open issue 1)
   relevance: A material change alters the scene, not render fidelity; keep it a separate factor
+
+- id: material.room
+  name: Matte room surfaces
+  category: material
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, itof, events]
+  change_class: scene_semantics
+  description: "pplastic (default since 2026-12-18, sensor method audit B1) turns every room mesh whose BSDF is diffuse into GGX polarizing plastic with the bundle's albedo, so the physical render has the diffuse polarization the approximate formula assumes. diffuse keeps Mitsuba's depolarizing matte material of all earlier renders. Glass, metal and already glossy surfaces keep their BSDF. Read back as the room BSDF counts of every loaded scene."
+  source: src/sensor_sim/sensors/mitsuba/backend.py::apply_room_material
+  config_path: sensors.room_material
+  default: pplastic
+  range: [pplastic, diffuse]
+  runtime: per_run
+  rebuild_scene: true
+  backends: [mitsuba]
+  validation: tests/test_room_plastic.py
+
+- id: material.room_roughness
+  name: Room plastic roughness
+  category: material
+  kind: continuous
+  units: Blender roughness 0-1 (alpha = roughness^2)
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, events]
+  change_class: scene_semantics
+  description: Assumed; the middle of the 0.3-0.5 the audit gives for painted and laminated surfaces. No room surface was measured.
+  source: src/sensor_sim/sensors/mitsuba/backend.py::ROOM_PLASTIC_ROUGHNESS
+  constant: sensor_sim.sensors.mitsuba.backend:ROOM_PLASTIC_ROUGHNESS
+  default: 0.4
+  range: [0.3, 0.5]
+  runtime: code_change
+  rebuild_scene: true
+  backends: [mitsuba]
+
+- id: material.room_ior
+  name: Room plastic refractive index
+  category: material
+  kind: continuous
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, events]
+  change_class: scene_semantics
+  description: Assumed 1.5, the approximate stack's REFRACTIVE_INDEX, so both stacks share one index.
+  source: src/sensor_sim/sensors/mitsuba/backend.py::ROOM_PLASTIC_IOR
+  constant: sensor_sim.sensors.mitsuba.backend:ROOM_PLASTIC_IOR
+  default: 1.5
+  runtime: code_change
+  rebuild_scene: true
+  backends: [mitsuba]
+
+- id: material.room_distribution
+  name: Room plastic microfacet distribution
+  category: material
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [rgb, stereo, polarization, events]
+  change_class: scene_semantics
+  description: GGX, the distribution of Baek et al. 2018; Mitsuba's pplastic defaults to Beckmann.
+  source: src/sensor_sim/sensors/mitsuba/backend.py::ROOM_PLASTIC_DISTRIBUTION
+  constant: sensor_sim.sensors.mitsuba.backend:ROOM_PLASTIC_DISTRIBUTION
+  default: ggx
+  range: [ggx, beckmann]
+  runtime: code_change
+  rebuild_scene: true
+  backends: [mitsuba]
 
 - id: material.diffuse_reflectance
   name: Diffuse reflectance

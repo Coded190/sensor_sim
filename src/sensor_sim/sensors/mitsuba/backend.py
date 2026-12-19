@@ -143,17 +143,90 @@ def override_bsdf(current: dict, override: dict) -> dict:
     reflectance = current.get("reflectance") or current.get("diffuse_reflectance") or {"type": "rgb", "value": 0.5}
     alpha = max(float(override.get("roughness", 0.3)), 1e-3) ** 2
     if kind == "pplastic":
-        return {
+        plastic = {
             "type": "pplastic",
             "diffuse_reflectance": reflectance,
             "alpha": alpha,
             "int_ior": float(override.get("ior", 1.5)),
         }
+        if "distribution" in override:
+            plastic["distribution"] = str(override["distribution"])
+        return plastic
     if kind == "roughconductor":
         return {"type": "roughconductor", "material": override.get("material", "Al"), "alpha": alpha}
     if kind == "diffuse":
         return {"type": "diffuse", "reflectance": reflectance}
     raise MitsubaStepError(f"reason=unknown_material_override bsdf={kind}")
+
+
+ROOM_MATERIALS = ("pplastic", "diffuse")
+ROOM_PLASTIC_DISTRIBUTION = "ggx"
+ROOM_PLASTIC_ROUGHNESS = 0.4
+ROOM_PLASTIC_IOR = 1.5
+ROOM_PLASTIC = {
+    "bsdf": "pplastic",
+    "distribution": ROOM_PLASTIC_DISTRIBUTION,
+    "roughness": ROOM_PLASTIC_ROUGHNESS,
+    "ior": ROOM_PLASTIC_IOR,
+}
+"""The matte room surfaces as polarizing plastic (sensor method audit B1, decided 2026-12-18).
+
+Mitsuba's ``diffuse`` depolarizes, so until then the room gave no diffuse polarization and the approximate
+stack's diffuse Fresnel formula modeled physics the physical render lacked. ``pplastic`` follows Baek et al.
+2018: a microfacet specular lobe times the Fresnel reflection Mueller matrix, over a depolarized diffuse layer
+seen through Fresnel transmission, which polarizes diffuse light as the approximate formula assumes. GGX is
+Baek's distribution (Mitsuba defaults to Beckmann). Roughness 0.4 (alpha 0.16) is the middle of the audit's
+0.3-0.5 for painted and laminated surfaces, and index 1.5 is the approximate stack's ``REFRACTIVE_INDEX``.
+Both are ASSUMED: no surface of the room was measured. The bundle's albedo stays the diffuse reflectance.
+Mitsuba documents ``pplastic`` as not energy conserving: the specular lobe adds to the full diffuse albedo."""
+
+
+_ROOM_GROUPS: dict[int, tuple[str, ...]] = {}
+"""The room's shape groups of each scene dict, recorded at load before the arm, the T and the goal are added."""
+
+
+def _innermost(bsdf: dict | None) -> dict:
+    node = bsdf or {}
+    while node.get("type") in ("normalmap", "twosided"):
+        node = node["bsdf"]
+    return node
+
+
+def apply_room_material(scene: dict, material: str) -> int:
+    """Make every matte (``diffuse``) room surface ``ROOM_PLASTIC``. Returns the number of meshes changed.
+
+    Call before the arm, the T and the lights are added: every shape group present then is room geometry.
+    Glass, metal and surfaces the bundle already made glossy keep their BSDF; ``materials.json`` overrides
+    apply afterwards. ``diffuse`` keeps the bundle's matte surfaces (renders before 2026-12-18).
+    """
+    if material not in ROOM_MATERIALS:
+        raise MitsubaStepError(f"reason=unknown_room_material material={material}")
+    room = tuple(key for key, node in scene.items() if isinstance(node, dict) and node.get("type") == "shapegroup")
+    _ROOM_GROUPS[id(scene)] = room
+    if material == "diffuse":
+        return 0
+    changed = 0
+    for key in room:
+        mesh = scene[key].get("mesh")
+        if isinstance(mesh, dict) and _innermost(mesh.get("bsdf")).get("type") == "diffuse":
+            mesh["bsdf"] = override_bsdf(mesh["bsdf"], ROOM_PLASTIC)
+            changed += 1
+    LOGGER.info(f"event=room_material material={material} meshes={changed}")
+    return changed
+
+
+def room_bsdf_counts(scene: dict) -> dict[str, int]:
+    """Innermost BSDF type of every room mesh, for the readback. The arm's painted links are not room surfaces."""
+    counts: dict[str, int] = {}
+    keys = _ROOM_GROUPS.get(id(scene))
+    if keys is None:
+        keys = tuple(key for key, node in scene.items() if isinstance(node, dict) and node.get("type") == "shapegroup")
+    for key in keys:
+        node = scene.get(key)
+        if isinstance(node, dict) and isinstance(node.get("mesh"), dict):
+            kind = str(_innermost(node["mesh"].get("bsdf")).get("type", "none"))
+            counts[kind] = counts.get(kind, 0) + 1
+    return counts
 
 
 def apply_material_overrides(scene: dict, shapes: dict, *, room_face_normals: bool = False) -> list[str]:
@@ -223,7 +296,14 @@ def glass_bsdf(glass: dict) -> dict:
     }
 
 
-def load_kitchen_scene(bundle: Path, geometry_dir: Path, link_names: list[str], *, room_colors: bool = False) -> dict:
+def load_kitchen_scene(
+    bundle: Path,
+    geometry_dir: Path,
+    link_names: list[str],
+    *,
+    room_colors: bool = False,
+    room_material: str = "pplastic",
+) -> dict:
     """Build the kitchen dict once and add the arm meshes, the room lighting (``lighting.json``), and the T."""
     import mitsuba as mi
 
@@ -242,6 +322,7 @@ def load_kitchen_scene(bundle: Path, geometry_dir: Path, link_names: list[str], 
         raise MitsubaStepError(f"reason=mitsuba_load_failed detail={exc}") from exc
     if room_colors:
         apply_room_colors(scene, bundle)
+    apply_room_material(scene, room_material)
     materials = scene_materials(bundle)
     apply_material_overrides(scene, materials["shapes"], room_face_normals=materials["room_face_normals"])
     ensure_dynamic(scene, link_names, model=load_urdf(PANDA_URDF), urdf_path=PANDA_URDF)
@@ -382,6 +463,7 @@ def release_scene(scene: dict) -> None:
     """
     _BOUND.pop(id(scene), None)
     _ITOF.pop(id(scene), None)
+    _ROOM_GROUPS.pop(id(scene), None)
     _VISUALS.pop(id(scene), None)
     _TEE_MESH.discard(id(scene))
 

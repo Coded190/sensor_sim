@@ -73,6 +73,7 @@ def test_legacy_configs_keep_their_values():
         raw = yaml.safe_load(path.read_text()) or {}
         c = load_config(path)
         assert c.sensors.max_depth == 0, path
+        assert c.sensors.room_material == "diffuse", path  # B1 changed the default room, not these runs
         for key in ("film_px", "spp"):
             if key in (raw.get("sensors") or {}):
                 assert getattr(c.sensors, key) == raw["sensors"][key], (path, key)

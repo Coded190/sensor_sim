@@ -57,9 +57,11 @@ class SensorConfig:
     # Film width and height of every wrist camera (approximate and physical). The
     # policy reads 128 x 128; an integer multiple is box-averaged down to it.
     film_px: int = 128
-    # Path depth of every Mitsuba integrator (RGB family and Stokes). 0 keeps the legacy depths, unbounded RGB
-    # and 8 for Stokes; -1 is unbounded. Read back from the loaded integrators (sensors/mitsuba/readback.py).
-    max_depth: int = 0
+    # Path depth of every Mitsuba integrator (RGB family and Stokes). 8 since 2026-12-18 (sensor method audit B3):
+    # on kitchen1 it loses at most 0.01 % of the unbounded radiance at no measurable cost, and it is the depth
+    # the Stokes render already used. 0 keeps the legacy depths, unbounded RGB and 8 for Stokes; -1 is unbounded.
+    # Read back from the loaded integrators (sensors/mitsuba/readback.py).
+    max_depth: int = 8
     save_stokes: bool = True
     event_subframes: int = 1
     indirect_itof: bool = False
@@ -68,6 +70,12 @@ class SensorConfig:
     itof_subpixels: int = 4
     rectify_stereo: bool = False
     analyzer_gain: int = 0  # electrons per unit radiance. Zero retains ideal physical Stokes.
+    # Physical polarization camera: "dofp" reads the Stokes render through a Sony IMX250MZR (analyzer mosaic,
+    # extinction ratio, noise, demosaicking; sensors/dofp.py). "ideal" keeps the S0-S2 render (until 2026-12-18).
+    polarization_sensor: str = "dofp"
+    # Matte room surfaces: "pplastic" (GGX polarizing plastic, sensors/mitsuba/backend.py ROOM_PLASTIC) or
+    # "diffuse", Mitsuba's depolarizing matte material of every render before 2026-12-18. Changes every camera.
+    room_material: str = "pplastic"
     # Opt-in render speed-ups for the stereo pair (off in the reference runs).
     stereo_parallel: bool = False
     stereo_policy_res: bool = False
@@ -361,6 +369,12 @@ def _validate(config: ExperimentConfig) -> ExperimentConfig:
         raise ConfigError("sensors.itof_subpixels must be 0 (legacy pixel mean) or in [1,16]")
     if config.sensors.analyzer_gain < 0:
         raise ConfigError("negative analyzer gain")
+    if config.sensors.polarization_sensor not in ("dofp", "ideal"):
+        raise ConfigError("sensors.polarization_sensor must be dofp or ideal")
+    if config.sensors.analyzer_gain and config.sensors.polarization_sensor != "ideal":
+        raise ConfigError("sensors.analyzer_gain is its own polarization camera; set sensors.polarization_sensor=ideal")
+    if config.sensors.room_material not in ("pplastic", "diffuse"):
+        raise ConfigError("sensors.room_material must be pplastic or diffuse")
     if config.task.development_starts and config.sensors.challenge not in CELLS:
         raise ConfigError("development starts require a raised study cell")
     if config.sensors.challenge in CELLS and (

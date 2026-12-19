@@ -250,6 +250,19 @@ def job_frames(name: str) -> tuple[str, str, str]:
     return version, base, "render"
 
 
+def _disparity_summary(packet: dict, products: dict, key: str, left: np.ndarray, right: np.ndarray) -> dict:
+    """SGM disparity error of one stack's pair against the left eye's true disparity (``disparity.py``).
+
+    Empty when the left eye's distance render is missing (tests that pass bare products).
+    """
+    if products.get(key) is None:
+        return {}
+    from sensor_sim.sensors.disparity import stereo_disparity_check
+
+    check = stereo_disparity_check(left, right, products[key], packet["mitsuba_snapshot"]["wrist_camera"])
+    return {name: check[name] for name in ("disparity_epe_px", "disparity_matched", "disparity_bad_1px")}
+
+
 def measurements_from_products(
     packet: dict,
     products: dict,
@@ -273,7 +286,12 @@ def measurements_from_products(
     read from ``products``, and the result holds no entry for the rest.
     """
     del luma_history
-    from sensor_sim.sensors.methods import EVENT_DN_PER_RADIANCE, LEGACY_PHYSICAL_ITOF, PHYSICAL
+    from sensor_sim.sensors.methods import (
+        EVENT_DN_PER_RADIANCE,
+        IDEAL_PHYSICAL_POLARIZATION,
+        LEGACY_PHYSICAL_ITOF,
+        PHYSICAL,
+    )
 
     _t_start, t_end, common = _interval(packet)
     if itof is None or events is None or imu_emulate is None:
@@ -285,6 +303,9 @@ def measurements_from_products(
 
     subpixel = "itof_samples" in products
     names = dict(PHYSICAL) if subpixel else {**PHYSICAL, "itof": LEGACY_PHYSICAL_ITOF}
+    dofp = products.get("polarization_sensor", "dofp") == "dofp"
+    if not dofp:
+        names["polarization"] = IDEAL_PHYSICAL_POLARIZATION
 
     def definition(name: str) -> str:
         return names[name] if noisy else names[name].removesuffix("_noisy")
@@ -301,7 +322,14 @@ def measurements_from_products(
         with _stage(clock, "physical", "polarization"):
             # S0-S2 only: a division-of-focal-plane camera has no circular analyzer (polarization.LINEAR_STOKES).
             stokes = linear_stokes(stokes_from_film(film, CHANNEL_NAMES))
+            if dofp:
+                # Sony IMX250MZR: extinction ratio, 2 x 2 analyzer mosaic, sensor noise, bilinear demosaicking.
+                from sensor_sim.sensors.dofp import dofp_measure
+
+                noise = None if camera is None else (lambda raw: camera.polarization(raw, step))
+                stokes = dofp_measure(stokes, noise)
             dolp, aolp = linear_polarization(stokes)
+        report["polarization_sensor"] = "dofp" if dofp else "ideal"
         measurements["polarization"] = {"stokes": stokes, "dolp": dolp, "aolp": aolp}
     if "stereo" in sensors:
         left_rgb, right_rgb = _product(products, "stereo_left"), _product(products, "stereo_right")
@@ -310,11 +338,13 @@ def measurements_from_products(
                 left_rgb, right_rgb = camera(left_rgb, step, "left"), camera(right_rgb, step, "right")
         with _stage(clock, "physical", "stereo"):
             left_origin, right_origin = _stereo_origins(packet)
+            disparity = _disparity_summary(packet, products, "stereo_left_distance", left_rgb, right_rgb)
         measurements["stereo"] = {
             "left_rgb": left_rgb,
             "right_rgb": right_rgb,
             "left_origin": left_origin,
             "right_origin": right_origin,
+            **disparity,
         }
     if "itof" in sensors:
         wrist = packet["mitsuba_snapshot"]["wrist_camera"]
@@ -347,13 +377,17 @@ def measurements_from_products(
                     taps = taps + itof_taps(distance, weight, simulate_measurements, ambient_power=0)
             if camera is not None:
                 taps = camera.itof(taps, step)
-        phase = phase_from_taps(taps)
+        # A saturated pixel reads four zero taps (CameraNoise.itof): no phase, no amplitude, depth 0.
+        valid = np.any(np.asarray(taps) != 0.0, axis=0)
+        phase = np.where(valid, phase_from_taps(taps), 0.0)
         measurements["itof"] = {
             "taps": taps,
             "depth_m": depth,
             "phase": phase,
             "decoded_depth_m": phase * ITOF_RANGE_M,
+            "valid": valid,
         }
+        report["itof_invalid"] = round(float(1.0 - valid.mean()), 4)
         report["tap_shape"] = ",".join(str(value) for value in taps.shape)
         report["itof_subpixels"] = int(products["itof_samples"]["factor"]) if subpixel else 0
     if "events" in sensors:
@@ -460,11 +494,13 @@ def approximate_from_products(
         )
         with _stage(clock, "approximate", "stereo"):
             left_origin, right_origin = _stereo_origins(packet)
+            disparity = _disparity_summary(packet, products, "approximate_stereo_left_distance", left_rgb, right_rgb)
         measurements["stereo"] = {
             "left_rgb": left_rgb,
             "right_rgb": right_rgb,
             "left_origin": left_origin,
             "right_origin": right_origin,
+            **disparity,
         }
     if "itof" in sensors:
         depth = _product(products, "approximate_depth")
@@ -502,6 +538,13 @@ def approximate_from_products(
     return measurements
 
 
+def _phase_mae(difference: np.ndarray, valid: np.ndarray | None) -> float | None:
+    wrapped = np.abs((np.asarray(difference, dtype=np.float64) + 0.5) % 1.0 - 0.5)
+    if valid is not None:
+        wrapped = wrapped[np.asarray(valid, dtype=bool)]
+    return float(np.mean(wrapped)) if wrapped.size else None
+
+
 def measurement_gaps(approximate: dict, physical: dict) -> dict:
     """Same-view gaps. These numbers are not a sim-to-real score."""
     from sensor_sim.sensors.polarization import polarization_mae
@@ -529,7 +572,12 @@ def measurement_gaps(approximate: dict, physical: dict) -> dict:
         "stokes_mae": None if stokes_count == 0 else float(stokes_mae),
         # Mean gap between the two stacks' |left - right| images. Not a disparity: no matcher runs.
         "pair_difference_mae": float(np.mean(np.abs(physical_pair - approximate_pair))),
-        "phase_mae": float(np.mean(np.abs(phase))),
+        # SGM end-point error of each stack's pair against the true disparity (None without a distance render).
+        "disparity_epe_physical_px": physical["stereo"].get("disparity_epe_px"),
+        "disparity_epe_approximate_px": approximate["stereo"].get("disparity_epe_px"),
+        # Circular difference in cycles over the pixels the physical sensor reads (saturated pixels excluded).
+        # Until 2026-12-18 the plain difference counted a wrap across 0 as almost a full cycle.
+        "phase_mae": _phase_mae(phase, physical["itof"].get("valid")),
         "event_count_l1": float(np.sum(event_count)),
         "event_packet_l1": float(
             abs(
@@ -759,6 +807,7 @@ def products_from_rendered(
         if "stereo_left" in rendered:
             products["stereo_left"] = rendered["stereo_left"]["rgb"]
             products["stereo_right"] = rendered["stereo_right"]["rgb"]
+            products["stereo_left_distance"] = rendered["stereo_left"].get("distance_m")
         if "events" in rendered:
             products["event_frame"] = rendered["events"]["intensity"]
     if "approximate" in versions:
@@ -772,6 +821,7 @@ def products_from_rendered(
         if "approximate_stereo_left" in rendered:
             products["approximate_stereo_left"] = rendered["approximate_stereo_left"]["rgb"]
             products["approximate_stereo_right"] = rendered["approximate_stereo_right"]["rgb"]
+            products["approximate_stereo_left_distance"] = rendered["approximate_stereo_left"].get("distance_m")
         if "approximate_events" in rendered:
             products["approximate_event_frame"] = rendered["approximate_events"]["intensity"]
             if event_reference is not None:
@@ -791,6 +841,7 @@ def finalize_pair(
     """Encode VisionSIM products and attach per-sensor clocks for one snapshot."""
     products: dict = products_from_rendered(rendered, versions=versions, event_reference=session._event_reference)
     products["indirect_itof"] = session.indirect_itof
+    products["polarization_sensor"] = session.polarization_sensor
     if "event_frame" in products and session.event_subframes > 1:
         from sensor_sim.sensors.temporal import interpolate
 

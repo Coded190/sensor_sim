@@ -2,8 +2,8 @@
 
 Physical RGB is a path-traced render of the wrist view read through a
 Poisson-Gaussian camera model (``camera_noise``). Physical polarization is a
-Mitsuba Stokes render reduced to S0-S2, the components a division-of-focal-plane
-camera measures. Physical stereo is two camera renders through the same camera model.
+Mitsuba Stokes render read through a division-of-focal-plane camera (``dofp``,
+Sony IMX250MZR): four analyzers in a mosaic, sensor noise, demosaicking, S0-S2. Physical stereo is two camera renders through the same camera model.
 Physical iToF renders its own sub-pixel depth, albedo and normal samples and calls
 VisionSIM per sample, so the taps of a pixel mix the returns it sees. Events and
 IMU are VisionSIM calls; the IMU then goes through the BMI088 ADC (``hardware``).
@@ -19,7 +19,7 @@ from sensor_sim.sensors.base import STEREO_BASELINE_M, STEREO_FOCAL_PX
 
 PHYSICAL = {
     "rgb": "mitsuba_path_rgb_noisy",
-    "polarization": "mitsuba_stokes_s012",
+    "polarization": "mitsuba_stokes_dofp_noisy",
     "stereo": "mitsuba_stereo_pair_noisy",
     "itof": "visionsim_direct_itof_subpixel_noisy",
     "events": "visionsim_generate_events",
@@ -37,6 +37,9 @@ APPROXIMATE = {
 }
 
 
+IDEAL_PHYSICAL_POLARIZATION = "mitsuba_stokes_s012"
+"""Physical polarization with ``sensors.polarization_sensor: ideal``: the Stokes render, S0-S2, no camera."""
+
 LEGACY_PHYSICAL_ITOF = "visionsim_simulate_measurements_noisy"
 """Physical iToF before 2026-12-18 (``sensors.itof_subpixels = 0``): VisionSIM on the pixel-averaged depth AOV."""
 
@@ -47,6 +50,8 @@ METHOD_TIERS = {
     "mitsuba_path_rgb_noisy": ("gi", "poisson_gaussian_camera", "instant"),
     "mitsuba_path_rgb": ("gi", "ideal", "instant"),
     "path_rgb": ("gi", "ideal", "instant"),
+    "mitsuba_stokes_dofp_noisy": ("polarized_gi", "imx250mzr_dofp_noise", "instant"),
+    "mitsuba_stokes_dofp": ("polarized_gi", "imx250mzr_dofp", "instant"),
     "mitsuba_stokes_s012": ("polarized_gi", "ideal_linear_stokes", "instant"),
     "mitsuba_stokes": ("polarized_gi", "ideal_full_stokes", "instant"),
     "fresnel_diffuse_from_normals": ("gi_normals", "analytic_diffuse_fresnel", "instant"),

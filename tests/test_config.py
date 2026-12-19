@@ -18,8 +18,11 @@ def test_new_act_baseline_uses_matched_render_settings():
 
 def test_shipped_configs_load():
     experiment = load_config(repo_path("configs", "experiments", "place-t-sensor-comparison.yaml"))
-    # The file spells out every default except the film, which stays at its historical 512 px.
-    assert experiment == replace(ExperimentConfig(), sensors={"film_px": 512})
+    # The file spells out every default except the film, which stays at its historical 512 px, and the depth and
+    # room material, pinned to what the comparison rendered (defaults changed 2026-12-18).
+    assert experiment == replace(
+        ExperimentConfig(), sensors={"film_px": 512, "max_depth": 0, "room_material": "diffuse"}
+    )
     smoke = load_config(repo_path("configs", "smoke.yaml"))
     assert smoke.name == "smoke" and smoke.scenes == ("kitchen1",) and smoke.sensors.spp == 1
 

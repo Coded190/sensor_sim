@@ -24,7 +24,11 @@ def run(root, out):
         for view in ("left", "right"):
             cfg = load_config(
                 Path("configs/experiments/kitchen1-raised.yaml"),
-                [f"sensors.challenge={cell}-{view}", "sensors.analyzer_gain=10000"],
+                [
+                    f"sensors.challenge={cell}-{view}",
+                    "sensors.analyzer_gain=10000",
+                    "sensors.polarization_sensor=ideal",
+                ],
             )
             r = SensorReplay(cfg)
             s = r.session

@@ -69,6 +69,7 @@ class MitsubaWrist:
         challenge: str = "",
         room_colors: bool = False,
         max_depth: int = 0,
+        room_material: str = "pplastic",
     ) -> None:
         from sensor_sim.scenes.bundle import bundle_dir, write_triangle_ply
         from sensor_sim.scenes.challenges import (
@@ -101,12 +102,15 @@ class MitsubaWrist:
 
         require_challenge(challenge)
         self.analyzer_gain = 0
+        self.room_material = room_material
         # Sub-pixel samples per axis of the physical iToF render (render_itof_samples); 0 renders none.
         self.itof_subpixels = 0
         self.raised_view = challenge.split("-")[-1] if challenge in CELLS else ""
         self.light_scale = light_transition if challenge == "light-transition" else None
         bundle = bundle_dir(data_root(), scene)
-        self.scene = load_kitchen_scene(bundle, bundle / "geometry", [], room_colors=room_colors)
+        self.scene = load_kitchen_scene(
+            bundle, bundle / "geometry", [], room_colors=room_colors, room_material=room_material
+        )
         enable_distance_aov(self.scene)
         tee = load_setup_tee(data_root(), scene)
         self.retarder = challenge.startswith("retarder-control-")
@@ -120,14 +124,20 @@ class MitsubaWrist:
             surface = np.array([*placement["t_position_m"][:2], support["surface_z_m"]])
             tee_bsdf = surface_bsdf(self.scene, support["mesh"], surface)
         install_tee_mesh(self.scene, obj, tee_bsdf)
-        self.rgb_scene = load_kitchen_scene(bundle, bundle / "geometry", [], room_colors=room_colors)
+        self.rgb_scene = load_kitchen_scene(
+            bundle, bundle / "geometry", [], room_colors=room_colors, room_material=room_material
+        )
         install_tee_mesh(self.rgb_scene, obj, tee_bsdf)
         # Second RGB scene so parallel stereo can bind left and right without sharing Mitsuba state.
-        self.rgb_scene_right = load_kitchen_scene(bundle, bundle / "geometry", [], room_colors=room_colors)
+        self.rgb_scene_right = load_kitchen_scene(
+            bundle, bundle / "geometry", [], room_colors=room_colors, room_material=room_material
+        )
         install_tee_mesh(self.rgb_scene_right, obj, tee_bsdf)
         # A recorded graph is tied to one integrator and one spp. The approximate stack gets its own loaded
         # scene, so it keeps its replay when its spp differs.
-        self.rgb_scene_approximate = load_kitchen_scene(bundle, bundle / "geometry", [], room_colors=room_colors)
+        self.rgb_scene_approximate = load_kitchen_scene(
+            bundle, bundle / "geometry", [], room_colors=room_colors, room_material=room_material
+        )
         install_tee_mesh(self.rgb_scene_approximate, obj, tee_bsdf)
         room_path = placement_path(scene)
         if room_path.is_file():
@@ -361,6 +371,7 @@ def build_session(scene: str, *, spp: int, sensors, seed: int = 0, frames_dir: P
         challenge=sensors.challenge,
         room_colors=sensors.room_colors,
         max_depth=sensors.max_depth,
+        room_material=sensors.room_material,
     )
     wrist.save_stokes = sensors.save_stokes
     wrist.analyzer_gain = sensors.analyzer_gain
@@ -370,6 +381,7 @@ def build_session(scene: str, *, spp: int, sensors, seed: int = 0, frames_dir: P
     session.indirect_itof = sensors.indirect_itof
     session.itof_subpixels = sensors.itof_subpixels
     session.rectify_stereo = sensors.rectify_stereo
+    session.polarization_sensor = sensors.polarization_sensor
     if sensors.challenge == "dim":
         session.camera.max_e_per_unit = DIM_MAX_E_PER_UNIT
     return session

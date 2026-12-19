@@ -352,6 +352,7 @@ class SensorSession:
         self.event_subframes = 1
         self.rectify_stereo = False
         self.indirect_itof = False
+        self.polarization_sensor = "dofp"
         # Physical iToF sub-pixel samples per axis (SensorConfig.itof_subpixels). A bare session has no
         # renderer for the ``itof`` camera, so it keeps the pixel-mean model; build_session sets the config value.
         self.itof_subpixels = 0

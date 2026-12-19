@@ -348,10 +348,17 @@ parameters:
   category: stereo
   kind: categorical
   units: "-"
-  status: proposed
+  status: implemented_unverified
   sensors: [stereo]
+  stacks: [physical, approximate]
   change_class: measurement
-  description: The policy receives the raw left and right images. No matching, no estimated disparity, no ground-truth disparity channel.
+  description: "A metric, not a policy input: OpenCV StereoSGBM (5 px block, P1 = 8x3x25, P2 = 32x3x25, uniqueness 10, left-right check 1 px, search a quarter of the width) on each stack's pair, against the true disparity f B / Z from the left eye's distance render. Reported as disparity_epe_px, disparity_matched and disparity_bad_1px per stack and in the gaps. The policy still receives the raw left and right images."
+  source: src/sensor_sim/sensors/disparity.py::sgm_disparity
+  constant: sensor_sim.sensors.disparity:BLOCK_PX
+  default: 5
+  runtime: code_change
+  references: ["Hirschmüller 2008, semi-global matching", "OpenCV StereoSGBM"]
+  validation: tests/test_disparity.py (textured plane at known disparity, EPE < 0.5 px)
 
 - id: stereo.synchronization
   name: Temporal synchronization of the eyes
@@ -377,13 +384,13 @@ parameters:
   sensors: [polarization]
   stacks: [physical, approximate]
   change_class: measurement
-  description: "Physical: Mitsuba spectral polarized path tracing, reduced to S0-S2. Approximate: diffuse Fresnel model on approximate RGB normals (Atkinson and Hancock 2006). The two still model different effects until the B1 pplastic materials land."
+  description: "Physical: Mitsuba spectral polarized path tracing read through a Sony IMX250MZR division-of-focal-plane camera (sensors/dofp.py, S0-S2), with the matte room as GGX pplastic (material.room). Approximate: diffuse Fresnel model on approximate RGB normals (Atkinson and Hancock 2006), the diffuse part of the same physics. mitsuba_stokes_s012 is the ideal-camera option (polarization.sensor ideal)."
   source: src/sensor_sim/sensors/methods.py::PHYSICAL
-  default: mitsuba_stokes_s012
-  range: [mitsuba_stokes_s012, fresnel_diffuse_from_normals]
+  default: mitsuba_stokes_dofp_noisy
+  range: [mitsuba_stokes_dofp_noisy, mitsuba_stokes_s012, fresnel_diffuse_from_normals]
   runtime: code_change
-  depends_on: [render.integrator.polarization, render.max_depth.polarization, material.bsdf_model]
-  validation: Analyzer rotations and controlled materials (P2.6)
+  depends_on: [render.integrator.polarization, render.max_depth.polarization, material.bsdf_model, material.room]
+  validation: "tests/test_room_plastic.py: GGX pplastic plane, diffuse DoLP within 0.0004 of Atkinson and Hancock and specular within 0.0004 of Fresnel at 20-70 degrees (2026-12-18)"
 
 - id: polarization.approximate_ior
   name: Approximate-model refractive index
@@ -409,7 +416,7 @@ parameters:
   sensors: [polarization]
   stacks: [physical]
   change_class: measurement
-  description: Emulates four simultaneous linear analyzers (0, 45, 90, 135 deg) with Poisson noise and 2 e- read noise, recovers S0-S2 and zeroes S3. No mosaic.
+  description: Older opt-in camera, kept for the historical runs. Emulates four simultaneous linear analyzers (0, 45, 90, 135 deg) with Poisson noise and 2 e- read noise, recovers S0-S2 and zeroes S3. No mosaic. Requires polarization.sensor ideal; the default DoFP camera replaces it.
   source: src/sensor_sim/config.py::SensorConfig.analyzer_gain
   config_path: sensors.analyzer_gain
   default: 0
@@ -422,20 +429,33 @@ parameters:
   category: polarization
   kind: continuous
   units: ratio
-  status: proposed
+  status: implemented_unverified
   sensors: [polarization]
+  stacks: [physical]
   change_class: measurement
-  description: Ideal analyzers.
+  description: "Analyzer transmission parallel over perpendicular. 300:1 is Teledyne FLIR's figure for the IMX250MZR at 525 nm; Sony's minimum specification is 89.5. S1 and S2 shrink by (ER - 1) / (ER + 1), 0.993; the camera does not correct it."
+  source: src/sensor_sim/sensors/dofp.py::analyzer_gains
+  constant: sensor_sim.sensors.hardware:POL_EXTINCTION_RATIO
+  default: 300.0
+  range: [89.5, 1000.0]
+  runtime: code_change
+  references: ["Teledyne FLIR IMX250MZR note", "Sony IMX250MZR data sheet"]
 
 - id: polarization.micro_polarizer
   name: Micro-polarizer mosaic and demosaicing
   category: polarization
   kind: binary
   units: "-"
-  status: proposed
+  status: implemented_unverified
   sensors: [polarization]
+  stacks: [physical]
   change_class: measurement
-  description: Not modelled; the analyzer option applies all four angles at every pixel.
+  description: "Each pixel keeps one analyzer of the 2 x 2 cell (90, 45 / 135, 0 degrees, the order Pixelink lists; the corner assignment is not verified on Sony's sheet), then bilinear demosaicking by normalized convolution recovers four full images and S0-S2."
+  source: src/sensor_sim/sensors/dofp.py::demosaic
+  default: true
+  runtime: code_change
+  depends_on: [polarization.sensor]
+  validation: tests/test_dofp.py (uniform patch, edge false polarization)
 
 - id: polarization.circular
   name: Circular polarization (S3)
@@ -485,15 +505,77 @@ parameters:
   category: polarization
   kind: binary
   units: "-"
-  status: experimental
+  status: implemented_unverified
   sensors: [polarization]
   stacks: [physical]
   change_class: measurement
-  description: None by default (only Monte Carlo noise); analyzer_gain adds photon and read noise.
-  source: src/sensor_sim/sensors/analyzer.py::noisy_film
-  default: false
+  description: "Poisson shot noise, read noise, full-well clip and 12-bit ADC on the raw DoFP mosaic, with the IMX250MZR's EMVA values (polarization.full_well, polarization.read_noise). Exposure fixed per episode from the first frame's 99th-percentile analyzer intensity at 80 % of full well. Off when the session has no camera model."
+  source: src/sensor_sim/sensors/camera_noise.py::CameraNoise.polarization
+  default: true
   runtime: per_run
-  depends_on: [polarization.analyzer_gain]
+  depends_on: [polarization.sensor]
+  validation: tests/test_dofp.py (DoLP standard deviation against the analytic shot-noise value)
+
+- id: polarization.sensor
+  name: Physical polarization camera
+  category: polarization
+  kind: categorical
+  units: "-"
+  status: implemented_unverified
+  sensors: [polarization]
+  stacks: [physical]
+  change_class: measurement
+  description: "dofp reads the Stokes render through the Sony IMX250MZR model (sensors/dofp.py); ideal keeps the S0-S2 render, the physical model of 2026-12-18 Phase A."
+  source: src/sensor_sim/config.py::SensorConfig.polarization_sensor
+  config_path: sensors.polarization_sensor
+  default: dofp
+  range: [dofp, ideal]
+  runtime: per_run
+
+- id: polarization.full_well
+  name: Polarization camera full well
+  category: polarization
+  kind: continuous
+  units: e-
+  status: implemented_unverified
+  sensors: [polarization]
+  stacks: [physical]
+  change_class: measurement
+  description: Saturation capacity of the IMX250MZR, LUCID Triton TRI050S-P EMVA 1288 report.
+  source: src/sensor_sim/sensors/hardware.py::POL_FULL_WELL_E
+  constant: sensor_sim.sensors.hardware:POL_FULL_WELL_E
+  default: 10538.0
+  runtime: code_change
+
+- id: polarization.read_noise
+  name: Polarization camera read noise
+  category: polarization
+  kind: continuous
+  units: e- RMS
+  status: implemented_unverified
+  sensors: [polarization]
+  stacks: [physical]
+  change_class: measurement
+  description: Temporal dark noise of the IMX250MZR, LUCID EMVA 1288 report.
+  source: src/sensor_sim/sensors/hardware.py::POL_READ_NOISE_E
+  constant: sensor_sim.sensors.hardware:POL_READ_NOISE_E
+  default: 2.1
+  runtime: code_change
+
+- id: polarization.adc_bits
+  name: Polarization camera ADC depth
+  category: polarization
+  kind: integer
+  units: bits
+  status: implemented_unverified
+  sensors: [polarization]
+  stacks: [physical]
+  change_class: measurement
+  description: The IMX250MZR's 12-bit output mode.
+  source: src/sensor_sim/sensors/hardware.py::POL_ADC_BITS
+  constant: sensor_sim.sensors.hardware:POL_ADC_BITS
+  default: 12
+  runtime: code_change
 
 - id: polarization.film_control
   name: Polarizing film and retarder targets
@@ -667,11 +749,27 @@ parameters:
   sensors: [itof]
   stacks: [physical]
   change_class: measurement
-  description: Assumed. Shot noise is Poisson on the taps; together they give the phase noise (6-8 mm median depth error per policy pixel, measured).
-  source: src/sensor_sim/sensors/camera_noise.py::ITOF_READ_NOISE_E
+  description: "onsemi AF0130 data sheet: below 6 e- with on-chip memory (C1:4, four taps), below 3 e- from the storage gates; the upper bound is used. 20 e- (assumed) until 2026-12-18. Shot noise is Poisson on the taps."
+  source: src/sensor_sim/sensors/hardware.py::ITOF_READ_NOISE_E
   constant: sensor_sim.sensors.camera_noise:ITOF_READ_NOISE_E
-  default: 20.0
+  default: 6.0
   runtime: code_change
+  references: ["onsemi AF0130/D data sheet"]
+
+- id: itof.saturation
+  name: Saturated iToF pixels
+  category: itof
+  kind: binary
+  units: "-"
+  status: implemented_unverified
+  sensors: [itof]
+  stacks: [physical]
+  change_class: measurement
+  description: "A pixel with any tap at full well is invalid: its four taps read 0, so it has no phase, no amplitude and depth 0, as ToF cameras report saturation (Azure Kinect documents invalid depth 0 for a saturated IR signal). Until 2026-12-18 a pixel with three of four taps clipped decoded a biased depth; on kitchen1 that was the gripper 1-3 cm from the lens. HDR multi-exposure is not modelled: the AF0130's HDR behaviour is not public."
+  source: src/sensor_sim/sensors/camera_noise.py::invalidate_saturated
+  default: true
+  runtime: code_change
+  validation: tests/test_dofp.py::test_itof_pixels_with_a_saturated_tap_are_invalid
 
 - id: itof.adc_bits
   name: Tap ADC bits

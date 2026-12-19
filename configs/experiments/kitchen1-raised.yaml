@@ -18,6 +18,8 @@ sensors:
   # At 32 the gate fails by render noise alone: sound starts with a true ratio near 4.5 sometimes draw below 3.
   spp: 64
   film_px: 256
+  max_depth: 0              # pinned: legacy depths (RGB unbounded, Stokes 8); default 8 since 2026-12-18
+  room_material: diffuse     # pinned: the matte room these runs rendered; default pplastic since 2026-12-18
 
 policy:
   type: act

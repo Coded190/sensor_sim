@@ -1,7 +1,7 @@
 [project]
 name = "sensor-sim"
 version = "0.1.0"
-description = "Closed-loop robot policy learning with physically rendered versus fast sensors"
+description = "Closed-loop robot policy learning with physically rendered versus approximate sensors"
 authors = [
     { name = "Christian Moore", email = "moorechristian15@yahoo.com" }
 ]
@@ -10,6 +10,7 @@ dependencies = [
     "matplotlib>=3.11.2",
     "mitsuba==3.9.1",
     "numpy>=2.5.4",
+    "opencv-python-headless>=4.11",
     "pyyaml>=6.0.3",
     "scipy>=1.18.1",
     "torch==2.15.0",
